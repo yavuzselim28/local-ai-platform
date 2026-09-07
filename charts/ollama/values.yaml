@@ -11,7 +11,7 @@ ollama:
   storage: 10Gi
 
 openWebui:
-  image: ghcr.io/open-webui/open-webui:0.11.0
+  image: ghcr.io/open-webui/open-webui:0.11.3
   port: 8080
   auth: "False"
   storage: 2Gi
@@ -25,3 +25,7 @@ openWebui:
   env:
     OPENAI_API_BASE_URL: "http://10.254.254.254:8000/v1"
     OPENAI_API_KEY: "dummy"
+    # Zweite Connection fuer den 8080er llama.cpp-Slot (ai-glm/ai-gemma/ai-mistral,
+    # immer nur eins gleichzeitig aktiv) -- zeigt automatisch das jeweils laufende Modell.
+    OPENAI_API_BASE_URLS: "http://10.254.254.254:8000/v1;http://10.254.254.254:8080/v1"
+    OPENAI_API_KEYS: "dummy;dummy"
