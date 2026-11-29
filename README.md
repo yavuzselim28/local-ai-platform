@@ -43,7 +43,7 @@ Cluster (docker-desktop)
 | Prometheus + Grafana | Monitoring and observability |
 | OpenCost | Chargeback and cost allocation per tenant |
 | NGINX Ingress | Ingress controller with local DNS via /etc/hosts |
-| MLX (MLXServer, vllm-swift) | Local LLM inference on Apple Silicon (Qwen3.8-27B + Qwen3-Coder-30B) |
+| MLX (mlx_lm.server, vllm-swift) | Local LLM inference on Apple Silicon (Qwen3.8-27B + Qwen3-Coder-30B) |
 | Open WebUI | Chat UI in the cluster, connected to the host MLX servers |
 | HolmesGPT | Kubernetes diagnostics with the local Qwen model |
 
@@ -68,7 +68,9 @@ mac-setup/
 │       └── tls-cert-manager.md   # TLS setup with cert-manager and mkcert
 ├── scripts/
 │   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI port-forward, both models
-│   ├── ai-qwen.sh           # Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082) on MLXServer
+│   ├── ai-qwen.sh           # Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082) on mlx_lm.server + router (:8083)
+│   ├── qwen_router.py       # OpenAI-compatible router: qwen-auto / qwen-daily / qwen-coder for Open WebUI
+│   ├── qwen_routing.py      # Shared routing rules (chat.py + router)
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
 │   ├── port-forward.sh      # Open WebUI → localhost:3000 (LaunchAgent)
 │   ├── start.sh             # Cluster pods + ingress port-forward (ollama-start)
