@@ -25,7 +25,10 @@ code --install-extension redhat.vscode-yaml
 code --install-extension redhat.vscode-openshift-connector
 
 # Aliases
-echo 'alias ollama-start="~/ollama-k8s/start.sh"' >> ~/.zshrc
+echo 'alias ollama-start="~/mac-setup/scripts/start.sh"' >> ~/.zshrc
+echo 'alias ai-start="~/mac-setup/scripts/ai-start.sh"' >> ~/.zshrc
+echo 'alias ai-qwen-mlx="~/mac-setup/scripts/ai-qwen.sh"' >> ~/.zshrc
+echo 'alias ai-chat="python3 ~/mac-setup/scripts/chat.py"' >> ~/.zshrc
 echo 'alias ollama-stop="~/ollama-k8s/stop.sh"' >> ~/.zshrc
 
 echo "✅ Fertig! Starte Docker Desktop und aktiviere Kubernetes."

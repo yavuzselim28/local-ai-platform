@@ -5,16 +5,6 @@ echo "🚀 Starting Platform Stack..."
 # Loopback Alias für AI Backend
 sudo ifconfig lo0 alias 10.254.254.254 255.255.255.255 2>/dev/null
 
-# Ollama für kagent starten (falls nicht bereits läuft)
-if ! curl -s http://localhost:11434/api/tags > /dev/null 2>&1; then
-  echo "🤖 Starte Ollama (kagent LLM Backend)..."
-  OLLAMA_CONTEXT_LENGTH=65536 ollama serve &
-  sleep 5
-  echo "✅ Ollama läuft auf Port 11434"
-else
-  echo "✅ Ollama läuft bereits"
-fi
-
 # K8s Pods hochfahren
 kubectl scale deployment ollama-app-ollama -n phoenix --replicas=1
 kubectl scale deployment ollama-app-open-webui -n phoenix --replicas=1
@@ -34,15 +24,11 @@ echo "✅ Done!"
 echo "🤖 Open WebUI: http://ollama.local"
 echo "🔗 Grafana:    http://grafana.local"
 echo "🔗 OpenCost:   http://opencost.local"
-echo "🤖 kagent LLM: http://localhost:11434"
 echo ""
 echo "AI Backends starten:"
-echo "  ai-qwen-vllm   → vllm-swift + TurboQuant (Port 8000) ✅ empfohlen"
-echo "  ai-qwen-mlx    → ekryski MLXServer (Port 8081)"
-echo "  ai-gemma-mlx   → SwiftLM Gemma (Port 8081)"
-echo "  ai-glm         → llama.cpp TurboQuant GLM-4.7-Flash (Port 8080) — Tool Use / HolmesGPT"
-echo "  ai-gemma       → llama.cpp TurboQuant Gemma 4 31B (Port 8080) — Tool Use / HolmesGPT (Alternative)"
-echo "  ai-mistral     → llama.cpp TurboQuant Mistral 7B (Port 8080) — schnell/leicht"
+echo "  ai-qwen-mlx    → MLXServer: Qwen3.8-27B Daily (Port 8081) + Qwen3-Coder-30B (Port 8082) ✅ empfohlen — auch für HolmesGPT"
+echo "  ai-chat        → Terminal-Chat mit Auto-Routing (Daily/Coder)"
+echo "  ai-qwen-vllm   → vllm-swift + TurboQuant, Qwen3.8-27B (Port 8000)"
 echo ""
 echo "Press Ctrl+C to stop"
 wait

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Manueller Fallback -- platform_agent.py macht das normalerweise automatisch (stuendlich per Cron).
+# Aktualisiert Open WebUI auf die neueste Version (Alias: update-openwebui).
 RAW=$(curl -s https://api.github.com/repos/open-webui/open-webui/releases/latest | python3 -c "import json,sys; print(json.load(sys.stdin)['tag_name'])")
 LATEST="${RAW#v}"   # ghcr.io taggt ohne "v" (z.B. 0.11.0), auch wenn der Release-Tag "v0.11.0" heisst
 echo "Neueste Version: $LATEST"

@@ -1,13 +1,45 @@
+# ~/.zshrc — Referenzkopie aus mac-setup (Stand November 2026)
+# Secrets (z.B. LANGFUSE_*_KEY) gehören in ~/.zshrc.local — die Datei wird unten geladen und ist NICHT im Repo.
+
+export PATH="$HOME/.local/bin:$PATH"
+
+# ── Lokale AI ────────────────────────────────────────────────
+alias ai-start="~/mac-setup/scripts/ai-start.sh"        # alles: Docker/K8s, Port-Forward, beide Modelle
+alias ai-qwen-mlx="~/mac-setup/scripts/ai-qwen.sh"
+alias ai-chat="python3 ~/mac-setup/scripts/chat.py"
+alias ai-qwen-vllm="lsof -ti:8000 | xargs kill -9 2>/dev/null; sleep 1; vllm-swift serve mlx-community/Qwen3.8-27B-4bit --served-model-name qwen3.8-27b --max-model-len 40960 --enable-auto-tool-choice --tool-call-parser hermes --additional-config '{\"kv_scheme\": \"turbo4v2\", \"kv_bits\": 4}'"
+
+# ── HolmesGPT (Qwen3.8 auf :8081, ai-qwen-mlx muss laufen) ──
+alias h="cd ~ && OVERRIDE_MAX_CONTENT_SIZE=131072 OVERRIDE_MAX_OUTPUT_TOKEN=4096 command holmes ask --fast-mode"
+alias holmes="cd ~ && OVERRIDE_MAX_CONTENT_SIZE=131072 OVERRIDE_MAX_OUTPUT_TOKEN=4096 command holmes ask --fast-mode"
+
+# ── Plattform / Kubernetes ───────────────────────────────────
+alias ollama-start="~/mac-setup/scripts/start.sh"
 alias ollama-stop="~/ollama-k8s/stop.sh"
-alias grafana-password="kubectl --namespace monitoring get secrets monitoring-grafana -o jsonpath=\"{.data.admin-password}\" | base64 -d ; echo"
+alias update-openwebui="~/mac-setup/scripts/update-openwebui.sh"
 alias grafana-pass="kubectl --namespace monitoring get secrets monitoring-grafana -o jsonpath=\"{.data.admin-password}\" | base64 -d ; echo"
 alias grafana-password="kubectl --namespace monitoring get secrets monitoring-grafana -o jsonpath=\"{.data.admin-password}\" | base64 -d ; echo"
 alias monitoring-start="kubectl scale deployment monitoring-grafana monitoring-kube-state-metrics opencost -n monitoring --replicas=1 && kubectl scale statefulset prometheus-monitoring-kube-prometheus-prometheus alertmanager-monitoring-kube-prometheus-alertmanager -n monitoring --replicas=1"
 alias monitoring-stop="kubectl scale deployment monitoring-grafana monitoring-kube-state-metrics opencost -n monitoring --replicas=0 && kubectl scale statefulset prometheus-monitoring-kube-prometheus-prometheus alertmanager-monitoring-kube-prometheus-alertmanager -n monitoring --replicas=0"
-export PATH="$HOME/.local/bin:$PATH"
-alias ollama-start="~/mac-setup/scripts/start.sh"
-alias ai-llama="lsof -ti:8080 | xargs kill -9 2>/dev/null; sleep 1; cd ~/llama-cpp-turboquant && ./build/bin/llama-server -m ~/models/llama33-70b-q4km.gguf --cache-type-k turbo4 --cache-type-v turbo4 -ngl 99 -c 32768 -fa on --host 0.0.0.0 --port 8080"
-alias ai-qwen="lsof -ti:8080 | xargs kill -9 2>/dev/null; sleep 1; cd ~/llama-cpp-turboquant && ./build/bin/llama-server -m ~/models/qwen25-72b/qwen2.5-72b-instruct-q4_k_m-00001-of-00012.gguf --cache-type-k turbo4 --cache-type-v turbo4 -ngl 99 -c 32768 -fa on --host 0.0.0.0 --port 8080"
-alias ai-mistral="lsof -ti:8080 | xargs kill -9 2>/dev/null; sleep 1; cd ~/llama-cpp-turboquant && ./build/bin/llama-server -m ~/models/mistral-7b-q4km.gguf --cache-type-k turbo4 --cache-type-v turbo4 -ngl 99 -c 32768 -fa on --host 0.0.0.0 --port 8080"
-alias ai-gemma="lsof -ti:8080 | xargs kill -9 2>/dev/null; sleep 1; cd ~/llama-cpp-turboquant && ./build/bin/llama-server -m ~/models/gemma4-31b/gemma-4-31B-it-UD-Q4_K_XL.gguf --cache-type-k turbo4 --cache-type-v turbo4 -ngl 99 -c 32768 -fa on --host 0.0.0.0 --port 8080"
-alias ai-llama-fast="lsof -ti:8081 | xargs kill -9 2>/dev/null; sleep 1; cd ~/llama-cpp-turboquant && ./build/bin/llama-server -m ~/models/llama33-70b-q4km.gguf --model-draft ~/models/llama31-8b-draft.gguf --cache-type-k turbo4 --cache-type-v turbo4 --cache-type-k-draft turbo4 --cache-type-v-draft turbo4 -ngl 99 -c 16384 -np 1 -fa on --host 0.0.0.0 --port 8081 --draft-max 8 --draft-min 2"
+
+# ── Langfuse (Keys in ~/.zshrc.local) ────────────────────────
+export LANGFUSE_HOST="http://localhost:3001"
+# export LANGFUSE_PUBLIC_KEY="pk-lf-..."
+# export LANGFUSE_SECRET_KEY="sk-lf-..."
+
+# ── tmux: automatisch an Session "main" attachen oder neu erstellen
+tmux() {
+  if command tmux has-session -t main 2>/dev/null; then
+    command tmux attach -t main
+  else
+    command tmux new -s main
+  fi
+}
+
+# ── Docker CLI completions (von Docker Desktop) ──────────────
+fpath=($HOME/.docker/completions $fpath)
+autoload -Uz compinit
+(( ${+_comps[docker]} )) || compinit
+
+# ── Lokale Secrets / Overrides ───────────────────────────────
+[ -f ~/.zshrc.local ] && source ~/.zshrc.local
