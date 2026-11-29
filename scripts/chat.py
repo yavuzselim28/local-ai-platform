@@ -24,8 +24,11 @@ except ImportError:
 DIM, RESET, BOLD, CYAN, GREEN, YELLOW = "\033[2m", "\033[0m", "\033[1m", "\033[36m", "\033[32m", "\033[33m"
 
 MODELS = {
-    "daily": {"port": 8081, "color": CYAN, "reasoning": True, "params": {"temperature": 0.6, "top_p": 0.95}},
-    "coder": {"port": 8082, "color": GREEN, "reasoning": False, "params": {"temperature": 0.7, "top_p": 0.8}},
+    # feste Modell-IDs: mlx_lm.server listet alle Modelle im Cache und würde ein fremdes zusätzlich laden
+    "daily": {"port": 8081, "model": "mlx-community/Qwen3.8-27B-4bit", "color": CYAN,
+              "params": {"temperature": 0.6, "top_p": 0.95}},
+    "coder": {"port": 8082, "model": "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit", "color": GREEN,
+              "params": {"temperature": 0.7, "top_p": 0.8}},
 }
 
 # ── Router (Regeln in qwen_routing.py, geteilt mit dem qwen-auto Router) ──
@@ -33,24 +36,23 @@ from qwen_routing import route  # noqa: E402
 
 
 # ── Server calls ──────────────────────────────────────────────
-def get_model_id(port):
-    with urllib.request.urlopen(f"http://localhost:{port}/v1/models", timeout=3) as r:
-        return json.load(r)["data"][0]["id"]
+def is_up(port):
+    try:
+        with urllib.request.urlopen(f"http://localhost:{port}/v1/models", timeout=3):
+            return True
+    except OSError:
+        return False
 
 
-def stream(port, model_id, messages, params, show_think, reasoning):
+def stream(port, model_id, messages, params, show_think):
+    """Streamt eine Antwort. mlx_lm.server liefert Reasoning separat im Feld `reasoning`
+    (grau bei --show-think//think, sonst ausgeblendet), die Antwort in `content`."""
     req = urllib.request.Request(
         f"http://localhost:{port}/v1/chat/completions",
         data=json.dumps({"model": model_id, "messages": messages, "stream": True, **params}).encode(),
         headers={"Content-Type": "application/json"},
     )
-    TAG = "</think>"
-    full, pending, thinking = "", "", reasoning  # non-reasoning models stream straight through
-
-    def think_out(text):
-        if text and show_think:
-            sys.stdout.write(DIM + text.replace("<think>", "") + RESET)
-
+    answer, in_reasoning = "", False
     with urllib.request.urlopen(req) as r:
         for raw in r:
             line = raw.decode().strip()
@@ -59,33 +61,26 @@ def stream(port, model_id, messages, params, show_think, reasoning):
             data = line[5:].strip()
             if data == "[DONE]":
                 break
-            delta = json.loads(data)["choices"][0]["delta"].get("content") or ""
-            full += delta
-            if not thinking:
-                sys.stdout.write(delta)
-            else:
-                # Qwen-style reasoning: everything before </think> is dim (or hidden)
-                pending += delta
-                if TAG in pending:
-                    before, after = pending.split(TAG, 1)
-                    think_out(before)
-                    if show_think:
-                        sys.stdout.write("\n\n")
-                    sys.stdout.write(after.lstrip())
-                    thinking, pending = False, ""
-                else:
-                    keep = len(TAG) - 1
-                    think_out(pending[:-keep])
-                    pending = pending[-keep:]
+            obj = json.loads(data)
+            if not obj.get("choices"):
+                continue
+            delta = obj["choices"][0].get("delta", {})
+            reasoning = delta.get("reasoning") or delta.get("reasoning_content") or ""
+            content = delta.get("content") or ""
+            if reasoning and show_think:
+                sys.stdout.write(DIM + reasoning + RESET)
+                in_reasoning = True
+            if content:
+                if in_reasoning:
+                    sys.stdout.write("\n\n")
+                    in_reasoning = False
+                if not answer:
+                    content = content.lstrip()
+                answer += content
+                sys.stdout.write(content)
             sys.stdout.flush()
-    if thinking:  # model never emitted </think>: it was all answer
-        if show_think:
-            think_out(pending)
-            sys.stdout.write("\n")
-        else:
-            sys.stdout.write(full)
     print()
-    return full.split(TAG)[-1].strip()
+    return answer.strip()
 
 
 # ── Main loop ─────────────────────────────────────────────────
@@ -98,7 +93,8 @@ def main():
     online = {}
     for name, m in MODELS.items():
         try:
-            online[name] = get_model_id(m["port"])
+            if is_up(m["port"]):
+                online[name] = m["model"]
         except Exception:
             pass
     if not online:
@@ -153,7 +149,7 @@ def main():
         print(f"{m['color']}[{target}]{RESET} ", end="", flush=True)
         messages.append({"role": "user", "content": user})
         try:
-            answer = stream(m["port"], online[target], messages, m["params"], show_think, m["reasoning"])
+            answer = stream(m["port"], online[target], messages, m["params"], show_think)
         except KeyboardInterrupt:
             print("\n(interrupted)")
             messages.pop()

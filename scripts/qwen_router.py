@@ -1,30 +1,50 @@
 #!/usr/bin/env python3
-"""qwen-auto — OpenAI-kompatibler Router vor den beiden lokalen Qwen-Modellen.
+"""Qwen-Router — ein OpenAI-kompatibler Endpunkt (:8083) vor den beiden lokalen Modellen.
 
-  GET  /v1/models            → ein Modell: "qwen-auto"
+  GET  /v1/models            → qwen-auto, qwen-daily, qwen-coder
   POST /v1/chat/completions  → leitet an Daily (:8081) oder Coder (:8082) weiter
 
-Entscheidung mit denselben Regeln wie ai-chat (qwen_routing.py) anhand der letzten User-Nachricht.
-Kurze Follow-ups ("mach es kürzer") folgen der Route der vorherigen User-Nachricht — so bleibt ein
-Coding-Gespräch beim Coder, ohne dass der Router Zustand speichern muss (Open WebUI schickt die
-ganze History mit). Ist ein Ziel offline, wird das andere genommen. Nur Standardbibliothek.
+  qwen-auto   wählt per Regeln aus qwen_routing.py (wie ai-chat) anhand der letzten User-Nachricht.
+              Kurze Follow-ups folgen der Route der vorherigen User-Nachricht — Open WebUI schickt die
+              ganze History mit, der Router braucht also keinen Zustand.
+  qwen-daily  immer Qwen3.8-27B       qwen-coder  immer Qwen3-Coder-30B-A3B
+
+Warum nur dieser Endpunkt in Open WebUI: mlx_lm.server listet alle Modelle im HF-Cache und lädt
+ein angefragtes fremdes Modell zusätzlich (+16–17GB). Der Router setzt immer die richtige Modell-ID.
+Ist ein Ziel offline, wird das andere genommen. Nur Standardbibliothek.
 
 Start: python3 qwen_router.py [--port 8083]   (startet automatisch mit ai-qwen-mlx / ai-start)
 """
-import argparse, json, sys, time, http.client
+import argparse, json, os, sys, time, http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from qwen_routing import route
 
 TARGETS = {
-    "daily": {"port": 8081, "model": "mlx-community/Qwen3.8-27B-4bit"},
-    "coder": {"port": 8082, "model": "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit"},
+    # sampling: Herstellerempfehlungen, nur gesetzt wenn der Client nichts mitschickt
+    "daily": {"port": 8081, "model": "mlx-community/Qwen3.8-27B-4bit",
+              "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20}},
+    "coder": {"port": 8082, "model": "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit",
+              # presence_penalty über 512 Tokens: verhindert Endlos-YAML/Code (mlx_lm-Default-Fenster sind nur 20 Tokens).
+              # Getestet 29.11.: repetition_penalty 1.05/1.1 → Schleifen; presence 0.5/512 → 5/5 sauber, Code gültig
+              "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20,
+                           "presence_penalty": 0.5, "presence_context_size": 512}},
 }
-MODEL_ID = "qwen-auto"
+# Open WebUI schickt ~39 eingebaute Tools mit. Der Coder nutzt sie übereifrig ("ich erstelle ein Modul …"
+# in mehreren Tool-Runden) statt Code zu zeigen → standardmäßig entfernen. QWEN_CODER_TOOLS=1 schaltet sie an.
+CODER_TOOLS = os.environ.get("QWEN_CODER_TOOLS") == "1"
+MODELS = {
+    "qwen-auto": (None, "Auto-Routing: Qwen3.8-27B (Daily) / Qwen3-Coder-30B (Coder)"),
+    "qwen-daily": ("daily", "Qwen3.8-27B — Fragen, Reasoning, Texte"),
+    "qwen-coder": ("coder", "Qwen3-Coder-30B-A3B — Code"),
+}
+# echte Modell-IDs ebenfalls akzeptieren
+FORCED = {t["model"]: name for name, t in TARGETS.items()}
+FORCED.update({mid: tgt for mid, (tgt, _) in MODELS.items() if tgt})
 
 
 def log(msg):
-    print(f"[qwen-auto {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    print(f"[qwen-router {time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
 def text_of(content):
@@ -40,11 +60,24 @@ def pick_target(messages):
     users = [text_of(m.get("content")) for m in messages if m.get("role") == "user"]
     if not users:
         return "daily"
-    # Route der früheren Nachrichten (älteste zuerst) als "last" weiterreichen
     last = None
-    for u in users[:-1]:
+    for u in users[:-1]:  # Route der früheren Nachrichten (älteste zuerst) als "last" weiterreichen
         last = route(u, last)
     return route(users[-1], last)
+
+
+LANG_HINT = "Antworte immer in der Sprache der letzten Nachricht des Nutzers (Code-Kommentare ebenso)."
+
+
+def add_language_hint(body):
+    """Qwen3-Coder antwortet sonst oft auf Englisch, auch wenn auf Deutsch gefragt wird."""
+    msgs = body.get("messages") or []
+    if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):
+        if LANG_HINT not in msgs[0]["content"]:
+            msgs[0] = {**msgs[0], "content": msgs[0]["content"] + "\n\n" + LANG_HINT}
+    else:
+        msgs.insert(0, {"role": "system", "content": LANG_HINT})
+    body["messages"] = msgs
 
 
 def is_up(port):
@@ -73,11 +106,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path.rstrip("/") in ("/v1/models", "/models"):
+        path = self.path.rstrip("/")
+        if path in ("/v1/models", "/models"):
+            now = int(time.time())
             self.send_json(200, {"object": "list", "data": [
-                {"id": MODEL_ID, "object": "model", "created": int(time.time()), "owned_by": "local",
-                 "meta": {"description": "Auto-Routing: Qwen3.8-27B (Daily) / Qwen3-Coder-30B (Coder)"}}]})
-        elif self.path.rstrip("/") in ("/health", ""):
+                {"id": mid, "object": "model", "created": now, "owned_by": "local", "meta": {"description": desc}}
+                for mid, (_, desc) in MODELS.items()]})
+        elif path in ("/health", ""):
             self.send_json(200, {"daily": is_up(8081), "coder": is_up(8082)})
         else:
             self.send_json(404, {"error": "not found"})
@@ -90,7 +125,9 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.send_json(400, {"error": "invalid json"})
 
-        target = pick_target(body.get("messages", []))
+        requested = body.get("model", "qwen-auto")
+        target = FORCED.get(requested) or pick_target(body.get("messages", []))
+        how = "fest" if requested in FORCED else "auto"
         if not is_up(TARGETS[target]["port"]):
             other = "coder" if target == "daily" else "daily"
             if not is_up(TARGETS[other]["port"]):
@@ -99,8 +136,19 @@ class Handler(BaseHTTPRequestHandler):
             target = other
         t = TARGETS[target]
         body["model"] = t["model"]
-        log(f"→ {target:5} (stream={bool(body.get('stream'))}, msgs={len(body.get('messages', []))})")
+        for k, v in t["sampling"].items():
+            body.setdefault(k, v)
+        stripped = ""
+        if target == "coder":
+            add_language_hint(body)
+            if body.get("tools") and not CODER_TOOLS:
+                stripped = f", {len(body['tools'])} tools entfernt"
+                for k in ("tools", "tool_choice", "parallel_tool_calls"):
+                    body.pop(k, None)
+        log(f"{requested} → {target} ({how}, stream={bool(body.get('stream'))}, "
+            f"msgs={len(body.get('messages', []))}, tools={len(body.get('tools') or [])}{stripped})")
 
+        up = None
         try:
             up = http.client.HTTPConnection("127.0.0.1", t["port"], timeout=600)
             up.request("POST", "/v1/chat/completions", body=json.dumps(body),
@@ -110,13 +158,15 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", resp.getheader("Content-Type", "application/json"))
             self.send_header("X-Qwen-Route", target)
             self.end_headers()
-            while True:
-                chunk = resp.read1(8192) if hasattr(resp, "read1") else resp.read(8192)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                self.wfile.flush()
-            up.close()
+            if body.get("stream") and resp.status == 200:
+                self.relay_with_loop_guard(resp, target, body["model"])
+            else:
+                while True:
+                    chunk = resp.read1(8192)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             log("Client hat die Verbindung geschlossen")
         except OSError as e:
@@ -125,6 +175,62 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(502, {"error": {"message": f"{target}: {e}"}})
             except OSError:
                 pass
+        finally:
+            if up is not None:
+                up.close()  # bei Client-Abbruch/Schleife auch die Verbindung zum Modell schließen → Generierung stoppt
+
+    def relay_with_loop_guard(self, resp, target, model):
+        """Reicht den SSE-Stream unverändert durch und bricht ab, wenn die Antwort in eine Schleife gerät
+        (Qwen3-Coder 4-bit schreibt bei langen Kubernetes-Gesprächen teils endlos YAML weiter)."""
+        content, checked_at = "", 0
+        for raw in resp:
+            self.wfile.write(raw)
+            line = raw.decode("utf-8", "replace").strip()
+            if line.startswith("data:") and line[5:].strip() not in ("", "[DONE]"):
+                try:
+                    choices = json.loads(line[5:]).get("choices") or [{}]
+                    content += choices[0].get("delta", {}).get("content") or ""
+                except ValueError:
+                    pass
+            if raw in (b"\n", b"\r\n"):  # Ende eines SSE-Events → guter Moment zum Flushen/Prüfen
+                self.wfile.flush()
+                if len(content) - checked_at >= 400:
+                    checked_at = len(content)
+                    reason = detect_loop(content)
+                    if reason:
+                        log(f"⚠️ Schleife bei {target} erkannt ({reason}, {len(content)} Zeichen) → abgebrochen")
+                        self.finish_stream(content, model)
+                        return
+        self.wfile.flush()
+
+    def finish_stream(self, content, model):
+        note = ("\n```" if content.count("```") % 2 else "") + \
+               "\n\n> ⚠️ *Antwort automatisch beendet: Das Modell hat sich wiederholt. Frag gezielter nach einem Teil weiter.*"
+        base = {"id": "loop-guard", "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
+        for choice in ({"index": 0, "delta": {"content": note}, "finish_reason": None},
+                       {"index": 0, "delta": {}, "finish_reason": "stop"}):
+            self.wfile.write(f"data: {json.dumps({**base, 'choices': [choice]})}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+def detect_loop(text):
+    """Grund-String bei Schleife, sonst None. Zwei Signale (eines reicht):
+    - der letzte 300-Zeichen-Block steht in den letzten 10000 Zeichen ≥4× (wörtliche Wiederholung)
+    - von den letzten 150 nicht-leeren Zeilen sind <30% verschieden (Varianten derselben Blöcke, z.B. YAML)
+    Saubere Antworten lagen in Tests bei 42–100% verschiedenen Zeilen, Schleifen bei 9–26%."""
+    if len(text) < 3000:
+        return None
+    tail = text[-10000:]
+    block = text[-300:]
+    if block.strip() and tail.count(block) >= 4:
+        return "Block wiederholt sich"
+    lines = [l.strip() for l in text.splitlines() if l.strip()][-150:]
+    if len(lines) >= 150:
+        ratio = len(set(lines)) / len(lines)
+        if ratio < 0.30:
+            return f"nur {ratio:.0%} verschiedene Zeilen"
+    return None
 
 
 def main():
@@ -133,7 +239,7 @@ def main():
     p.add_argument("--host", default="0.0.0.0")
     a = p.parse_args()
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
-    log(f"lauscht auf http://{a.host}:{a.port}/v1 — Modell '{MODEL_ID}'")
+    log(f"lauscht auf http://{a.host}:{a.port}/v1 — Modelle: {', '.join(MODELS)}")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
