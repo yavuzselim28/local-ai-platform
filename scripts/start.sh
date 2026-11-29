@@ -5,11 +5,9 @@ echo "🚀 Starting Platform Stack..."
 # Loopback Alias für AI Backend
 sudo ifconfig lo0 alias 10.254.254.254 255.255.255.255 2>/dev/null
 
-# K8s Pods hochfahren
-kubectl scale deployment ollama-app-ollama -n phoenix --replicas=1
+# K8s Pods hochfahren (In-Cluster-Ollama bleibt aus — Modelle laufen per MLX auf dem Host)
 kubectl scale deployment ollama-app-open-webui -n phoenix --replicas=1
 echo "⏳ Warte bis Pods ready sind..."
-kubectl wait --for=condition=ready pod -l app=ollama-app-ollama -n phoenix --timeout=120s
 kubectl wait --for=condition=ready pod -l app=ollama-app-open-webui -n phoenix --timeout=120s
 
 # Ingress Port-Forward killen falls noch aktiv
