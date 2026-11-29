@@ -3,6 +3,9 @@
 > Getestet auf MacBook Pro M5 Pro (64GB), macOS, lokales Kubernetes (Docker Desktop), ArgoCD  
 > Datum: April 2026
 
+> **Hinweis (November 2026):** Historische Referenz. llama.cpp TurboQuant wird im aktuellen Setup nicht mehr
+> genutzt (Modelle laufen per MLX, siehe SYSTEM_CONTEXT.md). Die hier genannten GGUF-Modelle sind gelöscht.
+
 ---
 
 ## Was ist TurboQuant?

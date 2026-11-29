@@ -16,14 +16,15 @@ Cluster (docker-desktop)
 ├── monitoring       → Prometheus + Grafana + OpenCost
 ├── ingress-nginx    → NGINX Ingress Controller
 ├── cert-manager     → Automatic TLS certificate management
-└── ollama           → Local LLM (Ollama + Open WebUI)
+└── phoenix          → Open WebUI (+ Ollama) — talks to local MLX models on the host
 ```
 
 **Reachable Services:**
 
 | URL | Service |
 |-----|---------|
-| https://ollama.local | Open WebUI (Ollama) |
+| http://localhost:3000 | Open WebUI (port-forward, started by `ai-start`) |
+| https://ollama.local | Open WebUI via Ingress (`ollama-start`) |
 | http://grafana.local | Grafana Dashboard |
 | http://opencost.local | OpenCost Chargeback |
 | https://argocd.local | ArgoCD GitOps Dashboard |
@@ -42,7 +43,9 @@ Cluster (docker-desktop)
 | Prometheus + Grafana | Monitoring and observability |
 | OpenCost | Chargeback and cost allocation per tenant |
 | NGINX Ingress | Ingress controller with local DNS via /etc/hosts |
-| Ollama + Open WebUI | Local LLM inference |
+| MLX (MLXServer, vllm-swift) | Local LLM inference on Apple Silicon (Qwen3.8-27B + Qwen3-Coder-30B) |
+| Open WebUI | Chat UI in the cluster, connected to the host MLX servers |
+| HolmesGPT | Kubernetes diagnostics with the local Qwen model |
 
 ---
 
@@ -63,8 +66,15 @@ mac-setup/
 │   └── runbooks/
 │       ├── copy-pvc-data.md      # How to copy data between PVCs
 │       └── tls-cert-manager.md   # TLS setup with cert-manager and mkcert
+├── scripts/
+│   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI port-forward, both models
+│   ├── ai-qwen.sh           # Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082) on MLXServer
+│   ├── chat.py              # Terminal chat with automatic daily/coder routing
+│   ├── port-forward.sh      # Open WebUI → localhost:3000 (LaunchAgent)
+│   ├── start.sh             # Cluster pods + ingress port-forward (ollama-start)
+│   └── update-openwebui.sh  # Update Open WebUI image
+├── kagent/                  # kagent manifests (currently not installed)
 ├── setup-mac.sh             # Full Mac bootstrap script
-├── start.sh                 # Start Ollama stack + port-forward
 ├── ingress.yaml             # Ingress resources (grafana, opencost)
 ├── rbac.yaml                # RBAC roles and bindings per tenant
 ├── quotas.yaml              # ResourceQuotas per namespace
@@ -72,6 +82,8 @@ mac-setup/
 ├── networkpolicy.yaml       # NetworkPolicy for Phoenix tenants
 ├── networkpolicy-atlas.yaml # NetworkPolicy for Atlas tenants
 ├── platform-doku.md         # Full platform documentation (German)
+├── SYSTEM_CONTEXT.md        # Current state of the whole local setup (German)
+├── MLX_CONTEXT.md           # MLX inference stack details (German)
 └── openshift-local-setup.md # CRC / OpenShift Local setup notes
 ```
 
@@ -207,7 +219,17 @@ See `docs/runbooks/tls-cert-manager.md` for full details.
 ### 7. Ollama and Open WebUI
 
 ```bash
-argocd app sync ollama-app
+helm upgrade --install ollama-app ~/ollama-k8s/ollama-chart -n phoenix -f charts/ollama/values.yaml
+```
+
+> No ArgoCD Applications are configured at the moment — deploys go through Helm directly.
+> Open WebUI stores its model connections in its database; change them under Admin Settings → Connections.
+
+### 8. Local models
+
+```bash
+ai-start     # everything: cluster, port-forward, both Qwen models
+ai-chat      # terminal chat (second tab)
 ```
 
 ---
@@ -223,14 +245,17 @@ argocd app sync ollama-app
 
 ---
 
-## Recommended LLM Models (M5 Pro 64GB)
+## Local LLM Stack (M5 Pro 64GB)
 
-| Model | Size | Notes |
-|-------|------|-------|
-| llama3.2:3b | ~2GB | Fast, good for testing |
-| llama3.1:8b | ~5GB | Best balance |
-| mistral:7b | ~4GB | Great for code |
-| mixtral:8x7b | ~26GB | Most powerful that runs comfortably |
+Models run natively on the host via MLX (Apple Silicon GPU, unified memory) — not inside the cluster.
+
+| Role | Model | Port | Memory | Notes |
+|------|-------|------|--------|-------|
+| Daily | Qwen3.8-27B (MLX 4-bit) | 8081 | ~16GB | General questions, reasoning, HolmesGPT |
+| Coder | Qwen3-Coder-30B-A3B (MLX 4-bit) | 8082 | ~17GB | Code; MoE → fast |
+| Alternative | Qwen3.8-27B on vllm-swift | 8000 | ~16GB | TurboQuant KV cache, batching |
+
+Both MLX models together use ~33GB, leaving headroom for long contexts, Docker and macOS.
 
 ---
 

@@ -1,5 +1,10 @@
 # Lokale Kubernetes Platform — Dokumentation
 
+> **Hinweis (Stand November 2026):** Dieses Dokument beschreibt den schrittweisen Aufbau der Plattform.
+> Einiges hat sich seitdem geändert — Ollama/Open WebUI laufen im Namespace **phoenix** (nicht `ollama`),
+> Deploys laufen direkt über Helm (keine ArgoCD Applications), und die LLMs laufen lokal per MLX auf dem Host.
+> Den aktuellen Stand beschreibt **SYSTEM_CONTEXT.md**.
+
 > Gebaut auf Docker Desktop (Kubernetes) auf einem MacBook Pro M5 Pro (64GB RAM)  
 > Ziel: Multi-Tenant Platform lokal nachbauen — analog zu ROSA auf der Arbeit
 
@@ -291,29 +296,22 @@ ollama-start   # Pods starten + stabiler Port-Forward auf Port 80
 ollama-stop    # Pods stoppen + RAM freigeben
 ```
 
-### Modell pullen
+### Lokale Modelle (Stand November 2026)
+
+Die Modelle laufen nicht mehr in Ollama, sondern nativ per MLX auf dem Mac (siehe SYSTEM_CONTEXT.md / MLX_CONTEXT.md):
+
+| Rolle | Modell | Port | RAM |
+|-------|--------|------|-----|
+| Daily | Qwen3.8-27B (MLX 4-bit) | 8081 | ~16GB |
+| Coder | Qwen3-Coder-30B-A3B (MLX 4-bit) | 8082 | ~17GB |
 
 ```bash
-# Im zweiten Terminal
-kubectl port-forward svc/ollama-app-ollama 11434:11434 -n ollama &
-curl http://localhost:11434/api/pull -d '{"model": "llama3.1:8b"}'
+ai-start   # Docker/K8s, Loopback, Open WebUI Port-Forward (localhost:3000), beide Modelle
+ai-chat    # Terminal-Chat mit Auto-Routing
 ```
 
-### Modell löschen
-
-```bash
-curl -X DELETE http://localhost:11434/api/delete -d '{"model": "modellname"}'
-```
-
-### Empfohlene Modelle für M5 Pro 64GB
-
-| Modell | Größe | Empfehlung |
-|--------|-------|------------|
-| llama3.2:3b | ~2GB | Schnell, gut für Tests |
-| llama3.1:8b | ~5GB | Beste Balance ✅ |
-| mistral:7b | ~4GB | Sehr gut für Code |
-| mixtral:8x7b | ~26GB | Stärkstes was komfortabel läuft |
-| llama3.3:70b | ~43GB | Zu groß mit laufendem Stack |
+Open WebUI erreicht die Modelle über `http://10.254.254.254:8081/v1` und `:8082/v1`
+(einstellen unter Admin-Einstellungen → Verbindungen).
 
 ---
 
@@ -372,6 +370,12 @@ alias monitoring-start="kubectl scale deployment monitoring-grafana monitoring-k
 alias monitoring-stop="kubectl scale deployment monitoring-grafana monitoring-kube-state-metrics opencost -n monitoring --replicas=0 && kubectl scale statefulset prometheus-monitoring-kube-prometheus-prometheus alertmanager-monitoring-kube-prometheus-alertmanager -n monitoring --replicas=0"
 alias argocd-apps="argocd app list"
 alias argocd-sync="argocd app sync ollama-app"
+
+# Lokale AI (Stand November 2026)
+alias ai-start="~/mac-setup/scripts/ai-start.sh"      # alles starten
+alias ai-qwen-mlx="~/mac-setup/scripts/ai-qwen.sh"    # Qwen Daily :8081 + Coder :8082
+alias ai-chat="python3 ~/mac-setup/scripts/chat.py"   # Terminal-Chat mit Routing
+alias h="cd ~ && OVERRIDE_MAX_CONTENT_SIZE=131072 OVERRIDE_MAX_OUTPUT_TOKEN=4096 command holmes ask --fast-mode"
 ```
 
 ---
