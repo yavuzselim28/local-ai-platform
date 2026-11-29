@@ -25,6 +25,6 @@ openWebui:
   env:
     OPENAI_API_BASE_URL: "http://10.254.254.254:8000/v1"
     OPENAI_API_KEY: "dummy"
-    # Connections: 8000 = vllm-swift (ai-qwen-vllm), 8081 = Qwen3.8 Daily, 8082 = Qwen3-Coder (beide via ai-qwen-mlx)
-    OPENAI_API_BASE_URLS: "http://10.254.254.254:8000/v1;http://10.254.254.254:8081/v1;http://10.254.254.254:8082/v1"
-    OPENAI_API_KEYS: "dummy;dummy;dummy"
+    # Connections: 8000 = vllm-swift (ai-qwen-vllm), 8081 = Qwen3.8 Daily, 8082 = Qwen3-Coder, 8083 = qwen-auto Router (alle via ai-qwen-mlx)
+    OPENAI_API_BASE_URLS: "http://10.254.254.254:8000/v1;http://10.254.254.254:8081/v1;http://10.254.254.254:8082/v1;http://10.254.254.254:8083/v1"
+    OPENAI_API_KEYS: "dummy;dummy;dummy;dummy"
