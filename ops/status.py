@@ -36,7 +36,8 @@ def job_info(kind: str) -> str:
     nxt = next_run(cal, datetime.now())
     when = f"{WEEKDAYS[(nxt.weekday() + 1) % 7]} {nxt:%d.%m. %H:%M}"
     last = "läuft gerade 🔄" if running else LEVEL_OF_EXIT.get(code.group(1) if code else "", "noch nie gelaufen")
-    return f"  {kind:7} letzter Lauf: {last:18} Läufe: {runs.group(1) if runs else 0:>3}   nächster: {when}"
+    return (f"  {kind:7} letzter Lauf: {last:18} Läufe: {runs.group(1) if runs else 0:>3}   nächster: {when} "
+            f"{D}(oder bei Anmeldung, falls verpasst){R}")
 
 
 def latest_report() -> list[str]:

@@ -33,6 +33,13 @@ python3 ops/test_ops.py                       # Tests
 ```
 Optionen: `--no-ai` (ohne Modell), `--quiet` (ohne Benachrichtigung). Exit-Code 0 ok, 1 Warnung, 2 Fehler.
 
+## Verpasste Läufe
+launchd startet die Läufe zum Termin **und bei jeder Anmeldung**, jeweils mit `--auto`: gelaufen wird nur, wenn
+der letzte Lauf länger her ist als 12 h (täglich) bzw. 5 Tage (wöchentlich). So werden Läufe nachgeholt, die
+ausfielen, weil der Mac **ausgeschaltet** war (launchd holt nur verpasste Termine aus dem *Ruhezustand* nach) —
+ohne Doppelläufe (Anmeldung 9:00 → Lauf; Termin 9:30 → übersprungen). Nach der Anmeldung wartet der Lauf bis zu
+3 min auf Docker. `ai-start` muss dafür nicht laufen.
+
 ## Bewusst NICHT automatisch
 - Neben-/Hauptversionen von ArgoCD und ingress-nginx → nur gemeldet (mit Scout-Einschätzung)
 - macOS-Updates, Kubernetes selbst (Docker Desktop bringt es mit)
