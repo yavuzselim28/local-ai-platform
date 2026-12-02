@@ -250,7 +250,7 @@ ai-chat      # terminal chat (second tab)
 
 | Component | PVC | Size | Contents |
 |-----------|-----|------|----------|
-| Ollama | ollama-app-pvc | 10Gi | LLM models |
+| Ollama | ollama-app-pvc | 10Gi | LLM models (Ollama scaled to 0 — models now run on the host via MLX) |
 | Open WebUI | ollama-app-webui-pvc | 2Gi | Chats, settings, uploads |
 | Prometheus | auto-generated | 10Gi | Metrics history |
 | Grafana | auto-generated | 2Gi | Dashboard configs |
@@ -269,6 +269,46 @@ Models run natively on the host via MLX (Apple Silicon GPU, unified memory) — 
 
 The router starts the coder on the first coding request and unloads it after 15 minutes idle,
 so most of the time only the daily model (~17GB) is resident.
+
+### Router (:8083)
+
+Open WebUI talks to one OpenAI-compatible endpoint that offers three models:
+
+| Model | Behaviour |
+|-------|-----------|
+| `qwen-auto` | Picks daily or coder per message |
+| `qwen-daily` | Always Qwen3.8-27B |
+| `qwen-coder` | Always Qwen3-Coder-30B |
+
+Routing is a fast keyword/pattern score — no model call. Strong signals (code fences, stack traces,
+file names, error names, language/tool names, "write a … function") send a message to the coder.
+Inside a coding conversation one weak signal is enough to stay there. Short follow-ups ("make it
+shorter", "jetzt mit Tests") stay with the previous model; a short standalone question goes back to daily.
+The router also adds a loop guard for streaming answers and logs request statistics (`ai-stats`).
+Tests: `ai-test` (add `--live` to test against the running stack).
+
+---
+
+## Ops Agents
+
+A small "ops team" keeps the local setup patched and healthy. Fixed, tested procedures do the work;
+the local LLM only summarizes. Scheduled via launchd (daily 9:30, weekly Sunday 10:00, and on login
+to catch up runs missed while the Mac was off).
+
+| Agent | Task |
+|-------|------|
+| Health | Docker/K8s, pod restarts, disk/swap/RAM, AI stack, repo state, available updates — read-only |
+| Patch | Daily: Homebrew. Weekly: Docker Desktop, Open WebUI (DB backup → upgrade → check → `helm rollback`), mlx-lm (tested via test stack), ArgoCD/ingress-nginx patch releases with rollback |
+| Scout | Reads release notes between installed and latest version: security fixes, breaking changes |
+| Reporter | Markdown report + macOS notification |
+
+```bash
+ops-status                                   # overview
+python3 ops/ops.py patch --weekly --dry-run  # what Sunday's run would do
+./ops/install-launchd.sh                     # install schedules
+```
+
+Details: [ops/README.md](ops/README.md)
 
 ---
 
@@ -307,7 +347,8 @@ so most of the time only the daily model (~17GB) is resident.
 - Observability — Prometheus + Grafana with persistent storage
 - FinOps / Chargeback — OpenCost for per-tenant cost allocation
 - TLS — cert-manager with local CA (mkcert), production-ready for Let's Encrypt
-- Local LLM — Ollama + Open WebUI deployed via Helm on Kubernetes
+- Local LLM — MLX inference on Apple Silicon with a custom routing proxy, Open WebUI deployed via Helm
+- Ops automation — scheduled health checks and patching with backup, tests and automatic rollback
 - Platform Engineering — Reproducible environment mirroring production ROSA setup
 
 ---
@@ -315,5 +356,3 @@ so most of the time only the daily model (~17GB) is resident.
 ## Author
 
 Yavuz — Cloud Platform Engineer
-EOF
-```
