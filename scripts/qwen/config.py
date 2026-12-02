@@ -1,0 +1,89 @@
+"""Zentrale Konfiguration des lokalen Qwen-Stacks — die EINZIGE Stelle für Modelle, Ports und Parameter.
+
+Wird vom Router, von ai-chat, ai-stats und (per CLI) von ai-qwen.sh genutzt:
+  python3 scripts/qwen/config.py cmd daily    → Startbefehl für den Daily-Server
+"""
+from __future__ import annotations
+
+import os
+import shlex
+import sys
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    name: str                    # "daily" | "coder"
+    hf_id: str                   # Modell im HF-Cache (mlx-community/…)
+    port: int
+    max_tokens: int              # Server-Default; Open WebUI schickt kein Limit (mlx_lm-Default 512 schneidet ab)
+    server_sampling: dict = field(default_factory=dict)   # CLI-Defaults des mlx_lm.server
+    request_sampling: dict = field(default_factory=dict)  # vom Router gesetzt, falls der Client nichts schickt
+
+
+DAILY = ModelConfig(
+    name="daily", hf_id="mlx-community/Qwen3.8-27B-4bit", port=8081, max_tokens=16384,  # Reasoning zählt mit
+    server_sampling={"temp": 0.6, "top-p": 0.95, "top-k": 20},
+    request_sampling={"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+)
+CODER = ModelConfig(
+    name="coder", hf_id="mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit", port=8082, max_tokens=8192,
+    server_sampling={"temp": 0.7, "top-p": 0.8, "top-k": 20},
+    # presence_penalty über 512 Tokens verhindert Endlos-YAML (mlx_lm-Penalty-Fenster sind per Default 20 Tokens).
+    # Getestet 29.11.2026: repetition 1.05/20 → Schleifen; presence 0.5/512 → 5/5 sauber; presence 1.0 → Kauderwelsch
+    request_sampling={"temperature": 0.7, "top_p": 0.8, "top_k": 20,
+                      "presence_penalty": 0.5, "presence_context_size": 512},
+)
+TARGETS: dict[str, ModelConfig] = {"daily": DAILY, "coder": CODER}
+
+# Öffentliche Modell-IDs des Routers → (festes Ziel oder None = Auto-Routing, Beschreibung)
+PUBLIC_MODELS: dict[str, tuple[str | None, str]] = {
+    "qwen-auto": (None, "Auto-Routing: Qwen3.8-27B (Daily) / Qwen3-Coder-30B (Coder)"),
+    "qwen-daily": ("daily", "Qwen3.8-27B — Fragen, Reasoning, Texte"),
+    "qwen-coder": ("coder", "Qwen3-Coder-30B-A3B — Code"),
+}
+
+# Netzwerk: Modelle nur lokal; Router lokal + Loopback-Alias (darüber kommt Open WebUI aus dem Cluster).
+# Bewusst NICHT 0.0.0.0 — der Router hat keine Authentifizierung.
+MODEL_HOST = "127.0.0.1"
+ROUTER_PORT = 8083
+ROUTER_BIND_HOSTS = ("127.0.0.1", "10.254.254.254")
+ROUTER_URL = f"http://localhost:{ROUTER_PORT}"
+MAX_BODY_BYTES = 32_000_000          # Open WebUI schickt Bilder als base64 → großzügig, aber begrenzt
+UPSTREAM_TIMEOUT_S = 600
+
+MLX_LM_SERVER = os.path.expanduser("~/.local/bin/mlx_lm.server")   # pipx install mlx-lm
+PROMPT_CACHE_BYTES = "2GB"
+LOG_DIR = os.path.expanduser("~/Library/Logs")
+CODER_LOG = os.path.join(LOG_DIR, "mlxlm-coder.log")
+STATS_FILE = os.path.expanduser(os.environ.get("QWEN_STATS_FILE", os.path.join(LOG_DIR, "qwen-router-stats.jsonl")))
+STATS_MAX_BYTES = 10_000_000          # danach rotiert nach *.1
+
+
+# Laufzeit-Schalter (zur Aufrufzeit gelesen, damit Tests sie setzen können)
+def coder_tools_enabled() -> bool:
+    """Open WebUI schickt ~39 eingebaute Tools; der Coder nutzt sie übereifrig → standardmäßig entfernt."""
+    return os.environ.get("QWEN_CODER_TOOLS") == "1"
+
+
+def coder_on_demand() -> bool:
+    return os.environ.get("QWEN_CODER_ON_DEMAND", "1") == "1"
+
+
+def coder_idle_minutes() -> float:
+    return float(os.environ.get("QWEN_CODER_IDLE_MIN", "15"))
+
+
+def server_cmd(m: ModelConfig) -> list[str]:
+    """Startbefehl für einen mlx_lm.server mit den Parametern dieses Modells."""
+    cmd = [MLX_LM_SERVER, "--model", m.hf_id, "--host", MODEL_HOST, "--port", str(m.port)]
+    for k, v in m.server_sampling.items():
+        cmd += [f"--{k}", str(v)]
+    return cmd + ["--max-tokens", str(m.max_tokens), "--prompt-cache-bytes", PROMPT_CACHE_BYTES]
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "cmd" and sys.argv[2] in TARGETS:
+        print(shlex.join(server_cmd(TARGETS[sys.argv[2]])))
+    else:
+        sys.exit(f"Nutzung: {sys.argv[0]} cmd {{{'|'.join(TARGETS)}}}")

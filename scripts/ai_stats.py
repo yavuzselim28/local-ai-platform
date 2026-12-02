@@ -4,10 +4,11 @@
   ai-stats            letzte 7 Tage
   ai-stats --days 1   nur heute/letzte 24h
 """
-import argparse, json, os, statistics, time
+import argparse, json, os, statistics, sys, time
 from collections import Counter, defaultdict
 
-FILE = os.path.expanduser(os.environ.get("QWEN_STATS_FILE", "~/Library/Logs/qwen-router-stats.jsonl"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from qwen.config import STATS_FILE as FILE  # noqa: E402
 BOLD, DIM, RESET, CYAN, GREEN, YELLOW = "\033[1m", "\033[2m", "\033[0m", "\033[36m", "\033[32m", "\033[33m"
 
 

@@ -5,23 +5,24 @@
 #   Coder   → Qwen3-Coder-30B-A3B    (Port 8082) — startet der Router bei der ersten Coding-Anfrage und
 #             beendet ihn nach QWEN_CODER_IDLE_MIN Minuten Leerlauf (Default 15) → spart ~17–24GB RAM
 # Ctrl-C beendet alles. Modelle laden beim ersten Request (lazy) — die erste Antwort dauert etwas länger.
-MLXLM="$HOME/.local/bin/mlx_lm.server"   # pipx install mlx-lm
-DAILY="mlx-community/Qwen3.8-27B-4bit"
+# Modelle, Ports und Parameter stehen zentral in scripts/qwen/config.py
+SCRIPTS="$HOME/mac-setup/scripts"
 LOGS="$HOME/Library/Logs"
+read -r -a DAILY_CMD <<< "$(python3 "$SCRIPTS/qwen/config.py" cmd daily)" || exit 1
 export QWEN_CODER_IDLE_MIN="${QWEN_CODER_IDLE_MIN:-15}"
 
 for port in 8081 8082 8083; do lsof -ti:"$port" | xargs kill 2>/dev/null; done
 sleep 2
 
-python3 "$HOME/mac-setup/scripts/qwen_router.py" --port 8083 > "$LOGS/qwen-router.log" 2>&1 &
+python3 "$SCRIPTS/qwen_router.py" > "$LOGS/qwen-router.log" 2>&1 &
 ROUTER_PID=$!
 echo "[ai-qwen] Router (qwen-auto/-daily/-coder) → :8083 — Log: $LOGS/qwen-router.log"
 echo "[ai-qwen] Coder startet bei Bedarf, entlädt nach ${QWEN_CODER_IDLE_MIN} min Leerlauf — Log: $LOGS/mlxlm-coder.log"
-echo "[ai-qwen] Daily  ($DAILY) → :8081 (dieses Fenster)"
+echo "[ai-qwen] Daily → :8081 (dieses Fenster): ${DAILY_CMD[*]:2:1}"
 
 # Daily im Hintergrund + wait: so reagiert bash sofort auf Ctrl-C/SIGTERM (bei einem Vordergrund-Befehl würde
 # der Trap erst nach dessen Ende laufen). Der Router beendet beim SIGTERM auch einen von ihm gestarteten Coder.
-"$MLXLM" --model "$DAILY" --host 127.0.0.1 --port 8081 --temp 0.6 --top-p 0.95 --top-k 20 --max-tokens 16384 --prompt-cache-bytes 2GB &
+"${DAILY_CMD[@]}" &
 DAILY_PID=$!
 cleanup() {
   trap - INT TERM EXIT

@@ -4,14 +4,18 @@
   python3 scripts/test_router.py          # schnelle Tests ohne Modelle (<1s)
   python3 scripts/test_router.py --live   # zusätzlich gegen den laufenden Stack (ai-qwen-mlx), ~1–2 min
 
-Nach jeder Änderung an qwen_routing.py / qwen_router.py oder einem `pipx upgrade mlx-lm` ausführen.
+Nach jeder Änderung am Paket scripts/qwen/ oder einem `pipx upgrade mlx-lm` ausführen (Alias: ai-test).
 Nur Standardbibliothek (unittest).
 """
-import json, os, sys, threading, time, unittest, urllib.request
+import json, os, socket, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from qwen_routing import route                      # noqa: E402
-from qwen_router import pick_target, detect_loop, add_language_hint, LANG_HINT  # noqa: E402
+from qwen import config                                         # noqa: E402
+from qwen.coder import CoderManager                             # noqa: E402
+from qwen.guard import closing_events, content_delta, detect_loop  # noqa: E402
+from qwen.policies import LANG_HINT, prepare_request, with_system_hint  # noqa: E402
+from qwen.routing import choose_target, pick_target, route      # noqa: E402
+from qwen.stats import StatsWriter                              # noqa: E402
 
 LIVE = "--live" in sys.argv
 ROUTER = "http://localhost:8083/v1"
@@ -130,18 +134,222 @@ class TestLoopDetector(unittest.TestCase):
         self.assertLess(hit, 6000, "Schleife sollte nach wenigen tausend Zeichen erkannt werden")
 
 
-# ── Sprachhinweis ──────────────────────────────────────────────
-class TestLanguageHint(unittest.TestCase):
-    def test_inserts_system_message(self):
-        body = {"messages": [{"role": "user", "content": "hi"}]}
-        add_language_hint(body)
-        self.assertEqual(body["messages"][0], {"role": "system", "content": LANG_HINT})
+# ── Zielauswahl ────────────────────────────────────────────────
+class TestChooseTarget(unittest.TestCase):
+    def test_forced_public_and_real_ids(self):
+        self.assertEqual(choose_target({"model": "qwen-daily", "messages": [{"role": "user", "content": "python code"}]}), ("daily", "fest"))
+        self.assertEqual(choose_target({"model": "qwen-coder"}), ("coder", "fest"))
+        self.assertEqual(choose_target({"model": config.CODER.hf_id}), ("coder", "fest"))
 
-    def test_appends_once_to_existing_system(self):
-        body = {"messages": [{"role": "system", "content": "Du bist hilfreich."}, {"role": "user", "content": "hi"}]}
-        add_language_hint(body)
-        add_language_hint(body)
-        self.assertEqual(body["messages"][0]["content"].count(LANG_HINT), 1)
+    def test_auto_and_unknown_models_route_by_content(self):
+        msgs = [{"role": "user", "content": "Schreibe eine Python-Funktion"}]
+        self.assertEqual(choose_target({"model": "qwen-auto", "messages": msgs}), ("coder", "auto"))
+        self.assertEqual(choose_target({"model": "gpt-4", "messages": msgs}), ("coder", "auto"))
+        self.assertEqual(choose_target({}), ("daily", "auto"))
+
+
+# ── Anfrage-Regeln (policies) ──────────────────────────────────
+TOOLS = [{"type": "function", "function": {"name": f"t{i}", "parameters": {"type": "object"}}} for i in range(3)]
+
+
+class TestPrepareRequest(unittest.TestCase):
+    def test_sets_real_model_id_and_sampling_defaults(self):
+        out = prepare_request({"model": "qwen-auto", "messages": []}, "daily").body
+        self.assertEqual(out["model"], config.DAILY.hf_id)
+        for k, v in config.DAILY.request_sampling.items():
+            self.assertEqual(out[k], v)
+
+    def test_client_sampling_wins(self):
+        out = prepare_request({"messages": [], "temperature": 0.1}, "coder").body
+        self.assertEqual(out["temperature"], 0.1)
+        self.assertEqual(out["presence_penalty"], config.CODER.request_sampling["presence_penalty"])
+
+    def test_coder_gets_language_hint_and_loses_tools(self):
+        p = prepare_request({"messages": [{"role": "user", "content": "x"}], "tools": TOOLS, "tool_choice": "auto"}, "coder")
+        self.assertEqual(p.tools_stripped, 3)
+        self.assertNotIn("tools", p.body)
+        self.assertNotIn("tool_choice", p.body)
+        self.assertEqual(p.body["messages"][0], {"role": "system", "content": LANG_HINT})
+
+    def test_coder_tools_can_be_enabled(self):
+        p = prepare_request({"messages": [], "tools": TOOLS}, "coder", coder_tools=True)
+        self.assertEqual(p.tools_stripped, 0)
+        self.assertEqual(len(p.body["tools"]), 3)
+
+    def test_daily_keeps_tools_and_messages(self):
+        msgs = [{"role": "user", "content": "x"}]
+        p = prepare_request({"messages": msgs, "tools": TOOLS}, "daily")
+        self.assertEqual(p.body["tools"], TOOLS)
+        self.assertEqual(p.body["messages"], msgs)
+
+    def test_input_is_not_mutated(self):
+        body = {"model": "qwen-auto", "messages": [{"role": "system", "content": "S"}], "tools": TOOLS}
+        snapshot = json.dumps(body, sort_keys=True)
+        prepare_request(body, "coder")
+        self.assertEqual(json.dumps(body, sort_keys=True), snapshot)
+
+    def test_system_hint_appended_once(self):
+        msgs = with_system_hint(with_system_hint([{"role": "system", "content": "S"}], "H"), "H")
+        self.assertEqual(msgs[0]["content"].count("H"), 1)
+
+
+# ── Stream-Abschluss ───────────────────────────────────────────
+class TestClosingEvents(unittest.TestCase):
+    def parse(self, raw: bytes):
+        lines = [l for l in raw.decode().split("\n\n") if l]
+        return lines[-1], [json.loads(l[5:]) for l in lines[:-1]]
+
+    def test_closes_open_code_fence_and_ends_stream(self):
+        done, events = self.parse(closing_events("```python\nprint(1)", "m", "NOTE"))
+        self.assertEqual(done, "data: [DONE]")
+        self.assertTrue(events[0]["choices"][0]["delta"]["content"].startswith("\n```"))
+        self.assertEqual(events[-1]["choices"][0]["finish_reason"], "stop")
+
+    def test_no_extra_fence_when_balanced(self):
+        _, events = self.parse(closing_events("```a```", "m", "NOTE"))
+        self.assertEqual(events[0]["choices"][0]["delta"]["content"], "NOTE")
+
+    def test_content_delta(self):
+        self.assertEqual(content_delta('data: {"choices":[{"delta":{"content":"hi"}}]}'), "hi")
+        self.assertEqual(content_delta("data: [DONE]"), "")
+        self.assertEqual(content_delta(": keepalive"), "")
+
+
+# ── Coder bei Bedarf (simulierter Prozess) ─────────────────────
+class FakeProc:
+    def __init__(self):
+        self.alive = True
+        self.terminated = 0
+
+    def poll(self):
+        return None if self.alive else 0
+
+    def terminate(self):
+        self.terminated += 1
+        self.alive = False
+
+    def kill(self):
+        self.alive = False
+
+    def wait(self, timeout=None):
+        return 0
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+class TestCoderManager(unittest.TestCase):
+    def make(self, idle=60):
+        self.clock, self.procs, self.events = FakeClock(), [], []
+        self.up = False
+
+        def start():
+            p = FakeProc()
+            self.procs.append(p)
+            self.up = True
+            return p
+        mgr = CoderManager(start_process=start, is_up=lambda: self.up and bool(self.procs) and self.procs[-1].alive,
+                           idle_seconds=idle, on_event=lambda **e: self.events.append(e["event"]),
+                           clock=self.clock, start_timeout=5, poll_interval=0)
+        return mgr
+
+    def test_starts_once_and_reports_state(self):
+        m = self.make()
+        self.assertTrue(m.ensure_up())
+        self.assertTrue(m.ensure_up())
+        self.assertEqual(len(self.procs), 1)
+        self.assertEqual(m.state(), "geladen (vom Router gestartet)")
+        self.assertEqual(self.events, ["coder_start"])
+
+    def test_unloads_after_idle(self):
+        m = self.make(idle=60)
+        m.ensure_up()
+        self.clock.t += 30
+        self.assertFalse(m.maybe_unload())
+        self.clock.t += 61
+        self.assertTrue(m.maybe_unload())
+        self.assertEqual(self.procs[0].terminated, 1)
+        self.assertEqual(self.events, ["coder_start", "coder_stop"])
+
+    def test_active_request_prevents_unload(self):
+        m = self.make(idle=60)
+        m.begin()
+        m.ensure_up()
+        self.clock.t += 600
+        self.assertFalse(m.maybe_unload())
+        m.end()
+        self.clock.t += 61
+        self.assertTrue(m.maybe_unload())
+
+    def test_begin_resets_idle_timer(self):
+        m = self.make(idle=60)
+        m.ensure_up()
+        self.clock.t += 59
+        m.begin(); m.end()
+        self.clock.t += 59
+        self.assertFalse(m.maybe_unload())
+
+    def test_external_coder_is_never_stopped(self):
+        m = CoderManager(start_process=lambda: self.fail("darf nicht starten"), is_up=lambda: True,
+                         idle_seconds=0, clock=FakeClock())
+        self.assertTrue(m.ensure_up())
+        self.assertEqual(m.state(), "läuft extern")
+        self.assertFalse(m.maybe_unload())
+
+    def test_failed_start_returns_false(self):
+        dead = FakeProc(); dead.alive = False
+        m = CoderManager(start_process=lambda: dead, is_up=lambda: False, idle_seconds=60,
+                         start_timeout=5, poll_interval=0)
+        self.assertFalse(m.ensure_up())
+
+    def test_concurrent_ensure_up_starts_one_process(self):
+        m = self.make()
+        threads = [threading.Thread(target=m.ensure_up) for _ in range(8)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        self.assertEqual(len(self.procs), 1)
+
+    def test_stop_terminates_owned_process(self):
+        m = self.make()
+        m.ensure_up()
+        m.stop("test")
+        self.assertEqual(self.procs[0].terminated, 1)
+
+
+# ── Statistik ──────────────────────────────────────────────────
+class TestStats(unittest.TestCase):
+    def test_writes_jsonl_and_rotates(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.jsonl")
+            w = StatsWriter(path, max_bytes=200)
+            for i in range(20):
+                w.write(event="request", i=i)
+            self.assertTrue(os.path.exists(path + ".1"))
+            rows = [json.loads(l) for l in open(path)]
+            self.assertEqual(rows[-1]["i"], 19)
+            self.assertIn("ts", rows[-1])
+
+
+# ── Konfiguration ──────────────────────────────────────────────
+class TestConfig(unittest.TestCase):
+    def test_server_cmd_is_local_and_complete(self):
+        cmd = config.server_cmd(config.CODER)
+        self.assertIn(config.CODER.hf_id, cmd)
+        self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
+        self.assertEqual(cmd[cmd.index("--max-tokens") + 1], str(config.CODER.max_tokens))
+
+    def test_router_not_bound_to_all_interfaces(self):
+        self.assertNotIn("0.0.0.0", config.ROUTER_BIND_HOSTS)
+
+    def test_cli_prints_daily_command(self):
+        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "qwen", "config.py"),
+                              "cmd", "daily"], capture_output=True, text=True, check=True).stdout
+        self.assertIn(config.DAILY.hf_id, out)
 
 
 # ── Live-Tests gegen den laufenden Stack ───────────────────────
@@ -196,6 +404,32 @@ class TestLive(unittest.TestCase):
                                              extra={"tools": tools})
         self.assertEqual(route_hdr, "coder")
         self.assertIn("def ", content)
+
+    def test_not_reachable_from_lan(self):
+        try:
+            lan_ip = subprocess.run(["ipconfig", "getifaddr", "en0"], capture_output=True, text=True).stdout.strip()
+        except OSError:
+            lan_ip = ""
+        if not lan_ip:
+            self.skipTest("keine WLAN-IP")
+        with self.assertRaises(OSError):
+            socket.create_connection((lan_ip, config.ROUTER_PORT), timeout=2).close()
+
+    def test_rejects_oversized_body(self):
+        # nur die Header mit riesigem Content-Length schicken: der Router muss ablehnen, ohne den Body zu lesen
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", config.ROUTER_PORT, timeout=10)
+        conn.putrequest("POST", "/v1/chat/completions")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(config.MAX_BODY_BYTES + 1))
+        conn.endheaders()
+        self.assertEqual(conn.getresponse().status, 413)
+        conn.close()
+
+    def test_health_reports_coder_state(self):
+        h = json.load(urllib.request.urlopen(ROUTER.replace("/v1", "") + "/health", timeout=10))
+        self.assertTrue(h["daily"])
+        self.assertIn("coder_state", h)
 
     def test_parallel_requests_do_not_mix(self):
         tasks = {"java": ("Schreibe eine Java-Klasse Stack mit push und pop. Nur Code.", "class Stack"),

@@ -26,14 +26,14 @@ except ImportError:
 
 DIM, RESET, BOLD, CYAN, GREEN, YELLOW = "\033[2m", "\033[0m", "\033[1m", "\033[36m", "\033[32m", "\033[33m"
 
-ROUTER = "http://localhost:8083"
+from qwen.config import ROUTER_URL as ROUTER  # noqa: E402
 MODELS = {  # Sampling setzt der Router (Herstellerempfehlungen + Schleifenschutz)
     "daily": {"model": "qwen-daily", "color": CYAN},
     "coder": {"model": "qwen-coder", "color": GREEN},
 }
 
-# ── Router (Regeln in qwen_routing.py, geteilt mit dem qwen-auto Router) ──
-from qwen_routing import route  # noqa: E402
+# ── Router-Regeln (qwen/routing.py, geteilt mit dem Router) ──
+from qwen.routing import route  # noqa: E402
 
 
 # ── Server calls ──────────────────────────────────────────────

@@ -1,0 +1,278 @@
+"""Qwen-Router: OpenAI-kompatibler Endpunkt vor den lokalen Modellen (nur Orchestrierung).
+
+  GET  /v1/models            → qwen-auto, qwen-daily, qwen-coder
+  GET  /health               → Erreichbarkeit Daily/Coder, Coder-Zustand
+  POST /v1/chat/completions  → choose_target → prepare_request → an Daily (:8081) / Coder (:8082) weiterleiten
+
+Ablauf einer Anfrage: Ziel wählen (routing) → Coder ggf. starten (coder) → Fallback, falls Ziel offline →
+Anfrage umbauen (policies) → weiterleiten, Streams mit Schleifenschutz (guard) → Statistik (stats).
+Nur Standardbibliothek; für einen lokalen Einzelnutzer-Dienst bewusst ohne Framework.
+"""
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import logging
+import signal
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import config
+from .coder import CoderManager
+from .guard import CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop
+from .policies import prepare_request
+from .routing import choose_target
+from .stats import StatsWriter
+from .upstream import is_up
+
+log = logging.getLogger("qwen.router")
+
+
+@dataclass
+class App:
+    stats: StatsWriter
+    coder: CoderManager | None = None
+    started: float = field(default_factory=time.time)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.0"  # Verbindung nach jeder Antwort schließen → Streaming ohne Content-Length
+    server: "RouterServer"
+
+    def log_message(self, *args) -> None:  # eigenes Logging statt Access-Log
+        pass
+
+    @property
+    def app(self) -> App:
+        return self.server.app
+
+    def send_json(self, code: int, obj: dict) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    # ── GET ───────────────────────────────────────────────────
+    def do_GET(self) -> None:
+        path = self.path.rstrip("/")
+        if path in ("/v1/models", "/models"):
+            now = int(time.time())
+            self.send_json(200, {"object": "list", "data": [
+                {"id": mid, "object": "model", "created": now, "owned_by": "local", "meta": {"description": desc}}
+                for mid, (_, desc) in config.PUBLIC_MODELS.items()]})
+        elif path in ("/health", ""):
+            coder = self.app.coder
+            self.send_json(200, {"daily": is_up(config.DAILY.port), "coder": is_up(config.CODER.port),
+                                 "coder_state": coder.state() if coder else "nicht verwaltet"})
+        else:
+            self.send_json(404, {"error": "not found"})
+
+    # ── POST ──────────────────────────────────────────────────
+    def do_POST(self) -> None:
+        t0 = time.time()
+        if self.path.rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
+            return self.send_json(404, {"error": "not found"})
+        body = self._read_json()
+        if body is None:
+            return
+
+        requested = body.get("model", "qwen-auto")
+        target, how = choose_target(body)
+        coder = self.app.coder
+        holds_coder = target == "coder" and coder is not None
+        if holds_coder:
+            coder.begin()          # VOR ensure_up: sonst kann der Watchdog den Coder dazwischen entladen
+            coder.ensure_up()
+        try:
+            target = self._available_target(target)
+            if target is None:
+                return self.send_json(503, {"error": {"message": "Weder Daily noch Coder laufen — ai-qwen-mlx starten"}})
+            if holds_coder and target != "coder":
+                coder.end()
+                holds_coder = False
+            prepared = prepare_request(body, target, config.coder_tools_enabled())
+            stream = bool(prepared.body.get("stream"))
+            log.info("%s → %s (%s, stream=%s, msgs=%d, tools=%d%s)", requested, target, how, stream,
+                     len(prepared.body.get("messages") or []), len(prepared.body.get("tools") or []),
+                     f", {prepared.tools_stripped} tools entfernt" if prepared.tools_stripped else "")
+            result = self._forward(target, prepared.body, stream)
+            self.app.stats.write(event="request", model=requested, target=target, how=how, stream=stream,
+                                 msgs=len(body.get("messages") or []), tools_stripped=bool(prepared.tools_stripped),
+                                 seconds=round(time.time() - t0, 2), **result)
+        finally:
+            if holds_coder:
+                coder.end()
+
+    def _read_json(self) -> dict | None:
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            self.send_json(400, {"error": "invalid Content-Length"})
+            return None
+        if length > config.MAX_BODY_BYTES:
+            self.send_json(413, {"error": f"request body too large (max {config.MAX_BODY_BYTES // 1_000_000} MB)"})
+            return None
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            self.send_json(400, {"error": "invalid json"})
+            return None
+        if not isinstance(body, dict):
+            self.send_json(400, {"error": "json object expected"})
+            return None
+        return body
+
+    @staticmethod
+    def _available_target(target: str) -> str | None:
+        if is_up(config.TARGETS[target].port):
+            return target
+        other = "coder" if target == "daily" else "daily"
+        if is_up(config.TARGETS[other].port):
+            log.warning("%s offline → %s", target, other)
+            return other
+        return None
+
+    def _forward(self, target: str, body: dict, stream: bool) -> dict:
+        """Leitet weiter und gibt Statistikfelder zurück. Fehler nach Beginn der Antwort beenden den
+        Stream sauber (statt eine zweite HTTP-Antwort mitten in den Stream zu schreiben)."""
+        result = {"chars": 0, "loop_guard": False, "status": None, "error": None}
+        headers_sent = False
+        content = ""
+        conn = http.client.HTTPConnection(config.MODEL_HOST, config.TARGETS[target].port,
+                                          timeout=config.UPSTREAM_TIMEOUT_S)
+        try:
+            conn.request("POST", "/v1/chat/completions", body=json.dumps(body),
+                         headers={"Content-Type": "application/json", "Authorization": "Bearer local"})
+            resp = conn.getresponse()
+            result["status"] = resp.status
+            self.send_response(resp.status)
+            self.send_header("Content-Type", resp.getheader("Content-Type", "application/json"))
+            self.send_header("X-Qwen-Route", target)
+            self.end_headers()
+            headers_sent = True
+            if stream and resp.status == 200:
+                content, result["loop_guard"] = self._relay_stream(resp, target, body["model"])
+                result["chars"] = len(content)
+            else:
+                result["chars"] = self._relay_body(resp)
+        except (BrokenPipeError, ConnectionResetError):
+            log.info("Client hat die Verbindung geschlossen")
+            result["error"] = "client_closed"
+        except OSError as e:
+            log.error("Fehler bei %s: %s", target, e)
+            result["error"] = str(e)[:120]
+            try:
+                if not headers_sent:
+                    self.send_json(502, {"error": {"message": f"{target}: {e}"}})
+                elif stream:
+                    self.wfile.write(closing_events(content, body["model"], f"\n\n> ⚠️ *Verbindung zu {target} abgebrochen: {e}*"))
+                    self.wfile.flush()
+            except OSError:
+                pass
+        finally:
+            conn.close()  # bei Client-Abbruch/Schleife auch die Verbindung zum Modell schließen → Generierung stoppt
+        return result
+
+    def _relay_stream(self, resp, target: str, model: str) -> tuple[str, bool]:
+        content, checked_at = "", 0
+        for raw in resp:
+            self.wfile.write(raw)
+            content += content_delta(raw.decode("utf-8", "replace"))
+            if raw in (b"\n", b"\r\n"):  # Ende eines SSE-Events → flushen und prüfen
+                self.wfile.flush()
+                if len(content) - checked_at >= CHECK_EVERY:
+                    checked_at = len(content)
+                    reason = detect_loop(content)
+                    if reason:
+                        log.warning("⚠️ Schleife bei %s erkannt (%s, %d Zeichen) → abgebrochen", target, reason, len(content))
+                        self.wfile.write(closing_events(content, model, LOOP_NOTE))
+                        self.wfile.flush()
+                        return content, True
+        self.wfile.flush()
+        return content, False
+
+    def _relay_body(self, resp) -> int:
+        chunks = []
+        while chunk := resp.read1(8192):
+            chunks.append(chunk)
+            self.wfile.write(chunk)
+        self.wfile.flush()
+        try:
+            return len(json.loads(b"".join(chunks))["choices"][0]["message"].get("content") or "")
+        except (ValueError, KeyError, IndexError, TypeError):
+            return 0
+
+
+class RouterServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, app: App):
+        super().__init__(address, Handler)
+        self.app = app
+
+
+# ── Start ─────────────────────────────────────────────────────
+def build_app() -> App:
+    stats = StatsWriter(config.STATS_FILE, config.STATS_MAX_BYTES)
+    app = App(stats=stats)
+    if config.coder_on_demand():
+        def start_coder():
+            return subprocess.Popen(config.server_cmd(config.CODER), stdout=open(config.CODER_LOG, "a"),
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        app.coder = CoderManager(start_process=start_coder, is_up=lambda: is_up(config.CODER.port),
+                                 idle_seconds=config.coder_idle_minutes() * 60, on_event=stats.write)
+        app.coder.start_watchdog()
+    return app
+
+
+def serve(host: str, port: int, app: App, retries: int = 60, retry_delay: float = 5) -> None:
+    """Bindet und bedient eine Adresse. Der Loopback-Alias fehlt evtl. noch (ai-start setzt ihn parallel)."""
+    for attempt in range(retries):
+        try:
+            srv = RouterServer((host, port), app)
+            break
+        except OSError as e:
+            if attempt == 0:
+                log.warning("⏳ %s:%d noch nicht verfügbar (%s) — versuche erneut", host, port, e.strerror)
+            time.sleep(retry_delay)
+    else:
+        log.error("❌ %s:%d nicht verfügbar — Router dort nicht erreichbar", host, port)
+        return
+    log.info("lauscht auf http://%s:%d/v1", host, port)
+    srv.serve_forever()
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description="Qwen-Router")
+    p.add_argument("--port", type=int, default=config.ROUTER_PORT)
+    p.add_argument("--host", action="append", help=f"Bind-Adresse (mehrfach); Default: {', '.join(config.ROUTER_BIND_HOSTS)}")
+    a = p.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="[qwen-router %(asctime)s] %(message)s", datefmt="%H:%M:%S",
+                        stream=sys.stdout)
+
+    app = build_app()
+    hosts = a.host or list(config.ROUTER_BIND_HOSTS)
+
+    def shutdown(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, shutdown)  # ai-qwen.sh beendet den Router mit SIGTERM → Coder mitnehmen
+
+    for h in hosts[1:]:
+        threading.Thread(target=serve, args=(h, a.port, app), name=f"serve-{h}", daemon=True).start()
+    log.info("Modelle: %s%s", ", ".join(config.PUBLIC_MODELS),
+             f" — Coder bei Bedarf, entladen nach {app.coder.idle_seconds / 60:g} min Leerlauf" if app.coder else "")
+    try:
+        serve(hosts[0], a.port, app)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if app.coder:
+            app.coder.stop("Router beendet")
+    return 0

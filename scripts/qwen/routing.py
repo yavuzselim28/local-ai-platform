@@ -1,8 +1,18 @@
-"""Gemeinsame Routing-Regeln für ai-chat (chat.py) und den qwen-auto Router (qwen_router.py).
+"""Routing-Regeln: daily vs. coder. Reiner Keyword/Pattern-Check (Punktesystem), kein Modell-Call.
 
-route(text, last) → "coder" oder "daily". Reiner Keyword/Pattern-Check, kein Modell-Call.
+  route(text, last)      → Ziel für eine einzelne Nachricht (last = Ziel der vorherigen Nachricht)
+  pick_target(messages)  → Ziel für einen ganzen Verlauf (Open WebUI schickt die History mit)
+  choose_target(body)    → (Ziel, "fest"|"auto") für eine Chat-Completion-Anfrage
+
+Punkte: starke Muster (Codeblock, Stacktrace, Dateiname, Fehlername …) und Sprach-/Toolnamen je 2,
+Coding-Vokabular und DE/TR-Wortstämme je 1, Aufforderungen ("schreib … Funktion") 2.
+≥2 → coder; im laufenden Coding-Gespräch reicht 1; kurze Follow-ups (≤6 Wörter) bleiben beim letzten Ziel.
 """
+from __future__ import annotations
+
 import re
+
+from .config import PUBLIC_MODELS, TARGETS
 
 STRONG_CODE = [
     r"```", r"Traceback \(most recent call last\)", r"\bat [\w.$]+\(.*:\d+\)",  # code fence, stack traces
@@ -33,7 +43,7 @@ CODE_VERBS = r"\b(write|fix|refactor|optimi[sz]e|convert|implement|debug|review|
 CODE_VERBS_DE = r"\b(schreib|erstell|bau|implementier|programmier|refaktorier|debugg|optimier)\w*\b.{0,40}\b(funktion|methode|klasse|skript|script|programm|code|regex|test|algorithmus)"
 
 
-def route(text: str, last: str | None) -> str:
+def route(text: str, last: str | None = None) -> str:
     score = sum(2 for p in STRONG_CODE if re.search(p, text, re.I | re.M))
     words = re.findall(r"[\w+/#.-]+", text.lower())
     # Bindestrich-Komposita ("Python-Funktion", "Java-Klasse") zusätzlich in Teile zerlegen
@@ -50,3 +60,36 @@ def route(text: str, last: str | None) -> str:
     if last and len(words) <= 6:
         return last
     return "daily"
+
+
+# ── Verlauf und Anfrage ───────────────────────────────────────
+def text_of(content) -> str:
+    """OpenAI-content kann String oder Liste von Parts sein (Text/Bild)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return ""
+
+
+def pick_target(messages: list[dict]) -> str:
+    users = [text_of(m.get("content")) for m in messages if m.get("role") == "user"]
+    if not users:
+        return "daily"
+    last = None
+    for u in users[:-1]:  # Route der früheren Nachrichten (älteste zuerst) als "last" weiterreichen
+        last = route(u, last)
+    return route(users[-1], last)
+
+
+# feste Modell-IDs: öffentliche (qwen-daily/qwen-coder) und echte HF-IDs
+FORCED: dict[str, str] = {m.hf_id: name for name, m in TARGETS.items()}
+FORCED.update({mid: tgt for mid, (tgt, _) in PUBLIC_MODELS.items() if tgt})
+
+
+def choose_target(body: dict) -> tuple[str, str]:
+    requested = body.get("model", "qwen-auto")
+    if requested in FORCED:
+        return FORCED[requested], "fest"
+    return pick_target(body.get("messages") or []), "auto"
+
