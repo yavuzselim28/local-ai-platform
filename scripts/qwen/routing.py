@@ -6,7 +6,9 @@
 
 Punkte: starke Muster (Codeblock, Stacktrace, Dateiname, Fehlername …) und Sprach-/Toolnamen je 2,
 Coding-Vokabular und DE/TR-Wortstämme je 1, Aufforderungen ("schreib … Funktion") 2.
-≥2 → coder; im laufenden Coding-Gespräch reicht 1; kurze Follow-ups (≤6 Wörter) bleiben beim letzten Ziel.
+≥2 → coder; im laufenden Coding-Gespräch reicht 1; kurze Follow-ups (≤6 Wörter) bleiben beim letzten Ziel –
+aber nur, wenn sie wie ein Follow-up aussehen (Bezugswort wie "es"/"das"/"it", "jetzt", "mach …").
+Eine kurze, eigenständige Frage ("Was kann ich heute kochen?") geht zurück zu daily.
 """
 from __future__ import annotations
 
@@ -39,6 +41,15 @@ CODE_WORDS = set(
 CODE_STEMS = ("kod", "fonksiyon", "hata", "betik", "skript", "funktion", "fehler", "programmier")
 # Alltagswörter, die mit einem Stem beginnen, aber nichts mit Code zu tun haben
 STEM_EXCEPTIONS = ("funktionier", "kodak")
+# Bezugs-/Fortsetzungswörter: kurze Nachricht mit einem davon bezieht sich auf die vorige Antwort
+FOLLOWUP_WORDS = set(
+    "es dies diese dieser dieses diesen davon dazu daran damit darin darauf dafür jetzt nun nochmal stattdessen "
+    "mach mache füge ändere ändern kürzer länger besser schneller einfacher ausführlicher genauer weiter "
+    "it this that these those them now again instead add make change rename shorter longer simpler same too "
+    "bu bunu şunu onu şimdi tekrar ekle yap değiştir kısalt ok okay".split()
+)
+# "das" als Pronomen ("Wie funktioniert das?"), nicht als Artikel vor einem Nomen ("das Wetter")
+DAS_PRONOUN = r"\b[Dd]as\b(?!\s+[A-ZÄÖÜ])"
 CODE_VERBS = r"\b(write|fix|refactor|optimi[sz]e|convert|implement|debug|review|explain this) (a |the |my |this )?(code|function|script|query|class|regex|test|bug|error|program)"
 CODE_VERBS_DE = r"\b(schreib|erstell|bau|implementier|programmier|refaktorier|debugg|optimier)\w*\b.{0,40}\b(funktion|methode|klasse|skript|script|programm|code|regex|test|algorithmus)"
 
@@ -56,10 +67,15 @@ def route(text: str, last: str | None = None) -> str:
     # laufendes Coding-Gespräch: ein einzelnes Coding-Signal reicht, um beim Coder zu bleiben
     if last == "coder" and score >= 1:
         return "coder"
-    # short follow-up ("now add tests", "make it shorter") stays with the previous model
-    if last and len(words) <= 6:
+    # short follow-up ("now add tests", "make it shorter") stays with the previous model;
+    # a short self-contained question without reference to the previous answer does not
+    if last and len(words) <= 6 and is_followup(text, words):
         return last
     return "daily"
+
+
+def is_followup(text: str, words: list[str]) -> bool:
+    return any(w in FOLLOWUP_WORDS for w in words) or bool(re.search(DAS_PRONOUN, text))
 
 
 # ── Verlauf und Anfrage ───────────────────────────────────────

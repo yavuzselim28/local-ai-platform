@@ -74,6 +74,25 @@ class TestRouting(unittest.TestCase):
                 {"role": "user", "content": "danke! und was ist die Hauptstadt von Peru?"}]
         self.assertEqual(pick_target(msgs), "daily")
 
+    def test_short_general_question_leaves_coder(self):
+        for q in ["Wie wird das Wetter morgen?", "Was ist die Hauptstadt von Frankreich?",
+                  "Erzähl mir einen Witz", "Was kann ich heute Abend kochen?", "wie gehts dir?",
+                  "Who won the World Cup 2014?", "bugün hava nasıl?"]:
+            msgs = [{"role": "user", "content": "Schreibe eine Python-Funktion für Fibonacci"},
+                    {"role": "assistant", "content": "..."},
+                    {"role": "user", "content": q}]
+            with self.subTest(text=q):
+                self.assertEqual(pick_target(msgs), "daily")
+
+    def test_short_followup_after_coder(self):
+        for q in ["mach es kürzer", "Wie funktioniert das?", "jetzt mit docstring", "now add tests",
+                  "make it shorter", "bunu kısalt", "Das klappt nicht"]:
+            msgs = [{"role": "user", "content": "Schreibe eine Python-Funktion für Fibonacci"},
+                    {"role": "assistant", "content": "..."},
+                    {"role": "user", "content": q}]
+            with self.subTest(text=q):
+                self.assertEqual(pick_target(msgs), "coder")
+
     def test_short_followup_after_daily(self):
         msgs = [{"role": "user", "content": "Plane eine 3-Tage-Reise nach Rom"},
                 {"role": "assistant", "content": "..."},
