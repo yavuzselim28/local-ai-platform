@@ -8,14 +8,19 @@
   ai-memory delete ID [ID …]     gezielt löschen
   ai-memory forget "Thema"       Passendes zum Thema finden, Auswahl löschen (Nummern oder alle)
   ai-memory clear                ALLES löschen (vorher Backup nach ~/Backups)
+  ai-memory purge                Reste gelöschter Erinnerungen endgültig entfernen (Neuaufbau, Dienst kurz aus),
+                                 auf Wunsch auch die alten Backups
 
 IDs dürfen abgekürzt werden (die letzten 8 Zeichen reichen, solange eindeutig).
 Spricht den laufenden Dienst an (http://127.0.0.1:8765); Löschen ist endgültig.
 """
 import argparse
 import os
+import shutil
+import subprocess
 import sys
 import tarfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -23,6 +28,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qwen.config import MEMORY_URL  # noqa: E402
 from qwen.memory import WING, MemoryClient  # noqa: E402
 
+PALACE_DB = Path.home() / ".mempalace/palace/chroma.sqlite3"
+LABEL = "com.yavuz.mempalace"
+BACKUP_DIR = Path.home() / "Backups"
 BOLD, DIM, RESET, YELLOW, RED = "\033[1m", "\033[2m", "\033[0m", "\033[33m", "\033[31m"
 FORGET_MAX_DISTANCE = 0.35     # enger als beim Router (0.45): gemessen 03.12.2026 Thema 0.20–0.27, Fremdes 0.48
 TIMEOUT = 60
@@ -166,6 +174,76 @@ def cmd_forget(a):
         print("Nichts gelöscht.")
 
 
+# ── Dienst stoppen/starten (für purge) ────────────────────────
+def _launchctl(*args) -> int:
+    return subprocess.run(["launchctl", *args], capture_output=True).returncode
+
+
+def _wait(check, seconds: float) -> bool:
+    end = time.time() + seconds
+    while time.time() < end:
+        if check():
+            return True
+        time.sleep(1)
+    return False
+
+
+def service_stop() -> None:
+    service = f"gui/{os.getuid()}/{LABEL}"
+    _launchctl("bootout", service)
+    if not _wait(lambda: _launchctl("print", service) != 0, 30):   # bootout kehrt zu früh zurück
+        sys.exit("MemPalace-Dienst ließ sich nicht stoppen — nichts geändert")
+
+
+def service_start() -> bool:
+    plist = str(Path.home() / f"Library/LaunchAgents/{LABEL}.plist")
+    domain, service = f"gui/{os.getuid()}", f"gui/{os.getuid()}/{LABEL}"
+    _wait(lambda: _launchctl("print", service) == 0 or _launchctl("bootstrap", domain, plist) == 0, 30)
+    return _wait(mem.healthy, 60)
+
+
+def cmd_purge(a):
+    """Gelöschte Erinnerungen stehen weiter im Schreibprotokoll von ChromaDB (embeddings_queue), bis der Index
+    nach ~1000 Schreibvorgängen übernimmt — ein VACUUM entfernt sie nicht (gemessen 03.12.2026). Deshalb
+    'mempalace repair rebuild-index': baut den Palast nur aus den aktuellen Erinnerungen neu auf."""
+    count = len(all_drawers())
+    backups = sorted(BACKUP_DIR.glob("mempalace-*.tar.gz"))
+    print(f"Baut das Gedächtnis aus deinen {count} aktuellen Erinnerungen neu auf; Reste gelöschter Erinnerungen "
+          "verschwinden dabei. Der Dienst ist dafür kurz aus.")
+    if not confirm("Fortfahren?"):
+        return print("Abgebrochen.")
+    drop_backups = bool(backups) and confirm(
+        f"Auch die {len(backups)} alten Backups in ~/Backups löschen? Sie enthalten frühere Stände "
+        "(danach gibt es bis Sonntag kein Backup).", "ja")
+    palace = PALACE_DB.parent
+    before = {p.name for p in palace.parent.glob("palace.pre-rebuild-*")}
+    service_stop()
+    try:
+        r = subprocess.run([str(Path.home() / ".local/bin/mempalace"), "--palace", str(palace), "repair", "rebuild-index", "--yes"],
+                           capture_output=True, text=True, env={**os.environ, "MEMPALACE_HUB_FORWARD": "0"})
+        archives = [p for p in palace.parent.glob("palace.pre-rebuild-*") if p.name not in before]
+        ok = r.returncode == 0 and "Rebuild complete" in r.stdout
+    finally:
+        started = service_start()
+    after = len(all_drawers()) if started else -1
+    if not ok or after != count:
+        print(f"{RED}Neuaufbau fehlgeschlagen oder Anzahl stimmt nicht (vorher {count}, jetzt {after}){RESET}")
+        if archives:                           # alten Stand zurückholen
+            service_stop()
+            palace.rename(palace.with_name(f"palace.failed-purge-{datetime.now():%Y%m%d%H%M%S}"))
+            archives[0].rename(palace)
+            print("Alter Stand wiederhergestellt" + (" — Dienst läuft" if service_start() else
+                                                     f" — {RED}Dienst startet nicht{RESET}, Log prüfen"))
+        sys.exit((r.stdout + r.stderr)[-500:])
+    for arc in archives:                       # alter Stand mit allen Resten
+        shutil.rmtree(arc)
+    print(f"✓ Neu aufgebaut, Dienst läuft, {after} Erinnerungen vorhanden; Reste entfernt")
+    if drop_backups:
+        for b in backups:
+            b.unlink()
+        print(f"✓ {len(backups)} Backups gelöscht")
+
+
 def cmd_clear(a):
     rows = all_drawers()
     if not rows:
@@ -178,6 +256,7 @@ def cmd_clear(a):
         tar.add(Path.home() / ".mempalace", arcname=".mempalace", filter=lambda t: None if "/locks" in t.name else t)
     print(f"Backup: {backup}")
     delete([d["drawer_id"] for d in rows])
+    print(f"{DIM}Reste bleiben in der Datenbankdatei und im Backup, bis 'ai-memory purge' läuft.{RESET}")
 
 
 def main():
@@ -202,6 +281,8 @@ def main():
     s.set_defaults(fn=cmd_forget)
     s = sub.add_parser("clear", help="alles löschen (mit Backup)")
     s.set_defaults(fn=cmd_clear)
+    s = sub.add_parser("purge", help="Reste gelöschter Erinnerungen endgültig entfernen")
+    s.set_defaults(fn=cmd_purge)
     a = p.parse_args()
     (a.fn if a.cmd else cmd_overview)(a)
 
