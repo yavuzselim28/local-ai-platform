@@ -1,22 +1,22 @@
 # Local Kubernetes Platform
 
-> Multi-tenant platform engineering lab built on Docker Desktop (Kubernetes) on a MacBook Pro M5 Pro (64GB RAM).
-> Mirrors a production ROSA (Red Hat OpenShift on AWS) setup for hands-on platform engineering practice.
+> Platform engineering lab on a MacBook Pro M5 Pro (64GB RAM): Docker Desktop Kubernetes with
+> Open WebUI, local LLMs on Apple Silicon (MLX) behind a routing proxy, and automated ops agents.
 
 ---
 
 ## Architecture
 
 ```
+Host (macOS, Apple Silicon)
+├── MLX model servers   → Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082)
+├── Router (:8083)      → OpenAI-compatible endpoint: qwen-auto / qwen-daily / qwen-coder
+└── Ops agents          → launchd: health checks, patching with rollback, release scout, reports
+
 Cluster (docker-desktop)
-├── phoenix-dev      → Tenant "Phoenix" (Development)
-├── phoenix-prod     → Tenant "Phoenix" (Production)
-├── atlas-dev        → Tenant "Atlas" (Development)
-├── atlas-prod       → Tenant "Atlas" (Production)
-├── monitoring       → Prometheus + Grafana + OpenCost
-├── ingress-nginx    → NGINX Ingress Controller
-├── cert-manager     → Automatic TLS certificate management
-└── phoenix          → Open WebUI (+ Ollama) — talks to local MLX models on the host
+├── phoenix             → Open WebUI (custom Helm chart) — talks to the router on the host
+├── ingress-nginx       → NGINX Ingress Controller (ollama.local, argocd.local)
+└── argocd              → ArgoCD
 ```
 
 **Reachable Services:**
@@ -24,10 +24,8 @@ Cluster (docker-desktop)
 | URL | Service |
 |-----|---------|
 | http://localhost:3000 | Open WebUI (port-forward, started by `ai-start`) |
-| https://ollama.local | Open WebUI via Ingress (`ollama-start`) |
-| http://grafana.local | Grafana Dashboard |
-| http://opencost.local | OpenCost Chargeback |
-| https://argocd.local | ArgoCD GitOps Dashboard |
+| http://ollama.local | Open WebUI via Ingress (`ollama-start`) |
+| http://argocd.local | ArgoCD |
 
 ---
 
@@ -36,15 +34,12 @@ Cluster (docker-desktop)
 | Tool | Purpose |
 |------|---------|
 | Docker Desktop | Local Kubernetes cluster |
-| Helm | Package management (Prometheus, OpenCost, NGINX, Ollama) |
-| ArgoCD | GitOps continuous deployment |
-| cert-manager | Automatic TLS certificate lifecycle management |
-| mkcert | Local CA for trusted HTTPS without browser warnings |
-| Prometheus + Grafana | Monitoring and observability |
-| OpenCost | Chargeback and cost allocation per tenant |
+| Helm | Deploys Open WebUI (custom chart) |
 | NGINX Ingress | Ingress controller with local DNS via /etc/hosts |
-| MLX (mlx_lm.server, vllm-swift) | Local LLM inference on Apple Silicon (Qwen3.8-27B + Qwen3-Coder-30B) |
-| Open WebUI | Chat UI in the cluster, connected to the host MLX servers |
+| ArgoCD | GitOps tool, kept patched by the ops agents |
+| MLX (mlx_lm.server, vllm-swift) | Local LLM inference on Apple Silicon |
+| Open WebUI | Chat UI in the cluster, connected to the host models via the router |
+| launchd | Schedules for the ops agents and the Open WebUI port-forward |
 
 ---
 
@@ -52,22 +47,12 @@ Cluster (docker-desktop)
 
 ```
 mac-setup/
-├── charts/
-│   └── ollama/              # Custom Helm Chart: Ollama + Open WebUI
-│       ├── Chart.yaml
-│       ├── values.yaml
-│       └── templates/
-│           ├── deployment.yaml   # Deployments with Readiness + Liveness Probes
-│           ├── service.yaml
-│           ├── ingress.yaml      # TLS Ingress with cert-manager annotation
-│           └── pvc.yaml          # Persistent storage for Ollama and Open WebUI
-├── docs/
-│   └── runbooks/
-│       ├── copy-pvc-data.md      # How to copy data between PVCs
-│       └── tls-cert-manager.md   # TLS setup with cert-manager and mkcert
+├── charts/ollama/           # Helm values for Open WebUI (In-cluster Ollama scaled to 0)
+├── k8s/
+│   └── ollama-ingress-phoenix.yaml   # Ingress ollama.local → Open WebUI
 ├── scripts/
 │   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI port-forward, both models
-│   ├── ai-qwen.sh           # Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082) on mlx_lm.server + router (:8083)
+│   ├── ai-qwen.sh           # Daily (:8081) + coder (:8082) on mlx_lm.server + router (:8083)
 │   ├── qwen/                # Router package: one responsibility per module
 │   │   ├── config.py        #   single source of truth: models, ports, sampling, server commands
 │   │   ├── routing.py       #   daily vs. coder rules (pure functions)
@@ -77,183 +62,38 @@ mac-setup/
 │   │   ├── stats.py         #   JSONL request statistics with rotation
 │   │   ├── upstream.py      #   model server health checks
 │   │   └── server.py        #   HTTP router (orchestration only)
-│   ├── qwen_router.py       # Entry point for the router (qwen-auto / qwen-daily / qwen-coder)
+│   ├── qwen_router.py       # Entry point for the router
 │   ├── test_router.py       # Tests for routing rules and router (--live against the running stack)
-│   ├── ai_stats.py          # Request statistics from the router (duration, loop guard, coder load times)
+│   ├── ai_stats.py          # Request statistics from the router
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
 │   ├── port-forward.sh      # Open WebUI → localhost:3000 (LaunchAgent)
-│   ├── start.sh             # Cluster pods + ingress port-forward (ollama-start)
-│   └── update-openwebui.sh  # Update Open WebUI image
-├── ops/                     # Ops agents: health, patch (backup/test/rollback), release scout, reporter + launchd
-├── kagent/                  # kagent manifests (currently not installed)
-├── setup-mac.sh             # Full Mac bootstrap script
-├── ingress.yaml             # Ingress resources (grafana, opencost)
-├── rbac.yaml                # RBAC roles and bindings per tenant
-├── quotas.yaml              # ResourceQuotas per namespace
-├── limitrange.yaml          # LimitRange per namespace
-├── networkpolicy.yaml       # NetworkPolicy for Phoenix tenants
-├── networkpolicy-atlas.yaml # NetworkPolicy for Atlas tenants
-├── platform-doku.md         # Full platform documentation (German)
+│   ├── start.sh             # Open WebUI + ingress port-forward (ollama-start)
+│   └── update-openwebui.sh  # Update Open WebUI (Helm)
+├── ops/                     # Ops agents + launchd schedules
+├── dotfiles/.zshrc          # Aliases (ai-start, ai-chat, ai-test, ops-status …)
+├── setup-mac.sh             # Mac bootstrap script
 ├── SYSTEM_CONTEXT.md        # Current state of the whole local setup (German)
-├── MLX_CONTEXT.md           # MLX inference stack details (German)
-└── openshift-local-setup.md # CRC / OpenShift Local setup notes
-```
-
----
-
-## GitOps with ArgoCD
-
-This repository is the GitOps source of truth. ArgoCD watches the `charts/ollama` path and automatically syncs changes to the cluster.
-
-```
-Git Push → ArgoCD detects change → Auto-sync to Kubernetes
-```
-
-### Deploy Ollama via ArgoCD
-
-```bash
-argocd app create ollama-app \
-  --repo https://github.com/yavuzselim28/mac-setup \
-  --path charts/ollama \
-  --dest-server https://kubernetes.default.svc \
-  --dest-namespace ollama \
-  --sync-policy automated
-```
-
-```bash
-argocd app get ollama-app
+└── MLX_CONTEXT.md           # MLX inference stack details (German)
 ```
 
 ---
 
 ## Getting Started
 
-### Prerequisites
-
 ```bash
-brew install kubectl helm argocd k9s mkcert
+./setup-mac.sh     # Homebrew, CLI tools, Docker Desktop, VS Code, aliases
+ai-start           # cluster, Open WebUI port-forward, both Qwen models
+ai-chat            # terminal chat (second tab)
+ollama-start       # optional: Open WebUI via http://ollama.local
 ```
 
-### 1. Bootstrap Mac environment
+Update Open WebUI:
 
 ```bash
-chmod +x setup-mac.sh && ./setup-mac.sh
+update-openwebui   # helm upgrade ollama-app -n phoenix -f charts/ollama/values.yaml
 ```
 
-### 2. Tenant namespaces and policies
-
-```bash
-kubectl create namespace phoenix-dev
-kubectl create namespace phoenix-prod
-kubectl create namespace atlas-dev
-kubectl create namespace atlas-prod
-
-kubectl label namespace phoenix-dev tenant=phoenix
-kubectl label namespace phoenix-prod tenant=phoenix
-kubectl label namespace atlas-dev tenant=atlas
-kubectl label namespace atlas-prod tenant=atlas
-
-kubectl apply -f quotas.yaml
-kubectl apply -f limitrange.yaml
-kubectl apply -f rbac.yaml
-kubectl apply -f networkpolicy.yaml
-kubectl apply -f networkpolicy-atlas.yaml
-```
-
-### 3. Monitoring (Prometheus + Grafana)
-
-```bash
-helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
-helm repo update
-kubectl create namespace monitoring
-
-helm install monitoring prometheus-community/kube-prometheus-stack -n monitoring \
-  --set "prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.accessModes[0]=ReadWriteOnce" \
-  --set "prometheus.prometheusSpec.storageSpec.volumeClaimTemplate.spec.resources.requests.storage=10Gi" \
-  --set "grafana.persistence.enabled=true" \
-  --set "grafana.persistence.size=2Gi"
-```
-
-### 4. Chargeback (OpenCost)
-
-```bash
-helm repo add opencost https://opencost.github.io/opencost-helm-chart
-helm repo update
-
-helm install opencost opencost/opencost -n monitoring \
-  --set opencost.exporter.defaultClusterId=local \
-  --set opencost.prometheus.internal.enabled=true \
-  --set opencost.prometheus.internal.serviceName=monitoring-kube-prometheus-prometheus \
-  --set opencost.prometheus.internal.namespaceName=monitoring \
-  --set opencost.prometheus.internal.port=9090
-```
-
-### 5. Ingress and local DNS
-
-```bash
-helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
-helm install ingress-nginx ingress-nginx/ingress-nginx -n ingress-nginx --create-namespace
-
-sudo sh -c 'echo "127.0.0.1 grafana.local opencost.local ollama.local argocd.local" >> /etc/hosts'
-
-kubectl apply -f ingress.yaml
-```
-
-### 6. TLS with cert-manager and mkcert
-
-```bash
-# Install mkcert CA
-mkcert -install
-
-# Install cert-manager
-kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.17.1/cert-manager.yaml
-
-# Load mkcert CA into cert-manager
-kubectl create secret tls mkcert-ca \
-  --cert="$HOME/Library/Application Support/mkcert/rootCA.pem" \
-  --key="$HOME/Library/Application Support/mkcert/rootCA-key.pem" \
-  -n cert-manager
-
-# Create ClusterIssuer
-kubectl apply -f - <<EOF
-apiVersion: cert-manager.io/v1
-kind: ClusterIssuer
-metadata:
-  name: mkcert-issuer
-spec:
-  ca:
-    secretName: mkcert-ca
-EOF
-```
-
-See `docs/runbooks/tls-cert-manager.md` for full details.
-
-### 7. Ollama and Open WebUI
-
-```bash
-helm upgrade --install ollama-app ~/ollama-k8s/ollama-chart -n phoenix -f charts/ollama/values.yaml
-```
-
-> No ArgoCD Applications are configured at the moment — deploys go through Helm directly.
 > Open WebUI stores its model connections in its database; change them under Admin Settings → Connections.
-
-### 8. Local models
-
-```bash
-ai-start     # everything: cluster, port-forward, both Qwen models
-ai-chat      # terminal chat (second tab)
-```
-
----
-
-## Persistent Storage
-
-| Component | PVC | Size | Contents |
-|-----------|-----|------|----------|
-| Ollama | ollama-app-pvc | 10Gi | LLM models (Ollama scaled to 0 — models now run on the host via MLX) |
-| Open WebUI | ollama-app-webui-pvc | 2Gi | Chats, settings, uploads |
-| Prometheus | auto-generated | 10Gi | Metrics history |
-| Grafana | auto-generated | 2Gi | Dashboard configs |
 
 ---
 
@@ -265,7 +105,7 @@ Models run natively on the host via MLX (Apple Silicon GPU, unified memory) — 
 |------|-------|------|--------|-------|
 | Daily | Qwen3.8-27B (MLX 4-bit) | 8081 | ~16GB | General questions, reasoning |
 | Coder | Qwen3-Coder-30B-A3B (MLX 4-bit) | 8082 | ~17GB | Code; MoE → fast |
-| Alternative | Qwen3.8-27B on vllm-swift | 8000 | ~16GB | TurboQuant KV cache, batching |
+| Alternative | Qwen3.8-27B on vllm-swift | 8000 | ~16GB | TurboQuant KV cache, batching (`ai-qwen-vllm`) |
 
 The router starts the coder on the first coding request and unloads it after 15 minutes idle,
 so most of the time only the daily model (~17GB) is resident.
@@ -312,44 +152,19 @@ Details: [ops/README.md](ops/README.md)
 
 ---
 
-## Mapping: Local to ROSA (Production)
+## Persistent Storage
 
-| Local | ROSA / Work |
-|-------|-------------|
-| docker-desktop cluster | ROSA cluster on AWS |
-| Namespace phoenix-dev | Namespace kunde-a-dev |
-| ResourceQuota | ResourceQuota |
-| LimitRange | LimitRange |
-| RBAC | RBAC + OpenShift Groups |
-| NetworkPolicy | NetworkPolicy |
-| Prometheus + PVC | Dedicated Prometheus instance |
-| OpenCost (simulated costs) | OpenCost (real AWS costs) |
-| NGINX Ingress | HAProxy / OpenShift Router |
-| mkcert + cert-manager | cert-manager + Let's Encrypt |
-| grafana.local | grafana.firma.de |
-
----
-
-## Runbooks
-
-| Runbook | Description |
-|---------|-------------|
-| [Copy PVC Data](docs/runbooks/copy-pvc-data.md) | How to migrate data between PersistentVolumeClaims |
-| [TLS with cert-manager](docs/runbooks/tls-cert-manager.md) | Local HTTPS with mkcert CA and cert-manager |
+| Component | PVC | Size | Contents |
+|-----------|-----|------|----------|
+| Open WebUI | ollama-app-webui-pvc | 2Gi | Chats, settings, uploads |
 
 ---
 
 ## Skills Demonstrated
 
-- Multi-tenant Kubernetes — Namespace isolation, RBAC, NetworkPolicy, ResourceQuota, LimitRange
-- Helm — Custom Chart development with Probes, PVCs, Resource Limits
-- GitOps — ArgoCD with automated sync policies
-- Observability — Prometheus + Grafana with persistent storage
-- FinOps / Chargeback — OpenCost for per-tenant cost allocation
-- TLS — cert-manager with local CA (mkcert), production-ready for Let's Encrypt
-- Local LLM — MLX inference on Apple Silicon with a custom routing proxy, Open WebUI deployed via Helm
+- Kubernetes — Helm deployments with probes, PVCs and resource limits; NGINX Ingress
+- Local LLM — MLX inference on Apple Silicon with a custom routing proxy (tested, on-demand model loading)
 - Ops automation — scheduled health checks and patching with backup, tests and automatic rollback
-- Platform Engineering — Reproducible environment mirroring production ROSA setup
 
 ---
 

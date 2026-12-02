@@ -20,8 +20,6 @@ sudo kubectl port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx &
 
 echo "✅ Done!"
 echo "🤖 Open WebUI: http://ollama.local"
-echo "🔗 Grafana:    http://grafana.local"
-echo "🔗 OpenCost:   http://opencost.local"
 echo ""
 echo "AI Backends starten:"
 echo "  ai-qwen-mlx    → MLXServer: Qwen3.8-27B Daily (Port 8081) + Qwen3-Coder-30B (Port 8082) ✅ empfohlen"
