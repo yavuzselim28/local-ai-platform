@@ -16,6 +16,7 @@ alias ai-qwen-vllm="lsof -ti:8000 | xargs kill -9 2>/dev/null; sleep 1; vllm-swi
 alias ollama-start="~/mac-setup/scripts/start.sh"
 alias ollama-stop="~/ollama-k8s/stop.sh"
 alias update-openwebui="~/mac-setup/scripts/update-openwebui.sh"
+alias update-all="brew update && brew upgrade && update-openwebui"   # alles auf einmal aktualisieren
 alias grafana-pass="kubectl --namespace monitoring get secrets monitoring-grafana -o jsonpath=\"{.data.admin-password}\" | base64 -d ; echo"
 alias grafana-password="kubectl --namespace monitoring get secrets monitoring-grafana -o jsonpath=\"{.data.admin-password}\" | base64 -d ; echo"
 alias monitoring-start="kubectl scale deployment monitoring-grafana monitoring-kube-state-metrics opencost -n monitoring --replicas=1 && kubectl scale statefulset prometheus-monitoring-kube-prometheus-prometheus alertmanager-monitoring-kube-prometheus-alertmanager -n monitoring --replicas=1"
