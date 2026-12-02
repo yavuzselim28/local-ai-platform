@@ -1,4 +1,8 @@
 #!/bin/bash
+# ollama-start — Open WebUI zusätzlich über http://ollama.local erreichbar machen:
+#   Open-WebUI-Pod hochfahren, Ingress anwenden, Port-Forward des Ingress-Controllers auf Port 80 (braucht sudo).
+# Für den normalen Betrieb reicht ai-start (Open WebUI unter http://localhost:3000).
+case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 sudo sysctl iogpu.wired_limit_mb=52429 2>/dev/null
 echo "🚀 Starting Platform Stack..."
 

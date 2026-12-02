@@ -51,7 +51,7 @@ def wait_for_docker(seconds: int = 180) -> None:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Ops-Koordinator")
+    p = argparse.ArgumentParser(prog="ops", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["status", "health", "patch"])
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--daily", action="store_const", const="daily", dest="mode")

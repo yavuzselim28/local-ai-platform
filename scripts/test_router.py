@@ -588,5 +588,7 @@ class TestLive(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print(__doc__.strip() + "\n\nWeitere Optionen (unittest):")
     argv = [a for a in sys.argv if a != "--live"]
     unittest.main(argv=argv, verbosity=2)

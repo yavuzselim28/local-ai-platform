@@ -74,7 +74,7 @@ mac-setup/
 │   └── update-openwebui.sh  # Update Open WebUI (Helm)
 ├── memory/                  # MemPalace: install.sh + LaunchAgent
 ├── ops/                     # Ops agents + launchd schedules
-├── dotfiles/.zshrc          # Aliases (ai-start, ai-chat, ai-test, ai-memory, ops-status …)
+├── dotfiles/.zshrc          # Aliases with descriptions (source for ai-help)
 ├── setup-mac.sh             # Mac bootstrap script
 ├── SYSTEM_CONTEXT.md        # Current state of the whole local setup (German)
 └── MLX_CONTEXT.md           # MLX inference stack details (German)
@@ -86,6 +86,7 @@ mac-setup/
 
 ```bash
 ./setup-mac.sh     # Homebrew, CLI tools, Docker Desktop, VS Code, aliases
+ai-help            # list of all commands; ai-help NAME shows a command's help (starts nothing)
 ./memory/install.sh  # long-term memory (MemPalace) as a LaunchAgent
 ai-start           # cluster, Open WebUI port-forward, both Qwen models
 ai-chat            # terminal chat (second tab)

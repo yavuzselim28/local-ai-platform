@@ -86,7 +86,7 @@ def stream(model_id, messages, show_think):
 
 # ── Main loop ─────────────────────────────────────────────────
 def main():
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(prog="ai-chat", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--show-think", action="store_true", help="show the daily model's reasoning")
     p.add_argument("--system", default=None)
     a = p.parse_args()

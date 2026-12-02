@@ -6,6 +6,7 @@
 #   4. Open WebUI Port-Forward → http://localhost:3000
 #   5. Gedächtnis (MemPalace, LaunchAgent com.yavuz.mempalace) läuft
 # Ctrl-C beendet die Modelle. Docker/K8s/Port-Forward laufen weiter.
+case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 SCRIPTS="$HOME/mac-setup/scripts"
 PF_AGENT="gui/$(id -u)/com.yavuz.port-forward"
 MEM_AGENT="gui/$(id -u)/com.yavuz.mempalace"

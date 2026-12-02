@@ -6,6 +6,7 @@
 #             beendet ihn nach QWEN_CODER_IDLE_MIN Minuten Leerlauf (Default 15) → spart ~17–24GB RAM
 # Ctrl-C beendet alles. Modelle laden beim ersten Request (lazy) — die erste Antwort dauert etwas länger.
 # Modelle, Ports und Parameter stehen zentral in scripts/qwen/config.py
+case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 SCRIPTS="$HOME/mac-setup/scripts"
 LOGS="$HOME/Library/Logs"
 read -r -a DAILY_CMD <<< "$(python3 "$SCRIPTS/qwen/config.py" cmd daily)" || exit 1
