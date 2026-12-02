@@ -1,5 +1,5 @@
 # ~/.zshrc — Referenzkopie aus mac-setup (Stand November 2026)
-# Secrets (z.B. LANGFUSE_*_KEY) gehören in ~/.zshrc.local — die Datei wird unten geladen und ist NICHT im Repo.
+# Secrets gehören in ~/.zshrc.local — die Datei wird unten geladen und ist NICHT im Repo.
 
 export PATH="$HOME/.local/bin:$PATH"
 
@@ -20,11 +20,6 @@ alias update-all="brew update && brew upgrade && update-openwebui"   # alles auf
 alias ops-status="python3 ~/mac-setup/ops/ops.py status"      # Ops-Team: Überblick
 alias agent-monitor="ops-status"                                # = ops-status
 alias ai-monitor="ops-status"                                   # = ops-status
-
-# ── Langfuse (Keys in ~/.zshrc.local) ────────────────────────
-export LANGFUSE_HOST="http://localhost:3001"
-# export LANGFUSE_PUBLIC_KEY="pk-lf-..."
-# export LANGFUSE_SECRET_KEY="sk-lf-..."
 
 # ── tmux: automatisch an Session "main" attachen oder neu erstellen
 tmux() {

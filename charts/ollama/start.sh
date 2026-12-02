@@ -29,8 +29,6 @@ cd ~/llama-cpp-turboquant && ./build/bin/llama-server \
 
 echo "✅ Done!"
 echo "🤖 Open WebUI: http://ollama.local"
-echo "🔗 Grafana: http://grafana.local"
-echo "🔗 OpenCost: http://opencost.local"
 echo "🧠 TurboQuant: http://localhost:8080"
 echo ""
 echo "Press Ctrl+C to stop"
