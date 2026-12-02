@@ -65,10 +65,6 @@ def check_pods(r: Result) -> None:
         r.add("Kubernetes", "Pods", OK, f"{len(now)} Pods laufen")
     if new_restarts:
         r.add("Kubernetes", "Neustarts", WARN, "seit letztem Lauf: " + ", ".join(new_restarts))
-    rc, out = run(["kubectl", "get", "deploy", "-n", "phoenix", "ollama-app-ollama", "-o",
-                   "jsonpath={.spec.replicas}"], timeout=10)
-    if rc == 0 and out not in ("0", ""):
-        r.add("Kubernetes", "In-Cluster-Ollama", WARN, f"läuft wieder ({out} Replica) — sollte aus sein (0)")
 
 
 def check_memory_disk(r: Result) -> None:

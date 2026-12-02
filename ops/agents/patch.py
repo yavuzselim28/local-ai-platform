@@ -153,7 +153,6 @@ class PatchAgent:
         if rev_before and helm_revision("ollama-app", "phoenix") != rev_before:
             run(["helm", "rollback", "ollama-app", rev_before, "-n", "phoenix", "--wait", "--timeout", "5m"], timeout=360)
         run(["git", "checkout", "--", "charts/ollama/values.yaml"], cwd=REPO_DIR)
-        run(["kubectl", "scale", "deployment", "ollama-app-ollama", "-n", "phoenix", "--replicas=0"], timeout=60)
         self.r.add("Open WebUI", "Update", FAIL, f"{latest} nicht gesund → helm rollback auf {current}. "
                    f"DB-Backup: {backup}. Ausgabe: {out[-150:]}")
 

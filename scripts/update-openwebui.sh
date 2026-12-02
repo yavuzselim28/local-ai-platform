@@ -8,6 +8,4 @@ docker pull "ghcr.io/open-webui/open-webui:$LATEST"
 sed -i '' "s|open-webui:v\\{0,1\\}[0-9.]*|open-webui:${LATEST}|" ~/mac-setup/charts/ollama/values.yaml
 helm upgrade ollama-app ~/ollama-k8s/ollama-chart -n phoenix -f ~/mac-setup/charts/ollama/values.yaml
 kubectl rollout status deployment/ollama-app-open-webui -n phoenix
-# Chart setzt replicas fest auf 1 → In-Cluster-Ollama wieder aus (Modelle laufen per MLX auf dem Host)
-kubectl scale deployment ollama-app-ollama -n phoenix --replicas=0
 echo "Fertig: $LATEST ausgerollt (values.yaml geaendert, aber noch NICHT committet -- git add/commit/push separat)"

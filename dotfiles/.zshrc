@@ -14,7 +14,6 @@ alias ai-qwen-vllm="lsof -ti:8000 | xargs kill -9 2>/dev/null; sleep 1; vllm-swi
 
 # ── Plattform / Kubernetes ───────────────────────────────────
 alias ollama-start="~/mac-setup/scripts/start.sh"
-alias ollama-stop="~/ollama-k8s/stop.sh"
 alias update-openwebui="~/mac-setup/scripts/update-openwebui.sh"
 alias update-all="brew update && brew upgrade && update-openwebui"   # alles auf einmal aktualisieren
 alias ops-status="python3 ~/mac-setup/ops/ops.py status"      # Ops-Team: Überblick

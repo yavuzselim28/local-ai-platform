@@ -42,11 +42,9 @@ class TestPodCheck(unittest.TestCase):
         health.run = self._run
         self.tmp.cleanup()
 
-    def check(self, pods, replicas="0"):
+    def check(self, pods):
         def fake_run(cmd, **kw):
-            if "pods" in cmd:
-                return 0, json.dumps({"items": pods})
-            return 0, replicas   # ollama-replicas
+            return 0, json.dumps({"items": pods})
         health.run = fake_run
         r = Result("health")
         health.check_pods(r)
@@ -68,10 +66,6 @@ class TestPodCheck(unittest.TestCase):
         c = self.check([pod("repo", restarts=7)])
         self.assertEqual(c["Neustarts"].level, WARN)
         self.assertIn("+2", c["Neustarts"].message)
-
-    def test_incluster_ollama_running_is_warned(self):
-        c = self.check([pod("a")], replicas="1")
-        self.assertEqual(c["In-Cluster-Ollama"].level, WARN)
 
 
 class TestScoutHeuristic(unittest.TestCase):
