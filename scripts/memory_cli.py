@@ -260,7 +260,7 @@ def cmd_clear(a):
 
 
 def main():
-    p = argparse.ArgumentParser(prog="ai-memory", description="Gedächtnis der lokalen AI ansehen und aufräumen")
+    p = argparse.ArgumentParser(prog="ai-memory", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("list", help="auflisten (neueste zuerst)")
     s.add_argument("--all", action="store_true")

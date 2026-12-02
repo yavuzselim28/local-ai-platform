@@ -4,23 +4,42 @@
 export PATH="$HOME/.local/bin:$PATH"
 
 # ── Lokale AI ────────────────────────────────────────────────
-# Format für ai-help: alias name="befehl"   # Beschreibung  (Abschnitte: "# ── Name ──")
-alias ai-help="python3 ~/mac-setup/scripts/ai_help.py"            # diese Übersicht; ai-help NAME zeigt die Hilfe eines Befehls
+# Format für ai-help: alias name="befehl"   # Beschreibung
+#                     #   aufruf            was er tut        (Beispielzeilen direkt unter dem Alias)
+alias ai-help="python3 ~/mac-setup/scripts/ai_help.py"            # diese Übersicht
+#   ai-help NAME                    ausführliche Hilfe eines Befehls (startet nichts)
 alias ai-start="~/mac-setup/scripts/ai-start.sh"                  # alles starten: Docker/K8s, Open WebUI, Modelle, Gedächtnis
+#   ai-start                        danach Open WebUI: http://localhost:3000 · Strg-C stoppt die Modelle
 alias ai-chat="python3 ~/mac-setup/scripts/chat.py"               # Terminal-Chat mit Auto-Routing (zweiter Tab)
-alias ai-memory="python3 ~/mac-setup/scripts/memory_cli.py"       # Gedächtnis ansehen, durchsuchen, löschen
+#   ai-chat                         im Chat: /code … /chat … /mode auto|code|chat /think /reset /exit
+alias ai-memory="python3 ~/mac-setup/scripts/memory_cli.py"       # Gedächtnis der AI ansehen und aufräumen
+#   ai-memory                       Überblick + neueste Erinnerungen
+#   ai-memory list --all            alle Erinnerungen
+#   ai-memory search "Urlaub"       nach Inhalt suchen
+#   ai-memory show ID               eine Erinnerung ganz anzeigen (ID = letzte 8 Zeichen aus der Liste)
+#   ai-memory delete ID             gezielt löschen
+#   ai-memory forget "Thema"        zu einem Thema suchen, per Nummer auswählen und löschen
+#   ai-memory clear                 alles löschen (mit Backup)
+#   ai-memory purge                 Reste gelöschter Erinnerungen endgültig von der Platte
 alias ai-stats="python3 ~/mac-setup/scripts/ai_stats.py"          # Router-Statistik: Dauer, Routing, Gedächtnis, Coder
-alias ai-test="python3 ~/mac-setup/scripts/test_router.py"        # Router-Tests (--live gegen den laufenden Stack)
+#   ai-stats --days 1               nur die letzten 24 Stunden
+alias ai-test="python3 ~/mac-setup/scripts/test_router.py"        # Router-Tests
+#   ai-test                         schnelle Tests ohne Modelle (<1 s)
+#   ai-test --live                  gegen den laufenden Stack (~1–2 min, nach Router-Änderungen)
 alias ai-qwen-mlx="~/mac-setup/scripts/ai-qwen.sh"                # nur Modelle + Router starten (ohne Cluster)
 alias ai-qwen-vllm="~/mac-setup/scripts/ai-qwen-vllm.sh"          # Alternative: Qwen3.8 auf vllm-swift (Port 8000)
 
 # ── Plattform / Kubernetes ───────────────────────────────────
 alias ollama-start="~/mac-setup/scripts/start.sh"                 # Open WebUI zusätzlich über http://ollama.local
 alias update-openwebui="~/mac-setup/scripts/update-openwebui.sh"  # Open WebUI sofort aktualisieren
-alias update-all="~/mac-setup/scripts/update-all.sh"              # Brew + Open WebUI sofort aktualisieren
+alias update-all="~/mac-setup/scripts/update-all.sh"              # Brew + Open WebUI sofort aktualisieren (sonst macht's der Patch-Agent)
 
 # ── Ops-Agenten ──────────────────────────────────────────────
-alias ops-status="python3 ~/mac-setup/ops/ops.py status"          # Ops-Team: Zeitpläne, letzte Läufe, neuester Bericht
+alias ops="python3 ~/mac-setup/ops/ops.py"                        # Ops-Team: prüft und patcht automatisch (täglich 9:30, So 10:00)
+#   ops status                      Zeitpläne, letzte Läufe, neuester Bericht
+#   ops health                      Zustand + verfügbare Updates jetzt prüfen
+#   ops patch --weekly --dry-run    zeigen, was sonntags passieren würde
+alias ops-status="ops status"                                     # = ops status
 alias agent-monitor="ops-status"                                  # = ops-status
 alias ai-monitor="ops-status"                                     # = ops-status
 

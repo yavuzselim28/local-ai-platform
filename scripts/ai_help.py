@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """ai-help — Übersicht über alle Befehle (Aliase) des mac-setup.
 
-  ai-help          alle Befehle mit Kurzbeschreibung, nach Bereichen
+  ai-help          alle Befehle mit Beschreibung und den wichtigsten Aufrufen (Spickzettel)
   ai-help NAME     ausführliche Hilfe eines Befehls (ruft "NAME --help" auf, startet nichts)
 
-Quelle ist dotfiles/.zshrc: jede Zeile  alias name="befehl"   # Beschreibung
-Neue Aliase dort mit Beschreibung eintragen, dann erscheinen sie hier automatisch.
+Quelle ist dotfiles/.zshrc:
+  alias name="befehl"   # Beschreibung
+  #   aufruf            was er tut          ← beliebig viele Beispielzeilen direkt darunter
+Neue Aliase dort eintragen, dann erscheinen sie hier automatisch.
 """
 import os
 import re
@@ -20,17 +22,23 @@ LIVE = Path.home() / ".zshrc"
 BOLD, DIM, RESET, CYAN, YELLOW = "\033[1m", "\033[2m", "\033[0m", "\033[36m", "\033[33m"
 ALIAS = re.compile(r'^alias ([\w-]+)="((?:[^"\\]|\\.)*)"\s*(?:#\s*(.*))?$')
 SECTION = re.compile(r"^# ── (.+?) ─")
+EXAMPLE = re.compile(r"^#   (\S.*?)(?:\s{2,}(\S.*))?$")   # "#   aufruf    beschreibung"
 
 
-def parse(path: Path) -> list[tuple[str, list[tuple[str, str, str]]]]:
-    """[(Abschnitt, [(name, befehl, beschreibung)])] in Dateireihenfolge."""
-    sections, current = [], None
+def parse(path: Path) -> list[tuple[str, list[tuple[str, str, str, list]]]]:
+    """[(Abschnitt, [(name, befehl, beschreibung, [(aufruf, was)])])] in Dateireihenfolge."""
+    sections, current, last = [], None, None
     for line in path.read_text().splitlines():
         if m := SECTION.match(line):
-            current = (m.group(1).strip(), [])
+            current, last = (m.group(1).strip(), []), None
             sections.append(current)
         elif (m := ALIAS.match(line.strip())) and current is not None:
-            current[1].append((m.group(1), m.group(2), (m.group(3) or "").strip()))
+            last = (m.group(1), m.group(2), (m.group(3) or "").strip(), [])
+            current[1].append(last)
+        elif last and (m := EXAMPLE.match(line)):
+            last[3].append((m.group(1).strip(), (m.group(2) or "").strip()))
+        else:
+            last = None                         # Beispielzeilen nur direkt unter dem Alias
     return [s for s in sections if s[1]]
 
 
@@ -42,36 +50,49 @@ def live_aliases() -> set[str]:
 
 def overview() -> None:
     sections, live = parse(DOTFILE), live_aliases()
-    width = max(len(n) for _, rows in sections for n, _, _ in rows)
-    print(f"{BOLD}mac-setup — Befehle{RESET}  {DIM}(ai-help NAME für Details){RESET}")
+    names = {n for _, rows in sections for n, *_ in rows}
+    # reine Zweitnamen (alias b="a") nicht als eigene Zeile, sondern als "auch: b" bei a
+    also: dict[str, list[str]] = {}
+    for _, rows in sections:
+        for n, cmd, *_ in rows:
+            target = cmd.split()[0] if cmd.split() else ""
+            if target in names and cmd.split() == [target]:
+                also.setdefault(target, []).append(n)
+    hidden = {n for ns in also.values() for n in ns}
+    width = max(len(n) for _, rows in sections for n, *_ in rows if n not in hidden)
+    ex_width = min(32, max([len(c) for _, rows in sections for *_, exs in rows for c, _ in exs] or [0]))
+    print(f"{BOLD}mac-setup — Befehle{RESET}  {DIM}(ai-help NAME für alle Optionen eines Befehls){RESET}")
     missing = []
     for title, rows in sections:
         print(f"\n{BOLD}{title}{RESET}")
-        for name, _, desc in rows:
-            mark = ""
+        for name, _, desc, examples in rows:
             if name not in live:
                 missing.append(name)
-                mark = f"  {YELLOW}(fehlt in ~/.zshrc){RESET}"
-            print(f"  {CYAN}{name:<{width}}{RESET}  {desc or DIM + '—' + RESET}{mark}")
+            if name in hidden:
+                continue
+            mark = f"  {YELLOW}(fehlt in ~/.zshrc){RESET}" if name not in live else ""
+            alt = f"  {DIM}(auch: {', '.join(also[name])}){RESET}" if name in also else ""
+            print(f"  {CYAN}{name:<{width}}{RESET}  {desc or DIM + '—' + RESET}{alt}{mark}")
+            for call, what in examples:
+                print(f"      {call:<{ex_width}}  {DIM}{what}{RESET}")
     if missing:
         print(f"\n{YELLOW}Nicht in deiner ~/.zshrc:{RESET} {', '.join(missing)} — "
               f"Zeilen aus {DOTFILE.relative_to(REPO)} übernehmen, dann: source ~/.zshrc")
 
 
 def details(name: str) -> int:
-    rows = {n: (cmd, desc) for _, rs in parse(DOTFILE) for n, cmd, desc in rs}
-    seen = []
-    while name in rows and name not in seen:            # Alias auf Alias (agent-monitor → ops-status)
-        seen.append(name)
-        cmd, desc = rows[name]
-        if cmd in rows:
-            name = cmd
-            continue
-        print(f"{BOLD}{seen[0]}{RESET}" + (f" (= {name})" if len(seen) > 1 else "") + f" — {desc}\n"
-              f"{DIM}→ {cmd}{RESET}\n", flush=True)
-        argv = [os.path.expanduser(a) for a in shlex.split(cmd)] + ["--help"]
-        return subprocess.run(argv).returncode
-    sys.exit(f"Unbekannter Befehl: {name} — ai-help zeigt alle")
+    rows = {n: (cmd, desc) for _, rs in parse(DOTFILE) for n, cmd, desc, _ in rs}
+    if name not in rows:
+        sys.exit(f"Unbekannter Befehl: {name} — ai-help zeigt alle")
+    cmd, desc = rows[name]
+    words, chain = shlex.split(cmd), [name]
+    while words and words[0] in rows and words[0] not in chain:   # Alias auf Alias auflösen (ops-status → ops)
+        chain.append(words[0])
+        words = shlex.split(rows[words[0]][0]) + words[1:]
+        if not desc or desc.startswith("="):
+            desc = rows[chain[-1]][1]
+    print(f"{BOLD}{name}{RESET} — {desc}\n{DIM}→ {' '.join(words)}{RESET}\n", flush=True)
+    return subprocess.run([os.path.expanduser(w) for w in words] + ["--help"]).returncode
 
 
 if __name__ == "__main__":

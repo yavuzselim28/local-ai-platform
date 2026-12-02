@@ -168,8 +168,8 @@ to catch up runs missed while the Mac was off).
 | Reporter | Markdown report + macOS notification |
 
 ```bash
-ops-status                                   # overview
-python3 ops/ops.py patch --weekly --dry-run  # what Sunday's run would do
+ops status                                   # overview (also: ops-status)
+ops patch --weekly --dry-run                 # what Sunday's run would do
 ./ops/install-launchd.sh                     # install schedules
 ```
 
