@@ -496,6 +496,8 @@ def chat(model, text, stream=True, extra=None, timeout=300):
                                  headers={"Content-Type": "application/json", OFF_HEADER: "off"})  # nicht ins Gedächtnis
     r = urllib.request.urlopen(req, timeout=timeout)
     route_hdr = r.headers.get("X-Qwen-Route")
+    if r.headers.get(OFF_HEADER) != "off":   # alter Router ignoriert den Header → Testfragen landen im Gedächtnis
+        raise AssertionError("Router legt Testanfragen im Gedächtnis ab — läuft noch alter Code? ai-qwen-mlx neu starten")
     if not stream:
         m = json.load(r)["choices"][0]
         return route_hdr, m["message"].get("content") or "", m.get("finish_reason"), True

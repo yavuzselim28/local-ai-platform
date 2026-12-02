@@ -112,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
                      len(prepared.body.get("messages") or []), len(prepared.body.get("tools") or []),
                      f", {prepared.tools_stripped} tools entfernt" if prepared.tools_stripped else "",
                      f", {len(memories)} Erinnerungen" if memories else "")
-            result = self._forward(target, prepared.body, stream)
+            result = self._forward(target, prepared.body, stream, "on" if memory else "off")
             answer = result.pop("answer")
             saved = bool(memory and result["status"] == 200 and not result["error"] and not result["loop_guard"]
                          and memory.remember(body.get("messages") or [], answer, target))
@@ -153,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
             return other
         return None
 
-    def _forward(self, target: str, body: dict, stream: bool) -> dict:
+    def _forward(self, target: str, body: dict, stream: bool, memory_state: str = "off") -> dict:
         """Leitet weiter und gibt Statistikfelder plus den Antworttext ("answer") zurück. Fehler nach Beginn der
         Antwort beenden den Stream sauber (statt eine zweite HTTP-Antwort mitten in den Stream zu schreiben)."""
         result = {"chars": 0, "loop_guard": False, "status": None, "error": None, "answer": ""}
@@ -169,6 +169,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.getheader("Content-Type", "application/json"))
             self.send_header("X-Qwen-Route", target)
+            self.send_header("X-Qwen-Memory", memory_state)   # zeigt, ob Gedächtnis für diese Anfrage aktiv war
             self.end_headers()
             headers_sent = True
             if stream and resp.status == 200:
