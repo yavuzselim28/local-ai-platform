@@ -1,0 +1,186 @@
+"""Health-Agent: prüft den Zustand des lokalen Setups und welche Updates anstehen. Ändert nichts.
+
+Pod-Prüfung bewusst über Container-Status (state.waiting.reason, restartCount) und nicht nur die
+Pod-Phase: ein Pod im CrashLoopBackOff hat oft trotzdem phase=Running.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+
+from lib import (FAIL, INFO, OK, WARN, REPO_DIR, Result, Update, http_json, http_status, load_state, run,
+                 save_state, version_kind)
+
+DISK_WARN_GB, DISK_FAIL_GB = 50, 15
+SWAP_WARN_GB = 4
+BAD_REASONS = {"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "OOMKilled"}
+
+
+def check_docker_k8s(r: Result) -> bool:
+    rc, out = run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=10)
+    if rc != 0:
+        r.add("Docker", "Engine", FAIL, "Docker antwortet nicht — Docker Desktop starten")
+        return False
+    r.add("Docker", "Engine", OK, f"läuft (Version {out})")
+    rc, out = run(["kubectl", "get", "--raw=/readyz"], timeout=10)
+    if rc != 0 or out != "ok":
+        r.add("Kubernetes", "API", FAIL, "API-Server nicht bereit")
+        return False
+    r.add("Kubernetes", "API", OK, "bereit")
+    return True
+
+
+def check_pods(r: Result) -> None:
+    rc, out = run(["kubectl", "get", "pods", "-A", "-o", "json"], timeout=20)
+    if rc != 0:
+        r.add("Kubernetes", "Pods", FAIL, f"kubectl fehlgeschlagen: {out[:120]}")
+        return
+    prev = load_state("restarts")
+    now, problems, new_restarts = {}, [], []
+    items = json.loads(out)["items"]
+    for p in items:
+        ns, name = p["metadata"]["namespace"], p["metadata"]["name"]
+        phase = p["status"].get("phase")
+        if phase == "Succeeded":
+            continue
+        statuses = p["status"].get("containerStatuses") or []
+        restarts = sum(c.get("restartCount", 0) for c in statuses)
+        key = f"{ns}/{name}"
+        now[key] = restarts
+        reasons = {c.get("state", {}).get("waiting", {}).get("reason") for c in statuses} & BAD_REASONS
+        not_ready = [c["name"] for c in statuses if not c.get("ready")]
+        if reasons:
+            problems.append(f"{key}: {', '.join(sorted(reasons))}")
+        elif phase != "Running":
+            problems.append(f"{key}: Phase {phase}")
+        elif not_ready:
+            problems.append(f"{key}: Container nicht bereit ({', '.join(not_ready)})")
+        if key in prev and restarts > prev[key]:
+            new_restarts.append(f"{key} +{restarts - prev[key]}")
+    save_state("restarts", now)
+    if problems:
+        r.add("Kubernetes", "Pods", FAIL, "; ".join(problems))
+    else:
+        r.add("Kubernetes", "Pods", OK, f"{len(now)} Pods laufen")
+    if new_restarts:
+        r.add("Kubernetes", "Neustarts", WARN, "seit letztem Lauf: " + ", ".join(new_restarts))
+    rc, out = run(["kubectl", "get", "deploy", "-n", "phoenix", "ollama-app-ollama", "-o",
+                   "jsonpath={.spec.replicas}"], timeout=10)
+    if rc == 0 and out not in ("0", ""):
+        r.add("Kubernetes", "In-Cluster-Ollama", WARN, f"läuft wieder ({out} Replica) — sollte aus sein (0)")
+
+
+def check_memory_disk(r: Result) -> None:
+    free_gb = shutil.disk_usage("/").free / 1e9
+    lvl = FAIL if free_gb < DISK_FAIL_GB else WARN if free_gb < DISK_WARN_GB else OK
+    r.add("Speicher", "Platte", lvl, f"{free_gb:.0f} GB frei")
+    rc, out = run(["sysctl", "-n", "vm.swapusage"])
+    m = re.search(r"used = ([\d.,]+)M", out)
+    if m:
+        swap_gb = float(m.group(1).replace(",", ".")) / 1024
+        r.add("Speicher", "Swap", WARN if swap_gb > SWAP_WARN_GB else OK, f"{swap_gb:.1f} GB genutzt")
+    rc, out = run(["memory_pressure"], timeout=15)
+    m = re.search(r"free percentage:\s*(\d+)%", out)
+    if m:
+        free = int(m.group(1))
+        r.add("Speicher", "RAM", WARN if free < 15 else OK, f"{free}% frei")
+
+
+def check_ai_stack(r: Result) -> None:
+    h = http_json("http://localhost:8083/health", timeout=5)
+    if h is None:
+        r.add("KI-Stack", "Router", INFO, "läuft nicht (ai-start bei Bedarf)")
+    else:
+        r.add("KI-Stack", "Router", OK if h.get("daily") else WARN,
+              f"Daily {'bereit' if h.get('daily') else 'NICHT erreichbar'}, Coder: {h.get('coder_state', '?')}")
+    code = http_status("http://localhost:3000", timeout=5)
+    if code == 200:
+        r.add("KI-Stack", "Open WebUI", OK, "erreichbar (localhost:3000)")
+    else:
+        r.add("KI-Stack", "Open WebUI", WARN, "nicht erreichbar (Port-Forward/Pod prüfen)")
+
+
+def check_repo(r: Result) -> None:
+    rc, out = run(["git", "status", "--porcelain"], cwd=REPO_DIR)
+    changed = [l for l in out.splitlines() if l.strip()]
+    rc2, ahead = run(["git", "rev-list", "--count", "@{u}..HEAD"], cwd=REPO_DIR)
+    msg = []
+    if changed:
+        msg.append(f"{len(changed)} uncommittete Änderung(en)")
+    if rc2 == 0 and ahead.strip() not in ("", "0"):
+        msg.append(f"{ahead.strip()} Commit(s) nicht gepusht")
+    r.add("Repo", "mac-setup", INFO if msg else OK, ", ".join(msg) if msg else "sauber, synchron mit GitHub")
+
+
+# ── Updates ───────────────────────────────────────────────────
+def _gh_releases(repo: str, limit: int = 40) -> list[str]:
+    rc, out = run(["gh", "api", f"repos/{repo}/releases?per_page={limit}", "--jq",
+                   "[.[] | select(.prerelease == false and .draft == false) | .tag_name]"], timeout=30)
+    try:
+        return json.loads(out) if rc == 0 else []
+    except ValueError:
+        return []
+
+
+def _image_tag(ns: str, deploy: str) -> str:
+    rc, out = run(["kubectl", "get", "deploy", "-n", ns, deploy, "-o",
+                   "jsonpath={.spec.template.spec.containers[0].image}"], timeout=10)
+    return out.split("@")[0].rsplit(":", 1)[-1] if rc == 0 and ":" in out else ""
+
+
+def _add_update(r: Result, component: str, current: str, latest: str, note: str = "") -> None:
+    kind = version_kind(current, latest)
+    if kind:
+        r.updates.append(Update(component, current, latest, kind, note))
+
+
+def check_updates(r: Result, k8s_ok: bool) -> None:
+    rc, out = run(["brew", "outdated", "--json=v2"], timeout=120)
+    if rc == 0:
+        d = json.loads(out)
+        for f in d.get("formulae", []):
+            _add_update(r, f"brew: {f['name']}", f["installed_versions"][-1], f["current_version"])
+        for c in d.get("casks", []):
+            _add_update(r, f"brew cask: {c['name']}", c["installed_versions"][-1] if isinstance(c["installed_versions"], list)
+                        else str(c["installed_versions"]), c["current_version"])
+    rc, cur = run([str(__import__("pathlib").Path.home() / ".local/pipx/venvs/mlx-lm/bin/python"), "-c",
+                   "import mlx_lm; print(mlx_lm.__version__)"], timeout=30)
+    pypi = http_json("https://pypi.org/pypi/mlx-lm/json")
+    if rc == 0 and pypi:
+        _add_update(r, "mlx-lm (Modell-Server)", cur, pypi["info"]["version"])
+    if not k8s_ok:
+        return
+    webui = _image_tag("phoenix", "ollama-app-open-webui")
+    tags = _gh_releases("open-webui/open-webui", 5)
+    if webui and tags:
+        _add_update(r, "Open WebUI", webui, tags[0].lstrip("v"))
+    argo = _image_tag("argocd", "argocd-server")
+    tags = _gh_releases("argoproj/argo-cd")
+    if argo and tags:
+        same_minor = [t for t in tags if t.startswith(".".join(argo.split(".")[:2]) + ".")]
+        if same_minor:
+            _add_update(r, "ArgoCD", argo, same_minor[0], "Patch innerhalb der Nebenversion")
+        if tags[0] != (same_minor[0] if same_minor else argo):
+            _add_update(r, "ArgoCD", argo, tags[0], "neueste Version")
+    ingress = _image_tag("ingress-nginx", "ingress-nginx-controller")
+    tags = [t.removeprefix("controller-") for t in _gh_releases("kubernetes/ingress-nginx") if t.startswith("controller-v")]
+    if ingress and tags:
+        same_minor = [t for t in tags if t.startswith(".".join(ingress.split(".")[:2]) + ".")]
+        if same_minor:
+            _add_update(r, "ingress-nginx", ingress, same_minor[0], "Patch innerhalb der Nebenversion")
+        if tags[0] != (same_minor[0] if same_minor else ingress):
+            _add_update(r, "ingress-nginx", ingress, tags[0], "neueste Version")
+
+
+def run_health(with_updates: bool = True) -> Result:
+    r = Result(agent="health")
+    k8s_ok = check_docker_k8s(r)
+    if k8s_ok:
+        check_pods(r)
+    check_memory_disk(r)
+    check_ai_stack(r)
+    check_repo(r)
+    if with_updates:
+        check_updates(r, k8s_ok)
+    return r

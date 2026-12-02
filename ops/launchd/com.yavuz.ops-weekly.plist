@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.yavuz.ops-weekly</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/python3</string>
+    <string>/Users/yavuztopcu/mac-setup/ops/ops.py</string>
+    <string>patch</string>
+    <string>--weekly</string>
+  </array>
+  <key>StartCalendarInterval</key><dict><key>Weekday</key><integer>0</integer><key>Hour</key><integer>10</integer><key>Minute</key><integer>0</integer></dict>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Users/yavuztopcu/.local/bin</string></dict>
+  <key>WorkingDirectory</key><string>/Users/yavuztopcu/mac-setup</string>
+  <key>StandardOutPath</key><string>/Users/yavuztopcu/Library/Logs/ops-weekly.log</string>
+  <key>StandardErrorPath</key><string>/Users/yavuztopcu/Library/Logs/ops-weekly.log</string>
+  <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>
