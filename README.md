@@ -47,7 +47,7 @@ Cluster (docker-desktop)
 
 ```
 mac-setup/
-├── charts/ollama/           # Helm values for Open WebUI (In-cluster Ollama scaled to 0)
+├── charts/ollama/values.yaml   # Helm values for Open WebUI (In-cluster Ollama scaled to 0)
 ├── k8s/
 │   └── ollama-ingress-phoenix.yaml   # Ingress ollama.local → Open WebUI
 ├── scripts/
