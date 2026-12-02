@@ -25,6 +25,7 @@ MEMPALACE_PYTHON = "/opt/homebrew/opt/python@3.13/bin/python3.13"   # 3.15 hat n
 MEMPALACE_URL = "http://127.0.0.1:8765"
 MEMPALACE_LABEL = "com.yavuz.mempalace"
 MEMPALACE_HOME = Path.home() / ".mempalace"
+NO_MEMORY = {"X-Qwen-Memory": "off"}   # Router-Anfragen der Agenten nicht ins Gedächtnis der AI
 
 OK, INFO, WARN, FAIL = "ok", "info", "warn", "fail"
 LEVEL_ORDER = {OK: 0, INFO: 1, WARN: 2, FAIL: 3}
@@ -79,9 +80,11 @@ def run(cmd: list[str] | str, timeout: float = 60, cwd: str | Path | None = None
         return 127, str(e)
 
 
-def http_json(url: str, timeout: float = 15, data: dict | None = None) -> dict | list | None:
+def http_json(url: str, timeout: float = 15, data: dict | None = None,
+              headers: dict | None = None) -> dict | list | None:
     req = urllib.request.Request(url, data=json.dumps(data).encode() if data is not None else None,
-                                 headers={"Content-Type": "application/json", "User-Agent": "mac-setup-ops"})
+                                 headers={"Content-Type": "application/json", "User-Agent": "mac-setup-ops",
+                                          **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)

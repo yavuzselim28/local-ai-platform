@@ -13,8 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qwen import config                                         # noqa: E402
 from qwen.coder import CoderManager                             # noqa: E402
 from qwen.guard import closing_events, content_delta, detect_loop  # noqa: E402
-from qwen.memory import (MAX_DISTANCE, MEMORY_HEADER, WING, Memory, MemoryClient,  # noqa: E402
-                         is_background_task, with_memories)
+from qwen.memory import (MAX_DISTANCE, MEMORY_HEADER, OFF_HEADER, WING, Memory, MemoryClient,  # noqa: E402
+                         is_background_task, memory_wanted, with_memories)
 from qwen.policies import LANG_HINT, prepare_request, with_system_hint  # noqa: E402
 from qwen.routing import choose_target, pick_target, route      # noqa: E402
 from qwen.stats import StatsWriter                              # noqa: E402
@@ -454,6 +454,11 @@ class TestMemory(unittest.TestCase):
         self.assertLess(time.time() - t0, 3)
         self.assertFalse(self.mem.healthy())
 
+    def test_off_header_disables_memory(self):
+        self.assertTrue(memory_wanted({}))
+        self.assertFalse(memory_wanted({OFF_HEADER: "off"}))
+        self.assertFalse(memory_wanted({OFF_HEADER: " OFF "}))
+
     def test_with_memories_adds_block_to_system_message(self):
         mems = [Memory("Nutzer: a\n\nAssistent: b", 0.2, "2026-12-01T10:00")]
         msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "q"}]
@@ -487,7 +492,7 @@ def chat(model, text, stream=True, extra=None, timeout=300):
     body = {"model": model, "stream": stream, "max_tokens": 400,
             "messages": [{"role": "user", "content": text}], **(extra or {})}
     req = urllib.request.Request(f"{ROUTER}/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", OFF_HEADER: "off"})  # nicht ins Gedächtnis
     r = urllib.request.urlopen(req, timeout=timeout)
     route_hdr = r.headers.get("X-Qwen-Route")
     if not stream:

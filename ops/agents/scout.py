@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 
-from lib import INFO, WARN, Result, Update, http_json, load_state, parse_version, run, save_state
+from lib import INFO, NO_MEMORY, WARN, Result, Update, http_json, load_state, parse_version, run, save_state
 
 ROUTER = "http://localhost:8083"
 # Komponente → (GitHub-Repo, Tag-Präfix)
@@ -65,7 +65,7 @@ def ai_assessment(component: str, update: Update, notes: str) -> dict | None:
               'wichtig für einen lokalen Einzelnutzer?"}. security=true nur bei behobenen Sicherheitslücken '
               "(CVE, Vulnerability, Security Fix). breaking=true nur, wenn Nutzer etwas anpassen müssen. "
               "Erfinde nichts.\n\nRelease Notes:\n" + notes)
-    resp = http_json(f"{ROUTER}/v1/chat/completions", timeout=300, data={
+    resp = http_json(f"{ROUTER}/v1/chat/completions", timeout=300, headers=NO_MEMORY, data={
         "model": "qwen-daily", "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]})
     try:
         text = resp["choices"][0]["message"]["content"].split("</think>")[-1]

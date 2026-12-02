@@ -144,7 +144,8 @@ LaunchAgent on loopback only and stores every exchange verbatim (wing `chats`, r
   tasks (titles, tags, follow-ups) and one-word messages are skipped.
 - **Why the router and not MCP tools in Open WebUI:** local models call tools unreliably, and 47 tool
   schemas would bloat every prompt.
-- If MemPalace is down, chats simply run without memory. Off switch: `QWEN_MEMORY=0`.
+- If MemPalace is down, chats simply run without memory. Off switch: `QWEN_MEMORY=0`; per request the header
+  `X-Qwen-Memory: off` (used by the live tests and the ops agents, so their traffic never lands in memory).
 - Search by hand: `ai-memory "question"`. Backups: weekly by the patch agent (`~/Backups/mempalace-*.tar.gz`).
 
 ---

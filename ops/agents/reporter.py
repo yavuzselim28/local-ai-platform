@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from lib import FAIL, ICON, INFO, LEVEL_ORDER, OK, REPORT_DIR, WARN, Result, http_json, notify
+from lib import FAIL, ICON, INFO, LEVEL_ORDER, NO_MEMORY, OK, REPORT_DIR, WARN, Result, http_json, notify
 
 ROUTER = "http://localhost:8083"
 KIND_LABEL = {"patch": "Patch", "minor": "Nebenversion", "major": "Hauptversion", "unknown": "?"}
@@ -49,7 +49,7 @@ def ai_summary(results: list[Result]) -> str | None:
               "KI-Modelle). Fasse die folgenden Messergebnisse in 2–4 kurzen deutschen Sätzen zusammen: "
               "Was ist wichtig, was sollte der Nutzer tun? Erfinde nichts, nenne nur, was in den Daten steht. "
               "Wenn nichts Auffälliges dabei ist, sag das in einem Satz.\n\nDaten (nur Auffälligkeiten):\n" + facts)
-    resp = http_json(f"{ROUTER}/v1/chat/completions", timeout=180, data={
+    resp = http_json(f"{ROUTER}/v1/chat/completions", timeout=180, headers=NO_MEMORY, data={
         "model": "qwen-daily", "max_tokens": 2000, "messages": [{"role": "user", "content": prompt}]})
     try:
         text = resp["choices"][0]["message"]["content"].strip()

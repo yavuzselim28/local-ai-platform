@@ -30,8 +30,13 @@ HIT_CHARS = 700                # pro Erinnerung im Prompt
 QUERY_CHARS = 250              # Grenze von mempalace_search
 MIN_SAVE_CHARS = 12            # "danke", "ok" … nicht ablegen
 MAX_SAVE_CHARS = 20_000        # sehr lange Antworten gekürzt ablegen
+OFF_HEADER = "X-Qwen-Memory"    # "off": diese Anfrage weder mit Erinnerungen anreichern noch ablegen (Tests)
 MEMORY_HEADER = ("Erinnerungen aus früheren Gesprächen mit dem Nutzer (automatisch gefunden). "
                  "Nutze sie nur, wenn sie zur aktuellen Frage passen; erwähne sie sonst nicht.")
+
+
+def memory_wanted(headers) -> bool:
+    return (headers.get(OFF_HEADER) or "").strip().lower() != "off"
 
 
 def last_user_text(messages: list[dict]) -> str:

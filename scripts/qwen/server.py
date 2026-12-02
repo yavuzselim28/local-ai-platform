@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import config
 from .coder import CoderManager
 from .guard import CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop
-from .memory import MemoryClient, with_memories
+from .memory import MemoryClient, memory_wanted, with_memories
 from .policies import prepare_request
 from .routing import choose_target
 from .stats import StatsWriter
@@ -102,7 +102,7 @@ class Handler(BaseHTTPRequestHandler):
             if holds_coder and target != "coder":
                 coder.end()
                 holds_coder = False
-            memory = self.app.memory
+            memory = self.app.memory if memory_wanted(self.headers) else None
             memories = memory.recall(body.get("messages") or []) if memory else []
             prepared = prepare_request(body, target, config.coder_tools_enabled())
             if memories:
