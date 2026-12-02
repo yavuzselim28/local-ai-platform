@@ -26,6 +26,9 @@ alias ai-stats="python3 ~/mac-setup/scripts/ai_stats.py"          # Router-Stati
 alias ai-test="python3 ~/mac-setup/scripts/test_router.py"        # Router-Tests
 #   ai-test                         schnelle Tests ohne Modelle (<1 s)
 #   ai-test --live                  gegen den laufenden Stack (~1–2 min, nach Router-Änderungen)
+alias ai-remote="python3 ~/mac-setup/scripts/ai_remote.py"       # Open WebUI vom Handy (Tailscale, nur eigene Geräte)
+#   ai-remote                       Zustand, Adresse fürs Handy, Sicherheitsprüfung
+#   ai-remote on | off              Freigabe ein-/ausschalten
 alias ai-qwen-mlx="~/mac-setup/scripts/ai-qwen.sh"                # nur Modelle + Router starten (ohne Cluster)
 alias ai-qwen-vllm="~/mac-setup/scripts/ai-qwen-vllm.sh"          # Alternative: Qwen3.8 auf vllm-swift (Port 8000)
 

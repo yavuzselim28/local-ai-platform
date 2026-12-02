@@ -1,0 +1,71 @@
+# SearXNG — private Metasuche für die Websuche in Open WebUI (kein API-Key, kein Tracking).
+# Nur im Cluster erreichbar: Open WebUI fragt http://searxng.search.svc.cluster.local:8080/search?q=<query>
+# Anwenden: kubectl apply -f ~/mac-setup/k8s/searxng.yaml  (macht ai-start, falls es fehlt)
+# secret_key: wird beim Start zufällig gesetzt (SEARXNG_SECRET), nichts im Repo.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: search
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: searxng-config
+  namespace: search
+data:
+  settings.yml: |
+    use_default_settings: true
+    general:
+      instance_name: "searxng-local"
+    search:
+      safe_search: 0
+      formats: [html, json]      # json braucht Open WebUI, sonst 403
+    server:
+      limiter: false             # nur Open WebUI fragt an, kein öffentlicher Zugang
+      image_proxy: false
+      method: GET
+    ui:
+      default_locale: de
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: searxng
+  namespace: search
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: searxng}
+  template:
+    metadata:
+      labels: {app: searxng}
+    spec:
+      containers:
+        - name: searxng
+          image: docker.io/searxng/searxng:latest
+          ports: [{containerPort: 8080}]
+          env:
+            - name: SEARXNG_BASE_URL
+              value: "http://searxng.search.svc.cluster.local:8080/"
+            - name: SEARXNG_SECRET
+              valueFrom: {secretKeyRef: {name: searxng-secret, key: secret}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/searxng/settings.yml, subPath: settings.yml}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            initialDelaySeconds: 5
+          resources:
+            requests: {memory: "128Mi", cpu: "50m"}
+            limits: {memory: "512Mi", cpu: "500m"}
+      volumes:
+        - name: config
+          configMap: {name: searxng-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: searxng
+  namespace: search
+spec:
+  selector: {app: searxng}
+  ports: [{port: 8080, targetPort: 8080}]

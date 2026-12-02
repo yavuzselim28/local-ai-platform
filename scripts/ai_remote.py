@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""ai-remote — Open WebUI vom iPhone/iPad/anderen Geräten nutzen, über Tailscale (privat, mit HTTPS).
+
+  ai-remote          Zustand: Tailscale, Freigabe, Adresse fürs Handy, Sicherheitsprüfung
+  ai-remote on       Freigabe einschalten: https://<mac>.<tailnet>.ts.net → Open WebUI (localhost:3000)
+  ai-remote off      Freigabe ausschalten
+
+Nur deine eigenen Tailscale-Geräte erreichen die Adresse ("tailscale serve"), nicht das Internet
+("tailscale funnel" wird bewusst nicht benutzt). Die Freigabe bleibt über Neustarts bestehen; sie
+funktioniert, solange der Mac wach ist und ai-start lief (Port-Forward auf localhost:3000).
+Voraussetzungen: Tailscale-App angemeldet, HTTPS-Zertifikate im Tailnet erlaubt, Open-WebUI-Anmeldung an.
+Auf dem iPhone: Tailscale-App (gleiches Konto) → Adresse in Safari öffnen → Teilen → "Zum Home-Bildschirm".
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import urllib.request
+
+WEBUI = "http://localhost:3000"
+TARGET = "http://localhost:3000"
+APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"   # gehört zum laufenden App-Dienst
+DEFAULT_LOGIN = ("admin@localhost", "admin")                       # legt Open WebUI im Modus ohne Anmeldung an
+GREEN, YELLOW, RED, DIM, BOLD, RESET = "\033[32m", "\033[33m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"
+
+
+def cli() -> str | None:
+    import os
+    return APP_CLI if os.path.exists(APP_CLI) else shutil.which("tailscale")
+
+
+def ts(*args: str, timeout: float = 20) -> tuple[int, str]:
+    exe = cli()
+    if not exe:
+        return 127, "Tailscale nicht installiert (brew install --cask tailscale-app)"
+    try:
+        p = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "Zeitüberschreitung"
+    return p.returncode, (p.stdout + p.stderr).strip()
+
+
+def status() -> dict:
+    rc, out = ts("status", "--json")
+    try:
+        return json.loads(out) if rc == 0 or out.startswith("{") else {}
+    except ValueError:
+        return {}
+
+
+def hostname(st: dict) -> str:
+    return (st.get("Self") or {}).get("DNSName", "").rstrip(".")
+
+
+def serving(st: dict) -> bool:
+    """True, wenn eine Serve-Freigabe auf Open WebUI zeigt."""
+    rc, out = ts("serve", "status", "--json")
+    if rc != 0 or not out.startswith("{"):
+        return False
+    return TARGET in out or "127.0.0.1:3000" in out
+
+
+def webui_auth() -> bool | None:
+    try:
+        with urllib.request.urlopen(f"{WEBUI}/api/config", timeout=5) as r:
+            return bool(json.load(r)["features"]["auth"])
+    except Exception:
+        return None
+
+
+def default_password_works() -> bool:
+    """Ist das Startpasswort admin/admin noch gültig? (dann vor der Freigabe ändern)"""
+    data = json.dumps({"email": DEFAULT_LOGIN[0], "password": DEFAULT_LOGIN[1]}).encode()
+    req = urllib.request.Request(f"{WEBUI}/api/v1/auths/signin", data=data,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def problems(st: dict) -> list[str]:
+    """Was einer sicheren Freigabe im Weg steht (leer = alles gut)."""
+    out = []
+    if st.get("BackendState") != "Running":
+        out.append(f"Tailscale ist nicht verbunden ({st.get('BackendState') or 'aus'}) — Tailscale-App öffnen und anmelden")
+    elif not st.get("CertDomains"):
+        out.append("HTTPS-Zertifikate sind im Tailnet aus — https://login.tailscale.com/admin/dns → "
+                   "„HTTPS Certificates“ aktivieren")
+    auth = webui_auth()
+    if auth is None:
+        out.append("Open WebUI nicht erreichbar (localhost:3000) — ai-start")
+    elif not auth:
+        out.append("Open WebUI läuft ohne Anmeldung — in charts/ollama/values.yaml auth: \"True\", dann update-openwebui")
+    elif default_password_works():
+        out.append("Open WebUI hat noch das Startpasswort (admin@localhost / admin) — "
+                   "unter http://localhost:3000 → Einstellungen → Konto ändern")
+    return out
+
+
+def show() -> int:
+    st = status()
+    on = serving(st)
+    host = hostname(st)
+    print(f"{BOLD}Handy-Zugriff (Tailscale){RESET}")
+    print(f"  Tailscale:  {st.get('BackendState') or 'nicht erreichbar'}" + (f"  {DIM}({host}){RESET}" if host else ""))
+    print(f"  Freigabe:   {GREEN + 'an' if on else DIM + 'aus'}{RESET}")
+    if on and host:
+        print(f"  Adresse:    {BOLD}https://{host}{RESET}")
+    issues = problems(st)
+    for p in issues:
+        print(f"  {YELLOW}!{RESET} {p}")
+    if not on and not issues:
+        print(f"  {DIM}bereit — einschalten mit: ai-remote on{RESET}")
+    return 0
+
+
+def brief() -> int:
+    """Eine Zeile für ai-start; nichts, wenn die Freigabe nie eingerichtet wurde."""
+    st = status()
+    if not serving(st):
+        return 0
+    issues = problems(st)
+    if issues:
+        print(f"{YELLOW}!{RESET} Handy-Zugriff: {issues[0]}")
+    else:
+        print(f"{GREEN}✓{RESET} Handy-Zugriff → https://{hostname(st)}")
+    return 0
+
+
+def turn_on() -> int:
+    st = status()
+    issues = problems(st)
+    if issues:
+        print(f"{RED}Nicht eingeschaltet:{RESET}")
+        for p in issues:
+            print(f"  - {p}")
+        return 1
+    rc, out = ts("serve", "--bg", "--https=443", TARGET, timeout=60)
+    if rc != 0:
+        print(f"{RED}tailscale serve fehlgeschlagen:{RESET}\n{out}")
+        return 1
+    print(f"{GREEN}Freigabe an:{RESET} https://{hostname(st)}  {DIM}(nur deine Tailscale-Geräte){RESET}")
+    print("iPhone: Tailscale-App verbinden → Adresse in Safari öffnen → Teilen → „Zum Home-Bildschirm“")
+    return 0
+
+
+def turn_off() -> int:
+    rc, out = ts("serve", "--https=443", "off")
+    if rc != 0 and "not" not in out.lower():
+        print(f"{RED}Fehler:{RESET} {out}")
+        return 1
+    print("Freigabe aus.")
+    return 0
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd in ("-h", "--help"):
+        print(__doc__.strip())
+    elif cmd == "status":
+        sys.exit(show())
+    elif cmd == "brief":
+        sys.exit(brief())
+    elif cmd == "on":
+        sys.exit(turn_on())
+    elif cmd == "off":
+        sys.exit(turn_off())
+    else:
+        sys.exit(f"Unbekannt: {cmd} — ai-remote -h")

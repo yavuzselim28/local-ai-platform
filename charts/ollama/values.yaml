@@ -1,7 +1,7 @@
 openWebui:
   image: ghcr.io/open-webui/open-webui:0.13.5
   port: 8080
-  auth: "False"
+  auth: "True"          # Anmeldung an (Pflicht für Handy-Zugriff über Tailscale, ai-remote)
   storage: 2Gi
   resources:
     requests:

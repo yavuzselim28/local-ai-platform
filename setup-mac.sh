@@ -30,6 +30,7 @@ echo 'alias ai-start="~/mac-setup/scripts/ai-start.sh"' >> ~/.zshrc
 echo 'alias ai-qwen-mlx="~/mac-setup/scripts/ai-qwen.sh"' >> ~/.zshrc
 echo 'alias ai-chat="python3 ~/mac-setup/scripts/chat.py"' >> ~/.zshrc
 echo 'alias ai-help="python3 ~/mac-setup/scripts/ai_help.py"' >> ~/.zshrc
+echo 'alias ai-remote="python3 ~/mac-setup/scripts/ai_remote.py"' >> ~/.zshrc
 echo 'alias ai-memory="python3 ~/mac-setup/scripts/memory_cli.py"' >> ~/.zshrc
 
 echo "✅ Fertig! Starte Docker Desktop und aktiviere Kubernetes."

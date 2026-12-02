@@ -102,6 +102,40 @@ def check_ai_stack(r: Result) -> None:
         r.add("KI-Stack", "Open WebUI", OK, "erreichbar (localhost:3000)")
     else:
         r.add("KI-Stack", "Open WebUI", WARN, "nicht erreichbar (Port-Forward/Pod prüfen)")
+        return
+    check_remote(r)
+
+
+def check_websearch(r: Result) -> None:
+    rc, out = run(["kubectl", "-n", "search", "get", "deploy", "searxng", "-o", "jsonpath={.status.readyReplicas}"],
+                  timeout=10)
+    if rc != 0:
+        r.add("KI-Stack", "Websuche", WARN, "SearXNG fehlt — kubectl apply -f ~/mac-setup/k8s/searxng.yaml (oder ai-start)")
+    elif out.strip() != "1":
+        r.add("KI-Stack", "Websuche", WARN, "SearXNG-Pod nicht bereit (kubectl -n search get pods)")
+    else:
+        r.add("KI-Stack", "Websuche", OK, "SearXNG bereit")
+
+
+def check_remote(r: Result) -> None:
+    """Anmeldung in Open WebUI und Handy-Zugriff über Tailscale (scripts/ai_remote.py)."""
+    import sys
+    sys.path.insert(0, str(REPO_DIR / "scripts"))
+    import ai_remote
+    auth = ai_remote.webui_auth()
+    if auth is False:
+        r.add("KI-Stack", "Anmeldung", WARN, "Open WebUI läuft ohne Anmeldung (charts/ollama/values.yaml auth)")
+    elif auth and ai_remote.default_password_works():
+        r.add("KI-Stack", "Anmeldung", WARN, "Open WebUI hat noch das Startpasswort admin@localhost/admin — ändern")
+    elif auth:
+        r.add("KI-Stack", "Anmeldung", OK, "Open WebUI mit Anmeldung")
+    st = ai_remote.status()
+    if not ai_remote.serving(st):
+        r.add("KI-Stack", "Handy-Zugriff", INFO, "aus (ai-remote on)")
+    elif st.get("BackendState") != "Running":
+        r.add("KI-Stack", "Handy-Zugriff", WARN, f"Freigabe an, aber Tailscale {st.get('BackendState') or 'aus'}")
+    else:
+        r.add("KI-Stack", "Handy-Zugriff", OK, f"https://{ai_remote.hostname(st)}")
 
 
 def check_repo(r: Result) -> None:
@@ -185,6 +219,7 @@ def run_health(with_updates: bool = True) -> Result:
     k8s_ok = check_docker_k8s(r)
     if k8s_ok:
         check_pods(r)
+        check_websearch(r)
     check_memory_disk(r)
     check_ai_stack(r)
     check_repo(r)

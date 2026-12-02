@@ -15,7 +15,8 @@ Host (macOS, Apple Silicon)
 └── Ops agents          → launchd: health checks, patching with rollback, release scout, reports
 
 Cluster (docker-desktop)
-├── phoenix             → Open WebUI (custom Helm chart) — talks to the router on the host
+├── phoenix             → Open WebUI (custom Helm chart, login on) — talks to the router on the host
+├── search              → SearXNG: private web search for Open WebUI (no API key)
 ├── ingress-nginx       → NGINX Ingress Controller (ollama.local, argocd.local)
 └── argocd              → ArgoCD
 ```
@@ -51,9 +52,11 @@ Cluster (docker-desktop)
 mac-setup/
 ├── charts/ollama/values.yaml   # Helm values for Open WebUI
 ├── k8s/
-│   └── ollama-ingress-phoenix.yaml   # Ingress ollama.local → Open WebUI
+│   ├── ollama-ingress-phoenix.yaml   # Ingress ollama.local → Open WebUI
+│   └── searxng.yaml                  # SearXNG web search (namespace search)
 ├── scripts/
 │   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI port-forward, both models
+│   ├── ai_remote.py         # ai-remote: Open WebUI on the phone via Tailscale serve
 │   ├── ai-qwen.sh           # Daily (:8081) + coder (:8082) on mlx_lm.server + router (:8083)
 │   ├── qwen/                # Router package: one responsibility per module
 │   │   ├── config.py        #   single source of truth: models, ports, sampling, server commands
@@ -151,6 +154,16 @@ LaunchAgent on loopback only and stores every exchange verbatim (wing `chats`, r
   `delete ID`, `forget "topic"` (pick matches by number), `clear` (everything, backup first),
   `purge` (rebuilds the palace so traces of deleted memories are gone from disk too).
   Backups: weekly by the patch agent (`~/Backups/mempalace-*.tar.gz`).
+
+### Web Search (SearXNG)
+SearXNG runs in the cluster (`k8s/searxng.yaml`, namespace `search`, only reachable inside the cluster).
+Open WebUI uses it via `http://searxng.search.svc.cluster.local:8080/search?q=<query>` — toggle web search
+per chat with the globe icon. `ai-start` deploys it if missing; the health agent checks it.
+
+### Phone Access (Tailscale)
+`ai-remote on` publishes Open WebUI with `tailscale serve` at `https://<mac>.<tailnet>.ts.net` — reachable
+only from your own Tailscale devices (no `funnel`, nothing public). It refuses to turn on while Tailscale
+is logged out, HTTPS certificates are off, Open WebUI has no login, or the default password is unchanged.
 
 ---
 

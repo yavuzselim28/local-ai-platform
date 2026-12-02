@@ -5,6 +5,7 @@
 #   3. Loopback-Alias 10.254.254.254 (damit Open WebUI im Cluster die Modelle erreicht)
 #   4. Open WebUI Port-Forward → http://localhost:3000
 #   5. Gedächtnis (MemPalace, LaunchAgent com.yavuz.mempalace) läuft
+#   6. Websuche (SearXNG im Cluster) läuft; Handy-Zugriff (ai-remote) wird nur gemeldet
 # Ctrl-C beendet die Modelle. Docker/K8s/Port-Forward laufen weiter.
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 SCRIPTS="$HOME/mac-setup/scripts"
@@ -48,6 +49,21 @@ bring_up_cluster() {
   else
     say "${Y}!${N} Open WebUI noch nicht erreichbar — Log: ~/Library/Logs/port-forward.log"
   fi
+
+  # Websuche (SearXNG im Cluster, Namespace search) — anlegen, falls sie fehlt
+  if ! kubectl -n search get deploy searxng >/dev/null 2>&1; then
+    kubectl apply -f "$HOME/mac-setup/k8s/searxng.yaml" >/dev/null 2>&1
+    kubectl -n search get secret searxng-secret >/dev/null 2>&1 ||
+      kubectl -n search create secret generic searxng-secret --from-literal=secret="$(openssl rand -hex 32)" >/dev/null
+  fi
+  if kubectl -n search rollout status deploy/searxng --timeout=120s >/dev/null 2>&1; then
+    say "${G}✓${N} Websuche (SearXNG) bereit"
+  else
+    say "${Y}!${N} Websuche (SearXNG) nicht bereit — kubectl -n search get pods"
+  fi
+
+  # Handy-Zugriff (Tailscale serve) — nur melden, nichts einschalten
+  python3 "$HOME/mac-setup/scripts/ai_remote.py" brief 2>/dev/null | while IFS= read -r l; do say "$l"; done
 }
 
 check_memory() {
