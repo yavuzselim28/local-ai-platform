@@ -2,7 +2,7 @@
 
 Modi:
   daily   Brew-Formeln und -Apps (ohne Docker Desktop — dessen Update startet Docker/Kubernetes neu)
-  weekly  zusätzlich Docker Desktop, Open WebUI, mlx-lm, ArgoCD- und ingress-nginx-PATCHES
+  weekly  zusätzlich Docker Desktop, Open WebUI, mlx-lm, MemPalace (immer mit Backup), ArgoCD- und ingress-nginx-PATCHES
           (Neben-/Hauptversionen von Kubernetes-Komponenten nur melden, nie automatisch)
 
 dry_run=True zeigt nur, was passieren würde.
@@ -10,13 +10,16 @@ dry_run=True zeigt nur, was passieren würde.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
+import tarfile
 import time
 from datetime import datetime
 from pathlib import Path
 
-from lib import (ENV, FAIL, INFO, OK, WARN, REPO_DIR, STATE_DIR, Result, http_json, http_status, run, version_kind)
+from lib import (ENV, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
+                 WARN, REPO_DIR, STATE_DIR, Result, http_json, http_status, run, version_kind)
 from agents.health import _gh_releases, _image_tag
 
 BACKUP_DIR = Path.home() / "Backups"
@@ -180,6 +183,94 @@ class PatchAgent:
         run(["pipx", "install", "--force", f"mlx-lm=={current}"], timeout=900)
         self.r.add("mlx-lm", "Update", FAIL, f"{latest} fehlerhaft → zurück auf {current}. {detail}")
 
+    # ── MemPalace (Gedächtnis) ─────────────────────────────────
+    @staticmethod
+    def _mempalace_service(start: bool) -> None:
+        """launchd-Dienst stoppen/starten. bootout kehrt zurück, bevor der Dienst ganz weg ist — ein sofortiges
+        bootstrap scheitert dann (gemessen 02.12.2026); deshalb auf das Verschwinden warten und Start wiederholen."""
+        domain, service = f"gui/{os.getuid()}", f"gui/{os.getuid()}/{MEMPALACE_LABEL}"
+        loaded = lambda: run(["launchctl", "print", service], timeout=10)[0] == 0   # noqa: E731
+        if not start:
+            run(["launchctl", "bootout", service], timeout=60)
+            wait_until(lambda: not loaded(), 30, 1)
+            return
+        plist = str(Path.home() / f"Library/LaunchAgents/{MEMPALACE_LABEL}.plist")
+        wait_until(lambda: loaded() or run(["launchctl", "bootstrap", domain, plist], timeout=30)[0] == 0, 30, 2)
+
+    @staticmethod
+    def _mempalace_ok() -> tuple[bool, str]:
+        """Dienst antwortet, Datenbank intakt und eine Suche funktioniert (liest nur, schreibt nichts)."""
+        if not wait_until(lambda: http_status(f"{MEMPALACE_URL}/healthz") == 200, 90, 3):
+            return False, "Dienst startet nicht (Log: ~/Library/Logs/mempalace.log)"
+        st = http_json(f"{MEMPALACE_URL}/statusz") or {}
+        if not st.get("palace", {}).get("sqlite_integrity", {}).get("ok"):
+            return False, "Integritätsprüfung fehlgeschlagen"
+        reply = http_json(f"{MEMPALACE_URL}/mcp", timeout=60, data={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "mempalace_search", "arguments": {"query": "ops test", "limit": 1}}})
+        if not reply or "result" not in reply or reply["result"].get("isError"):
+            return False, f"Suche fehlgeschlagen: {str(reply)[:150]}"
+        return True, st.get("server", {}).get("version", "?")
+
+    def backup_mempalace(self) -> Path | None:
+        """Gestoppter Dienst → konsistente Kopie von ~/.mempalace (Palast + Konfiguration), die letzten 5 behalten."""
+        BACKUP_DIR.mkdir(exist_ok=True)
+        dest = BACKUP_DIR / f"mempalace-{datetime.now():%Y-%m-%d_%H%M}.tar.gz"
+        try:
+            with tarfile.open(dest, "w:gz") as tar:
+                tar.add(MEMPALACE_HOME, arcname=".mempalace", filter=lambda t: None if "/locks" in t.name else t)
+        except OSError:
+            dest.unlink(missing_ok=True)
+            return None
+        for old in sorted(BACKUP_DIR.glob("mempalace-2*.tar.gz"))[:-KEEP_BACKUPS]:
+            old.unlink()
+        return dest
+
+    @staticmethod
+    def _restore_mempalace(backup: Path) -> None:
+        broken = MEMPALACE_HOME.with_name(f".mempalace.broken-{datetime.now():%Y%m%d%H%M}")
+        MEMPALACE_HOME.rename(broken)
+        with tarfile.open(backup) as tar:
+            tar.extractall(MEMPALACE_HOME.parent, filter="data")
+
+    def mempalace(self) -> None:
+        if not MEMPALACE_PY.exists():
+            return self.r.add("MemPalace", "Installation", INFO, "nicht installiert (memory/install.sh)")
+        rc, current = run([str(MEMPALACE_PY), "-c", "import mempalace; print(mempalace.__version__)"], timeout=60)
+        pypi = http_json("https://pypi.org/pypi/mempalace/json")
+        latest = pypi["info"]["version"] if pypi else ""
+        update = rc == 0 and latest and version_kind(current, latest)
+        self.act("MemPalace sichern (Dienst kurz gestoppt)" + (f", dann {current} → {latest} mit Test, sonst Rollback"
+                                                              if update else ""))
+        if self.dry_run:
+            return
+        self._mempalace_service(start=False)
+        try:
+            backup = self.backup_mempalace()
+            if not backup:
+                return self.r.add("MemPalace", "Backup", FAIL, "Backup fehlgeschlagen — kein Update")
+            self.r.add("MemPalace", "Backup", OK, backup.name)
+            if not update:
+                return
+            rc, out = run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={latest}"], timeout=900)
+            if rc == 0:
+                self._mempalace_service(start=True)
+                ok, detail = self._mempalace_ok()
+                if ok:
+                    return self.r.add("MemPalace", "Update", OK, f"{current} → {latest}, Dienst und Suche ok")
+                self._mempalace_service(start=False)
+            else:
+                detail = out[-200:]
+            run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={current}"], timeout=900)
+            self._restore_mempalace(backup)   # neue Version könnte den Palast schon migriert haben
+            self.r.add("MemPalace", "Update", FAIL, f"{latest} fehlerhaft → zurück auf {current}, Palast aus "
+                       f"{backup.name} wiederhergestellt. {detail}")
+        finally:
+            self._mempalace_service(start=True)
+            ok, detail = self._mempalace_ok()
+            if not ok:
+                self.r.add("MemPalace", "Dienst", FAIL, detail)
+
     @staticmethod
     def _test_ai_stack() -> tuple[bool, str]:
         log = open(STATE_DIR / "ai-qwen-test.log", "w")
@@ -277,5 +368,6 @@ class PatchAgent:
                 self.argocd()
                 self.ingress()
             self.mlxlm()
+            self.mempalace()
         self.commit()
         return self.r

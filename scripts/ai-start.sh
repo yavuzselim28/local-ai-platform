@@ -4,9 +4,11 @@
 #   2. Docker Desktop + Kubernetes (startet Docker falls nötig)
 #   3. Loopback-Alias 10.254.254.254 (damit Open WebUI im Cluster die Modelle erreicht)
 #   4. Open WebUI Port-Forward → http://localhost:3000
+#   5. Gedächtnis (MemPalace, LaunchAgent com.yavuz.mempalace) läuft
 # Ctrl-C beendet die Modelle. Docker/K8s/Port-Forward laufen weiter.
 SCRIPTS="$HOME/mac-setup/scripts"
 PF_AGENT="gui/$(id -u)/com.yavuz.port-forward"
+MEM_AGENT="gui/$(id -u)/com.yavuz.mempalace"
 G="\033[32m"; Y="\033[33m"; R="\033[31m"; N="\033[0m"
 say() { echo -e "[ai-start] $*"; }
 
@@ -47,8 +49,21 @@ bring_up_cluster() {
   fi
 }
 
-# Cluster im Hintergrund hochfahren, Ausgaben erscheinen zwischen den Modell-Logs
+check_memory() {
+  if ! curl -sf -m 3 http://127.0.0.1:8765/healthz >/dev/null; then
+    launchctl kickstart -k "$MEM_AGENT" 2>/dev/null
+    for _ in $(seq 1 20); do curl -sf -m 3 http://127.0.0.1:8765/healthz >/dev/null && break; sleep 2; done
+  fi
+  if curl -sf -m 3 http://127.0.0.1:8765/healthz >/dev/null; then
+    say "${G}✓${N} Gedächtnis (MemPalace) bereit"
+  else
+    say "${Y}!${N} Gedächtnis nicht erreichbar — Chats laufen ohne Erinnerungen. Einrichten: ~/mac-setup/memory/install.sh"
+  fi
+}
+
+# Cluster und Gedächtnis im Hintergrund prüfen, Ausgaben erscheinen zwischen den Modell-Logs
 bring_up_cluster &
+check_memory &
 
 say "Starte Qwen-Modelle (Daily :8081, Coder :8082) — Chat in neuem Tab: ai-chat"
 exec "$SCRIPTS/ai-qwen.sh"

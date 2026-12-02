@@ -17,8 +17,8 @@ getestete Abläufe; das lokale KI-Modell fasst nur zusammen (dort sind Fehler ha
 
 | Agent | Datei | Aufgabe |
 |---|---|---|
-| Health | `agents/health.py` | Docker/K8s, Pods (Container-Status + Neustarts seit letztem Lauf), Platte/Swap/RAM, KI-Stack, Repo, verfügbare Updates. Ändert nichts. |
-| Patch | `agents/patch.py` | **daily:** Brew (ohne Docker Desktop). **weekly:** zusätzlich Docker Desktop, Open WebUI (DB-Backup → Update → Versionscheck → revisionsgenauer `helm rollback`), mlx-lm (nur wenn KI-Stack aus; Test-Stack + `test_router.py --live`, sonst zurück), ArgoCD/ingress-nginx **nur Patches** (Rollback auf alte Version). Commit+Push mit `chore:`, wenn alles grün. |
+| Health | `agents/health.py` | Docker/K8s, Pods (Container-Status + Neustarts seit letztem Lauf), Platte/Swap/RAM, KI-Stack inkl. Gedächtnis (MemPalace), Repo, verfügbare Updates. Ändert nichts. |
+| Patch | `agents/patch.py` | **daily:** Brew (ohne Docker Desktop). **weekly:** zusätzlich Docker Desktop, Open WebUI (DB-Backup → Update → Versionscheck → revisionsgenauer `helm rollback`), mlx-lm (nur wenn KI-Stack aus; Test-Stack + `test_router.py --live`, sonst zurück), MemPalace (jede Woche Backup bei kurz gestopptem Dienst; Update → Dienst/Integrität/Suche prüfen, sonst Version **und** Palast zurück), ArgoCD/ingress-nginx **nur Patches** (Rollback auf alte Version). Commit+Push mit `chore:`, wenn alles grün. |
 | Scout | `agents/scout.py` | Release Notes zwischen installiert und neuest → Sicherheitsupdate? Breaking Changes? (Daily-Modell, sonst Stichwortsuche; gecacht) |
 | Reporter | `agents/reporter.py` | Markdown-Bericht `ops/reports/latest.md` + macOS-Benachrichtigung; KI-Zusammenfassung nur, wenn Daily schon läuft |
 
@@ -49,5 +49,5 @@ ohne Doppelläufe (Anmeldung 9:00 → Lauf; Termin 9:30 → übersprungen). Nach
 Update **und** Rollback für Open WebUI, mlx-lm und ingress-nginx (ArgoCD nutzt denselben Pfad);
 echter Lauf ArgoCD 3.3.8→3.3.19, ingress-nginx 1.12.0→1.12.8; Lauf unter launchd.
 
-Logs: `~/Library/Logs/ops-daily.log`, `ops-weekly.log`. Backups: `~/Backups/webui-*.db` (letzte 5).
+Logs: `~/Library/Logs/ops-daily.log`, `ops-weekly.log`. Backups: `~/Backups/webui-*.db`, `~/Backups/mempalace-*.tar.gz` (je letzte 5).
 Zustand: `ops/state/` (Neustart-Zähler, Scout-Cache, Lock). Berichte und Zustand sind nicht im Git.

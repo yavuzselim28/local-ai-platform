@@ -19,6 +19,7 @@ SOURCES = {
     "ArgoCD": ("argoproj/argo-cd", "v"),
     "ingress-nginx": ("kubernetes/ingress-nginx", "controller-v"),
     "mlx-lm (Modell-Server)": ("ml-explore/mlx-lm", "v"),
+    "MemPalace (Gedächtnis)": ("MemPalace/mempalace", "v"),
 }
 MAX_NOTES_CHARS = 12_000
 SECURITY_WORDS = re.compile(r"\b(CVE-\d{4}-\d+|security|vulnerab\w*|GHSA-[\w-]+|exploit|XSS|RCE|injection)\b", re.I)

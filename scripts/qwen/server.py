@@ -1,11 +1,12 @@
 """Qwen-Router: OpenAI-kompatibler Endpunkt vor den lokalen Modellen (nur Orchestrierung).
 
   GET  /v1/models            → qwen-auto, qwen-daily, qwen-coder
-  GET  /health               → Erreichbarkeit Daily/Coder, Coder-Zustand
+  GET  /health               → Erreichbarkeit Daily/Coder/Gedächtnis, Coder-Zustand
   POST /v1/chat/completions  → choose_target → prepare_request → an Daily (:8081) / Coder (:8082) weiterleiten
 
 Ablauf einer Anfrage: Ziel wählen (routing) → Coder ggf. starten (coder) → Fallback, falls Ziel offline →
-Anfrage umbauen (policies) → weiterleiten, Streams mit Schleifenschutz (guard) → Statistik (stats).
+Erinnerungen suchen (memory) → Anfrage umbauen (policies) → weiterleiten, Streams mit Schleifenschutz (guard) →
+Austausch ablegen (memory, im Hintergrund) → Statistik (stats).
 Nur Standardbibliothek; für einen lokalen Einzelnutzer-Dienst bewusst ohne Framework.
 """
 from __future__ import annotations
@@ -25,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import config
 from .coder import CoderManager
 from .guard import CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop
+from .memory import MemoryClient, with_memories
 from .policies import prepare_request
 from .routing import choose_target
 from .stats import StatsWriter
@@ -37,6 +39,7 @@ log = logging.getLogger("qwen.router")
 class App:
     stats: StatsWriter
     coder: CoderManager | None = None
+    memory: MemoryClient | None = None
     started: float = field(default_factory=time.time)
 
 
@@ -69,8 +72,10 @@ class Handler(BaseHTTPRequestHandler):
                 for mid, (_, desc) in config.PUBLIC_MODELS.items()]})
         elif path in ("/health", ""):
             coder = self.app.coder
+            memory = self.app.memory
             self.send_json(200, {"daily": is_up(config.DAILY.port), "coder": is_up(config.CODER.port),
-                                 "coder_state": coder.state() if coder else "nicht verwaltet"})
+                                 "coder_state": coder.state() if coder else "nicht verwaltet",
+                                 "memory": memory.healthy() if memory else None})
         else:
             self.send_json(404, {"error": "not found"})
 
@@ -97,14 +102,23 @@ class Handler(BaseHTTPRequestHandler):
             if holds_coder and target != "coder":
                 coder.end()
                 holds_coder = False
+            memory = self.app.memory
+            memories = memory.recall(body.get("messages") or []) if memory else []
             prepared = prepare_request(body, target, config.coder_tools_enabled())
+            if memories:
+                prepared.body["messages"] = with_memories(prepared.body.get("messages") or [], memories)
             stream = bool(prepared.body.get("stream"))
-            log.info("%s → %s (%s, stream=%s, msgs=%d, tools=%d%s)", requested, target, how, stream,
+            log.info("%s → %s (%s, stream=%s, msgs=%d, tools=%d%s%s)", requested, target, how, stream,
                      len(prepared.body.get("messages") or []), len(prepared.body.get("tools") or []),
-                     f", {prepared.tools_stripped} tools entfernt" if prepared.tools_stripped else "")
+                     f", {prepared.tools_stripped} tools entfernt" if prepared.tools_stripped else "",
+                     f", {len(memories)} Erinnerungen" if memories else "")
             result = self._forward(target, prepared.body, stream)
+            answer = result.pop("answer")
+            saved = bool(memory and result["status"] == 200 and not result["error"] and not result["loop_guard"]
+                         and memory.remember(body.get("messages") or [], answer, target))
             self.app.stats.write(event="request", model=requested, target=target, how=how, stream=stream,
                                  msgs=len(body.get("messages") or []), tools_stripped=bool(prepared.tools_stripped),
+                                 memory_hits=len(memories), memory_saved=saved,
                                  seconds=round(time.time() - t0, 2), **result)
         finally:
             if holds_coder:
@@ -140,9 +154,9 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _forward(self, target: str, body: dict, stream: bool) -> dict:
-        """Leitet weiter und gibt Statistikfelder zurück. Fehler nach Beginn der Antwort beenden den
-        Stream sauber (statt eine zweite HTTP-Antwort mitten in den Stream zu schreiben)."""
-        result = {"chars": 0, "loop_guard": False, "status": None, "error": None}
+        """Leitet weiter und gibt Statistikfelder plus den Antworttext ("answer") zurück. Fehler nach Beginn der
+        Antwort beenden den Stream sauber (statt eine zweite HTTP-Antwort mitten in den Stream zu schreiben)."""
+        result = {"chars": 0, "loop_guard": False, "status": None, "error": None, "answer": ""}
         headers_sent = False
         content = ""
         conn = http.client.HTTPConnection(config.MODEL_HOST, config.TARGETS[target].port,
@@ -159,9 +173,10 @@ class Handler(BaseHTTPRequestHandler):
             headers_sent = True
             if stream and resp.status == 200:
                 content, result["loop_guard"] = self._relay_stream(resp, target, body["model"])
-                result["chars"] = len(content)
+                result["answer"] = content
             else:
-                result["chars"] = self._relay_body(resp)
+                result["answer"] = self._relay_body(resp)
+            result["chars"] = len(result["answer"])
         except (BrokenPipeError, ConnectionResetError):
             log.info("Client hat die Verbindung geschlossen")
             result["error"] = "client_closed"
@@ -198,16 +213,16 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
         return content, False
 
-    def _relay_body(self, resp) -> int:
+    def _relay_body(self, resp) -> str:
         chunks = []
         while chunk := resp.read1(8192):
             chunks.append(chunk)
             self.wfile.write(chunk)
         self.wfile.flush()
         try:
-            return len(json.loads(b"".join(chunks))["choices"][0]["message"].get("content") or "")
+            return json.loads(b"".join(chunks))["choices"][0]["message"].get("content") or ""
         except (ValueError, KeyError, IndexError, TypeError):
-            return 0
+            return ""
 
 
 class RouterServer(ThreadingHTTPServer):
@@ -221,7 +236,7 @@ class RouterServer(ThreadingHTTPServer):
 # ── Start ─────────────────────────────────────────────────────
 def build_app() -> App:
     stats = StatsWriter(config.STATS_FILE, config.STATS_MAX_BYTES)
-    app = App(stats=stats)
+    app = App(stats=stats, memory=MemoryClient(config.MEMORY_URL) if config.memory_enabled() else None)
     if config.coder_on_demand():
         def start_coder():
             return subprocess.Popen(config.server_cmd(config.CODER), stdout=open(config.CODER_LOG, "a"),
@@ -268,11 +283,15 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=serve, args=(h, a.port, app), name=f"serve-{h}", daemon=True).start()
     log.info("Modelle: %s%s", ", ".join(config.PUBLIC_MODELS),
              f" — Coder bei Bedarf, entladen nach {app.coder.idle_seconds / 60:g} min Leerlauf" if app.coder else "")
+    if app.memory:
+        log.info("Gedächtnis: %s (%s)", config.MEMORY_URL, "erreichbar" if app.memory.healthy() else "noch nicht erreichbar")
     try:
         serve(hosts[0], a.port, app)
     except KeyboardInterrupt:
         pass
     finally:
+        if app.memory:
+            app.memory.flush()
         if app.coder:
             app.coder.stop("Router beendet")
     return 0

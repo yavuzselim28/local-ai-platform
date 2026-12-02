@@ -13,6 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qwen import config                                         # noqa: E402
 from qwen.coder import CoderManager                             # noqa: E402
 from qwen.guard import closing_events, content_delta, detect_loop  # noqa: E402
+from qwen.memory import (MAX_DISTANCE, MEMORY_HEADER, WING, Memory, MemoryClient,  # noqa: E402
+                         is_background_task, with_memories)
 from qwen.policies import LANG_HINT, prepare_request, with_system_hint  # noqa: E402
 from qwen.routing import choose_target, pick_target, route      # noqa: E402
 from qwen.stats import StatsWriter                              # noqa: E402
@@ -354,6 +356,115 @@ class TestStats(unittest.TestCase):
             self.assertIn("ts", rows[-1])
 
 
+# ── Gedächtnis (MemPalace) ─────────────────────────────────────
+class FakePalace:
+    """Minimaler MemPalace-Ersatz: POST /mcp (tools/call) und GET /healthz, merkt sich alle Aufrufe."""
+    def __init__(self, results=None):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        palace = self
+        self.calls, self.results = [], results or []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200 if self.path == "/healthz" else 404)
+                self.end_headers()
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                name, args = req["params"]["name"], req["params"]["arguments"]
+                palace.calls.append((name, args))
+                payload = {"results": palace.results} if name == "mempalace_search" else {"success": True}
+                body = json.dumps({"jsonrpc": "2.0", "id": req["id"],
+                                   "result": {"content": [{"type": "text", "text": json.dumps(payload)}]}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, args=(0.02,), daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def hit(text, distance=0.3):
+    return {"text": text, "distance": distance, "filed_at": "2026-12-01T10:00:00+00:00"}
+
+
+class TestMemory(unittest.TestCase):
+    def setUp(self):
+        self.palace = FakePalace()
+        self.mem = MemoryClient(self.palace.url)
+
+    def tearDown(self):
+        self.palace.close()
+
+    def test_recall_searches_last_user_message_in_chat_wing(self):
+        self.palace.results = [hit("Nutzer: Was esse ich gern?\n\nAssistent: Linsensuppe.")]
+        msgs = [{"role": "user", "content": "alt"}, {"role": "assistant", "content": "x"},
+                {"role": "user", "content": "Welche Suppe mag ich?"}]
+        hits = self.mem.recall(msgs)
+        self.assertEqual(len(hits), 1)
+        name, args = self.palace.calls[0]
+        self.assertEqual(name, "mempalace_search")
+        self.assertEqual(args["query"], "Welche Suppe mag ich?")
+        self.assertEqual(args["wing"], WING)
+        self.assertEqual(args["max_distance"], MAX_DISTANCE)
+
+    def test_recall_drops_far_hits_and_hits_from_current_chat(self):
+        self.palace.results = [hit("Nutzer: Frage A ist hier\n\nAssistent: a"),        # steht schon im Verlauf
+                               hit("Nutzer: weit weg\n\nAssistent: b", distance=0.9),  # zu weit
+                               hit("Nutzer: passend\n\nAssistent: c")]
+        msgs = [{"role": "user", "content": "Frage A ist hier"}, {"role": "assistant", "content": "a"},
+                {"role": "user", "content": "und weiter?"}]
+        self.assertEqual([h.text for h in self.mem.recall(msgs)], ["Nutzer: passend\n\nAssistent: c"])
+
+    def test_background_tasks_are_neither_searched_nor_saved(self):
+        msgs = [{"role": "user", "content": "### Task:\nGenerate a concise title for the chat."}]
+        self.assertTrue(is_background_task(msgs))
+        self.assertEqual(self.mem.recall(msgs), [])
+        self.assertFalse(self.mem.remember(msgs, "Titel", "daily"))
+        self.assertEqual(self.palace.calls, [])
+
+    def test_remember_files_exchange_verbatim(self):
+        msgs = [{"role": "user", "content": "Mein Lieblingsessen ist Linsensuppe."}]
+        self.assertTrue(self.mem.remember(msgs, "Notiert!", "daily"))
+        self.mem.flush()
+        name, args = self.palace.calls[0]
+        self.assertEqual(name, "mempalace_add_drawer")
+        self.assertEqual((args["wing"], args["room"]), (WING, "daily"))
+        self.assertEqual(args["content"], "Nutzer: Mein Lieblingsessen ist Linsensuppe.\n\nAssistent: Notiert!")
+
+    def test_trivial_messages_and_empty_answers_are_not_saved(self):
+        self.assertFalse(self.mem.remember([{"role": "user", "content": "danke"}], "Gern!", "daily"))
+        self.assertFalse(self.mem.remember([{"role": "user", "content": "Eine längere echte Frage?"}], " ", "daily"))
+
+    def test_palace_down_means_no_memories_fast(self):
+        self.palace.close()
+        t0 = time.time()
+        with self.assertLogs("qwen.memory", "WARNING"):
+            self.assertEqual(self.mem.recall([{"role": "user", "content": "Hallo zusammen"}]), [])
+        self.assertLess(time.time() - t0, 3)
+        self.assertFalse(self.mem.healthy())
+
+    def test_with_memories_adds_block_to_system_message(self):
+        mems = [Memory("Nutzer: a\n\nAssistent: b", 0.2, "2026-12-01T10:00")]
+        msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "q"}]
+        out = with_memories(msgs, mems)
+        self.assertTrue(out[0]["content"].startswith("S\n\n" + MEMORY_HEADER))
+        self.assertIn("(2026-12-01) Nutzer: a", out[0]["content"])
+        self.assertEqual(msgs[0]["content"], "S", "Eingabe darf nicht verändert werden")
+        self.assertEqual(with_memories([{"role": "user", "content": "q"}], mems)[0]["role"], "system")
+        self.assertIs(with_memories(msgs, []), msgs)
+
+
 # ── Konfiguration ──────────────────────────────────────────────
 class TestConfig(unittest.TestCase):
     def test_server_cmd_is_local_and_complete(self):
@@ -449,6 +560,7 @@ class TestLive(unittest.TestCase):
         h = json.load(urllib.request.urlopen(ROUTER.replace("/v1", "") + "/health", timeout=10))
         self.assertTrue(h["daily"])
         self.assertIn("coder_state", h)
+        self.assertTrue(h["memory"], "MemPalace nicht erreichbar (launchd: com.yavuz.mempalace)")
 
     def test_parallel_requests_do_not_mix(self):
         tasks = {"java": ("Schreibe eine Java-Klasse Stack mit push und pop. Nur Code.", "class Stack"),

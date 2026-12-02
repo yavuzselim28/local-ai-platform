@@ -59,11 +59,19 @@ CODER_LOG = os.path.join(LOG_DIR, "mlxlm-coder.log")
 STATS_FILE = os.path.expanduser(os.environ.get("QWEN_STATS_FILE", os.path.join(LOG_DIR, "qwen-router-stats.jsonl")))
 STATS_MAX_BYTES = 10_000_000          # danach rotiert nach *.1
 
+# Gedächtnis: MemPalace als lokaler Dienst (launchd: com.yavuz.mempalace), nur Loopback, ohne Token
+MEMORY_URL = os.environ.get("QWEN_MEMORY_URL", "http://127.0.0.1:8765")
+
 
 # Laufzeit-Schalter (zur Aufrufzeit gelesen, damit Tests sie setzen können)
 def coder_tools_enabled() -> bool:
     """Open WebUI schickt ~39 eingebaute Tools; der Coder nutzt sie übereifrig → standardmäßig entfernt."""
     return os.environ.get("QWEN_CODER_TOOLS") == "1"
+
+
+def memory_enabled() -> bool:
+    """Erinnerungen suchen und Chats ablegen (QWEN_MEMORY=0 schaltet beides ab)."""
+    return os.environ.get("QWEN_MEMORY", "1") == "1"
 
 
 def coder_on_demand() -> bool:

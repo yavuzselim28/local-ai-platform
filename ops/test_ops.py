@@ -13,6 +13,7 @@ from lib import FAIL, OK, WARN, Result, Update, version_kind  # noqa: E402
 import agents.health as health               # noqa: E402
 from agents.reporter import to_markdown      # noqa: E402
 from agents.scout import heuristic           # noqa: E402
+import agents.patch as patch                 # noqa: E402
 
 
 class TestVersions(unittest.TestCase):
@@ -66,6 +67,97 @@ class TestPodCheck(unittest.TestCase):
         c = self.check([pod("repo", restarts=7)])
         self.assertEqual(c["Neustarts"].level, WARN)
         self.assertIn("+2", c["Neustarts"].message)
+
+
+class TestMemPalacePatch(unittest.TestCase):
+    """Backup/Rollback von MemPalace gegen ein temporäres ~/.mempalace — ohne pipx, launchd oder Netz."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.home = root / ".mempalace"
+        (self.home / "palace").mkdir(parents=True)
+        (self.home / "locks").mkdir()
+        (self.home / "palace" / "chroma.sqlite3").write_text("v1-daten")
+        (self.home / "locks" / "writer.lock").write_text("x")
+        self.saved = {k: getattr(patch, k) for k in ("MEMPALACE_HOME", "BACKUP_DIR", "MEMPALACE_PY", "run",
+                                                       "http_json")}
+        patch.MEMPALACE_HOME, patch.BACKUP_DIR = self.home, root / "Backups"
+        patch.MEMPALACE_PY = root / "python"          # muss nur existieren
+        patch.MEMPALACE_PY.write_text("")
+        self.commands = []
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(patch, k, v)
+        self.tmp.cleanup()
+
+    def agent(self, install_ok=True, healthy_after_update=True, latest="3.13.0"):
+        self.loaded = True
+
+        def fake_run(cmd, **kw):
+            self.commands.append(cmd)
+            if cmd[0] == "launchctl":          # Dienstzustand nachbilden: print = geladen?
+                if cmd[1] in ("bootout", "bootstrap"):
+                    self.loaded = cmd[1] == "bootstrap"
+                return (0 if self.loaded else 113), ""
+            if cmd[0] == "pipx" and cmd[-1] == f"mempalace=={latest}":
+                (self.home / "palace" / "chroma.sqlite3").write_text("v2-migriert")   # neue Version migriert
+                return (0, "") if install_ok else (1, "build failed")
+            if "import mempalace" in " ".join(cmd):
+                return 0, "3.12.0"
+            return 0, ""
+        patch.run = fake_run
+        patch.http_json = lambda url, *a, **k: {"info": {"version": latest}}
+        def fake_ok():   # gesund, außer die neue Version ist installiert (und nicht zurückgerollt) und soll scheitern
+            installed = [c[-1] for c in self.commands if c[0] == "pipx"]
+            return (healthy_after_update or not installed or installed[-1] == "mempalace==3.12.0"), "detail"
+        a = patch.PatchAgent("weekly")
+        a._mempalace_ok = fake_ok
+        return a
+
+    def checks(self, a):
+        return {c.name: c for c in a.r.checks if c.area == "MemPalace"}
+
+    def test_backup_excludes_locks_and_keeps_last_five(self):
+        a = self.agent()
+        patch.BACKUP_DIR.mkdir()
+        for i in range(6):
+            (patch.BACKUP_DIR / f"mempalace-2026-01-0{i + 1}_1000.tar.gz").write_text("alt")
+        dest = a.backup_mempalace()
+        import tarfile
+        names = tarfile.open(dest).getnames()
+        self.assertIn(".mempalace/palace/chroma.sqlite3", names)
+        self.assertFalse([n for n in names if "/locks" in n])
+        self.assertEqual(len(list(patch.BACKUP_DIR.glob("mempalace-2*.tar.gz"))), patch.KEEP_BACKUPS)
+
+    def test_successful_update(self):
+        a = self.agent()
+        a.mempalace()
+        c = self.checks(a)
+        self.assertEqual(c["Backup"].level, OK)
+        self.assertEqual(c["Update"].level, OK)
+        self.assertNotIn(["pipx", "install", "--force", "--python", lib.MEMPALACE_PYTHON, "mempalace==3.12.0"],
+                         self.commands)
+
+    def test_failed_update_rolls_back_version_and_palace(self):
+        a = self.agent(healthy_after_update=False)
+        a.mempalace()
+        c = self.checks(a)
+        self.assertEqual(c["Update"].level, FAIL)
+        self.assertIn(["pipx", "install", "--force", "--python", lib.MEMPALACE_PYTHON, "mempalace==3.12.0"],
+                      self.commands)
+        self.assertEqual((self.home / "palace" / "chroma.sqlite3").read_text(), "v1-daten",
+                         "Palast muss aus dem Backup zurückkommen")
+        self.assertTrue(list(self.home.parent.glob(".mempalace.broken-*")), "kaputter Stand bleibt zur Analyse")
+        self.assertTrue(self.loaded, "Dienst muss am Ende wieder laufen")
+
+    def test_no_update_still_backs_up(self):
+        a = self.agent(latest="3.12.0")
+        a.mempalace()
+        c = self.checks(a)
+        self.assertEqual(c["Backup"].level, OK)
+        self.assertNotIn("Update", c)
+        self.assertFalse([cmd for cmd in self.commands if cmd[0] == "pipx"])
 
 
 class TestScoutHeuristic(unittest.TestCase):

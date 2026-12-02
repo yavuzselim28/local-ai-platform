@@ -19,6 +19,13 @@ REPORT_DIR = OPS_DIR / "reports"    # gitignored
 ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:"
        + os.path.expanduser("~/.local/bin") + ":" + os.environ.get("PATH", "")}  # launchd hat ein minimales PATH
 
+# Gedächtnis der lokalen AI (memory/install.sh)
+MEMPALACE_PY = Path.home() / ".local/pipx/venvs/mempalace/bin/python"
+MEMPALACE_PYTHON = "/opt/homebrew/opt/python@3.13/bin/python3.13"   # 3.15 hat noch nicht alle Wheels
+MEMPALACE_URL = "http://127.0.0.1:8765"
+MEMPALACE_LABEL = "com.yavuz.mempalace"
+MEMPALACE_HOME = Path.home() / ".mempalace"
+
 OK, INFO, WARN, FAIL = "ok", "info", "warn", "fail"
 LEVEL_ORDER = {OK: 0, INFO: 1, WARN: 2, FAIL: 3}
 ICON = {OK: "✅", INFO: "ℹ️", WARN: "⚠️", FAIL: "❌"}

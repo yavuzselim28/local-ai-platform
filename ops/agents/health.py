@@ -9,8 +9,8 @@ import json
 import re
 import shutil
 
-from lib import (FAIL, INFO, OK, WARN, REPO_DIR, Result, Update, http_json, http_status, load_state, run,
-                 save_state, version_kind)
+from lib import (FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, OK, WARN, REPO_DIR, Result, Update, http_json,
+                 http_status, load_state, run, save_state, version_kind)
 
 DISK_WARN_GB, DISK_FAIL_GB = 50, 15
 SWAP_WARN_GB = 4
@@ -90,6 +90,13 @@ def check_ai_stack(r: Result) -> None:
     else:
         r.add("KI-Stack", "Router", OK if h.get("daily") else WARN,
               f"Daily {'bereit' if h.get('daily') else 'NICHT erreichbar'}, Coder: {h.get('coder_state', '?')}")
+    st = http_json(f"{MEMPALACE_URL}/statusz", timeout=5)
+    if not st:
+        r.add("KI-Stack", "Gedächtnis", FAIL, "MemPalace läuft nicht (launchctl kickstart -k gui/$UID/com.yavuz.mempalace)")
+    elif not st.get("palace", {}).get("sqlite_integrity", {}).get("ok", True):
+        r.add("KI-Stack", "Gedächtnis", FAIL, "MemPalace: Datenbank-Integritätsprüfung fehlgeschlagen (Backup in ~/Backups)")
+    else:
+        r.add("KI-Stack", "Gedächtnis", OK, f"MemPalace {st.get('server', {}).get('version', '?')} läuft")
     code = http_status("http://localhost:3000", timeout=5)
     if code == 200:
         r.add("KI-Stack", "Open WebUI", OK, "erreichbar (localhost:3000)")
@@ -145,6 +152,10 @@ def check_updates(r: Result, k8s_ok: bool) -> None:
     pypi = http_json("https://pypi.org/pypi/mlx-lm/json")
     if rc == 0 and pypi:
         _add_update(r, "mlx-lm (Modell-Server)", cur, pypi["info"]["version"])
+    rc, cur = run([str(MEMPALACE_PY), "-c", "import mempalace; print(mempalace.__version__)"], timeout=30)
+    pypi = http_json("https://pypi.org/pypi/mempalace/json")
+    if rc == 0 and pypi:
+        _add_update(r, "MemPalace (Gedächtnis)", cur, pypi["info"]["version"])
     if not k8s_ok:
         return
     webui = _image_tag("phoenix", "ollama-app-open-webui")

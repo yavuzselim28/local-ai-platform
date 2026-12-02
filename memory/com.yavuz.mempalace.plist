@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.yavuz.mempalace</string>
+    <!-- Gedächtnis der lokalen AI: MemPalace als MCP-Server über HTTP, nur Loopback (ohne Token) -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/yavuztopcu/.local/bin/mempalace</string>
+        <string>serve</string>
+        <string>--host</string>
+        <string>127.0.0.1</string>
+        <string>--port</string>
+        <string>8765</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/yavuztopcu/Library/Logs/mempalace.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/yavuztopcu/Library/Logs/mempalace.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <!-- Dauerdienst: nicht nach 8 h Leerlauf beenden -->
+        <key>MEMPALACE_MCP_IDLE_HOURS</key>
+        <string>0</string>
+    </dict>
+</dict>
+</plist>

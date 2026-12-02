@@ -8,5 +8,6 @@ Module:
   coder     — Coder bei Bedarf starten/entladen (Prozessverwaltung)
   stats     — Statistik-Datei (JSONL) mit Rotation
   upstream  — Erreichbarkeit der Modell-Server
+  memory    — Gedächtnis über MemPalace: Erinnerungen suchen, Chats ablegen
   server    — HTTP-Router (nur Orchestrierung)
 """

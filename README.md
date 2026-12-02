@@ -11,6 +11,7 @@
 Host (macOS, Apple Silicon)
 ├── MLX model servers   → Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082)
 ├── Router (:8083)      → OpenAI-compatible endpoint: qwen-auto / qwen-daily / qwen-coder
+├── MemPalace (:8765)   → long-term memory: past chats recalled and filed by the router
 └── Ops agents          → launchd: health checks, patching with rollback, release scout, reports
 
 Cluster (docker-desktop)
@@ -38,8 +39,9 @@ Cluster (docker-desktop)
 | NGINX Ingress | Ingress controller with local DNS via /etc/hosts |
 | ArgoCD | GitOps tool, kept patched by the ops agents |
 | MLX (mlx_lm.server, vllm-swift) | Local LLM inference on Apple Silicon |
+| MemPalace | Local long-term memory (ChromaDB + multilingual EmbeddingGemma), MCP over HTTP |
 | Open WebUI | Chat UI in the cluster, connected to the host models via the router |
-| launchd | Schedules for the ops agents and the Open WebUI port-forward |
+| launchd | Schedules for the ops agents; keeps MemPalace and the Open WebUI port-forward running |
 
 ---
 
@@ -61,6 +63,7 @@ mac-setup/
 │   │   ├── coder.py         #   start coder on demand, unload when idle
 │   │   ├── stats.py         #   JSONL request statistics with rotation
 │   │   ├── upstream.py      #   model server health checks
+│   │   ├── memory.py        #   memory via MemPalace: recall before, file after each answer
 │   │   └── server.py        #   HTTP router (orchestration only)
 │   ├── qwen_router.py       # Entry point for the router
 │   ├── test_router.py       # Tests for routing rules and router (--live against the running stack)
@@ -69,8 +72,9 @@ mac-setup/
 │   ├── port-forward.sh      # Open WebUI → localhost:3000 (LaunchAgent)
 │   ├── start.sh             # Open WebUI + ingress port-forward (ollama-start)
 │   └── update-openwebui.sh  # Update Open WebUI (Helm)
+├── memory/                  # MemPalace: install.sh + LaunchAgent
 ├── ops/                     # Ops agents + launchd schedules
-├── dotfiles/.zshrc          # Aliases (ai-start, ai-chat, ai-test, ops-status …)
+├── dotfiles/.zshrc          # Aliases (ai-start, ai-chat, ai-test, ai-memory, ops-status …)
 ├── setup-mac.sh             # Mac bootstrap script
 ├── SYSTEM_CONTEXT.md        # Current state of the whole local setup (German)
 └── MLX_CONTEXT.md           # MLX inference stack details (German)
@@ -82,6 +86,7 @@ mac-setup/
 
 ```bash
 ./setup-mac.sh     # Homebrew, CLI tools, Docker Desktop, VS Code, aliases
+./memory/install.sh  # long-term memory (MemPalace) as a LaunchAgent
 ai-start           # cluster, Open WebUI port-forward, both Qwen models
 ai-chat            # terminal chat (second tab)
 ollama-start       # optional: Open WebUI via http://ollama.local
@@ -127,6 +132,21 @@ shorter", "jetzt mit Tests") stay with the previous model; a short standalone qu
 The router also adds a loop guard for streaming answers and logs request statistics (`ai-stats`).
 Tests: `ai-test` (add `--live` to test against the running stack).
 
+### Memory (MemPalace, :8765)
+
+The local AI remembers earlier chats. [MemPalace](https://github.com/MemPalace/mempalace) runs as a
+LaunchAgent on loopback only and stores every exchange verbatim (wing `chats`, room `daily`/`coder`).
+
+- **Recall:** before each answer the router searches the palace with the latest user message and adds up to
+  three close matches (cosine distance ≤ 0.45) to the system prompt. Works across German, Turkish and English
+  (EmbeddingGemma).
+- **Filing:** after each answer the router files question + answer in the background. Open WebUI's background
+  tasks (titles, tags, follow-ups) and one-word messages are skipped.
+- **Why the router and not MCP tools in Open WebUI:** local models call tools unreliably, and 47 tool
+  schemas would bloat every prompt.
+- If MemPalace is down, chats simply run without memory. Off switch: `QWEN_MEMORY=0`.
+- Search by hand: `ai-memory "question"`. Backups: weekly by the patch agent (`~/Backups/mempalace-*.tar.gz`).
+
 ---
 
 ## Ops Agents
@@ -137,8 +157,8 @@ to catch up runs missed while the Mac was off).
 
 | Agent | Task |
 |-------|------|
-| Health | Docker/K8s, pod restarts, disk/swap/RAM, AI stack, repo state, available updates — read-only |
-| Patch | Daily: Homebrew. Weekly: Docker Desktop, Open WebUI (DB backup → upgrade → check → `helm rollback`), mlx-lm (tested via test stack), ArgoCD/ingress-nginx patch releases with rollback |
+| Health | Docker/K8s, pod restarts, disk/swap/RAM, AI stack incl. memory, repo state, available updates — read-only |
+| Patch | Daily: Homebrew. Weekly: Docker Desktop, Open WebUI (DB backup → upgrade → check → `helm rollback`), mlx-lm (tested via test stack), MemPalace (backup every week; update → check → rollback of version and data), ArgoCD/ingress-nginx patch releases with rollback |
 | Scout | Reads release notes between installed and latest version: security fixes, breaking changes |
 | Reporter | Markdown report + macOS notification |
 
@@ -157,6 +177,7 @@ Details: [ops/README.md](ops/README.md)
 | Component | PVC | Size | Contents |
 |-----------|-----|------|----------|
 | Open WebUI | ollama-app-webui-pvc | 2Gi | Chats, settings, uploads |
+| MemPalace (host) | `~/.mempalace` | — | Long-term memory of the local AI |
 
 ---
 
@@ -164,6 +185,7 @@ Details: [ops/README.md](ops/README.md)
 
 - Kubernetes — Helm deployments with probes, PVCs and resource limits; NGINX Ingress
 - Local LLM — MLX inference on Apple Silicon with a custom routing proxy (tested, on-demand model loading)
+  and router-side long-term memory (MemPalace)
 - Ops automation — scheduled health checks and patching with backup, tests and automatic rollback
 
 ---

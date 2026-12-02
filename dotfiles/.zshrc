@@ -9,6 +9,7 @@ alias ai-qwen-mlx="~/mac-setup/scripts/ai-qwen.sh"
 alias ai-chat="python3 ~/mac-setup/scripts/chat.py"
 alias ai-stats="python3 ~/mac-setup/scripts/ai_stats.py"   # Router-Statistik
 alias ai-test="python3 ~/mac-setup/scripts/test_router.py"  # Tests (--live gegen laufenden Stack)
+alias ai-memory="mempalace search"                            # Gedächtnis durchsuchen: ai-memory "Frage"
 alias ai-qwen-vllm="lsof -ti:8000 | xargs kill -9 2>/dev/null; sleep 1; vllm-swift serve mlx-community/Qwen3.8-27B-4bit --served-model-name qwen3.8-27b --max-model-len 40960 --enable-auto-tool-choice --tool-call-parser hermes --additional-config '{\"kv_scheme\": \"turbo4v2\", \"kv_bits\": 4}'"
 
 

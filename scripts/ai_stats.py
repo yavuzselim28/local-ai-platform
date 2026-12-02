@@ -65,6 +65,12 @@ def main():
     for r in errors[-3:]:
         print(f"  {YELLOW}{time.strftime('%d.%m. %H:%M', time.localtime(r['ts']))} {r.get('target')}: {r.get('error')}{RESET}")
 
+    mem = [r for r in reqs if "memory_hits" in r]
+    if mem:
+        with_hits = [r for r in mem if r["memory_hits"]]
+        print(f"{BOLD}Gedächtnis{RESET}: bei {len(with_hits)} von {len(mem)} Anfragen Erinnerungen genutzt "
+              f"({sum(r['memory_hits'] for r in mem)} insgesamt), {sum(1 for r in mem if r.get('memory_saved'))} Chats abgelegt")
+
     # Coder-Ladezeiten (Start → Stop)
     loaded = 0.0
     open_start = None
