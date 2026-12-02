@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Ops-Koordinator: ruft die Agenten auf und lässt den Reporter zusammenfassen.
 
+  python3 ops/ops.py status              # Überblick: Zeitpläne, letzte Läufe, neuester Bericht (Alias: ops-status)
   python3 ops/ops.py health              # Zustand + verfügbare Updates prüfen, Bericht + Benachrichtigung
   python3 ops/ops.py health --no-ai      # ohne KI-Zusammenfassung
   python3 ops/ops.py health --quiet      # ohne macOS-Benachrichtigung (nur Bericht)
@@ -27,7 +28,7 @@ from agents.scout import run_scout            # noqa: E402
 
 def main() -> int:
     p = argparse.ArgumentParser(description="Ops-Koordinator")
-    p.add_argument("command", choices=["health", "patch"])
+    p.add_argument("command", choices=["status", "health", "patch"])
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--daily", action="store_const", const="daily", dest="mode")
     mode.add_argument("--weekly", action="store_const", const="weekly", dest="mode")
@@ -36,6 +37,10 @@ def main() -> int:
     p.add_argument("--quiet", action="store_true", help="ohne macOS-Benachrichtigung")
     p.add_argument("--no-updates", action="store_true", help="Update-Prüfung überspringen (schneller)")
     a = p.parse_args()
+    if a.command == "status":   # nur lesend, kein Lock
+        from status import show
+        show()
+        return 0
 
     with Lock():
         if a.command == "patch":

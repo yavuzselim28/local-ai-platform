@@ -24,6 +24,7 @@ getestete Abläufe; das lokale KI-Modell fasst nur zusammen (dort sind Fehler ha
 
 ## Benutzung
 ```bash
+python3 ops/ops.py status                     # Überblick (Alias: ops-status)
 python3 ops/ops.py health                     # Zustand + Updates prüfen
 python3 ops/ops.py patch --daily              # was täglich automatisch läuft
 python3 ops/ops.py patch --weekly --dry-run   # zeigen, was sonntags passieren würde
