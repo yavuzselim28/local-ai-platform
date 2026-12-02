@@ -118,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
                          and memory.remember(body.get("messages") or [], answer, target))
             self.app.stats.write(event="request", model=requested, target=target, how=how, stream=stream,
                                  msgs=len(body.get("messages") or []), tools_stripped=bool(prepared.tools_stripped),
-                                 memory_hits=len(memories), memory_saved=saved,
+                                 memory="on" if memory else "off", memory_hits=len(memories), memory_saved=saved,
                                  seconds=round(time.time() - t0, 2), **result)
         finally:
             if holds_coder:
