@@ -68,8 +68,16 @@ mac-setup/
 ├── scripts/
 │   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI port-forward, both models
 │   ├── ai-qwen.sh           # Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082) on mlx_lm.server + router (:8083)
-│   ├── qwen_router.py       # OpenAI-compatible router: qwen-auto / qwen-daily / qwen-coder for Open WebUI
-│   ├── qwen_routing.py      # Shared routing rules (chat.py + router)
+│   ├── qwen/                # Router package: one responsibility per module
+│   │   ├── config.py        #   single source of truth: models, ports, sampling, server commands
+│   │   ├── routing.py       #   daily vs. coder rules (pure functions)
+│   │   ├── policies.py      #   request rewriting before forwarding (pure function)
+│   │   ├── guard.py         #   loop detection + clean stream termination
+│   │   ├── coder.py         #   start coder on demand, unload when idle
+│   │   ├── stats.py         #   JSONL request statistics with rotation
+│   │   ├── upstream.py      #   model server health checks
+│   │   └── server.py        #   HTTP router (orchestration only)
+│   ├── qwen_router.py       # Entry point for the router (qwen-auto / qwen-daily / qwen-coder)
 │   ├── test_router.py       # Tests for routing rules and router (--live against the running stack)
 │   ├── ai_stats.py          # Request statistics from the router (duration, loop guard, coder load times)
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
