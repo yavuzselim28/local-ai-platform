@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Terminal chat with automatic routing between two local models.
 
-  daily → Qwen3.8-27B          (:8081)  general questions, reasoning, writing
-  coder → Qwen3-Coder-30B-A3B  (:8082)  code, errors, scripts, configs
+  daily → Qwen3.8-27B          general questions, reasoning, writing
+  coder → Qwen3-Coder-30B-A3B  code, errors, scripts, configs (started on demand by the router)
+
+All requests go through the router (:8083) with fixed model ids (qwen-daily / qwen-coder), so the coder
+is loaded on demand and the loop guard applies.
 
 Routing is a fast keyword/pattern check (no extra model call). Follow-ups stay
 with the model that answered last unless the new message clearly belongs elsewhere.
@@ -23,12 +26,10 @@ except ImportError:
 
 DIM, RESET, BOLD, CYAN, GREEN, YELLOW = "\033[2m", "\033[0m", "\033[1m", "\033[36m", "\033[32m", "\033[33m"
 
-MODELS = {
-    # feste Modell-IDs: mlx_lm.server listet alle Modelle im Cache und würde ein fremdes zusätzlich laden
-    "daily": {"port": 8081, "model": "mlx-community/Qwen3.8-27B-4bit", "color": CYAN,
-              "params": {"temperature": 0.6, "top_p": 0.95}},
-    "coder": {"port": 8082, "model": "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit", "color": GREEN,
-              "params": {"temperature": 0.7, "top_p": 0.8}},
+ROUTER = "http://localhost:8083"
+MODELS = {  # Sampling setzt der Router (Herstellerempfehlungen + Schleifenschutz)
+    "daily": {"model": "qwen-daily", "color": CYAN},
+    "coder": {"model": "qwen-coder", "color": GREEN},
 }
 
 # ── Router (Regeln in qwen_routing.py, geteilt mit dem qwen-auto Router) ──
@@ -36,20 +37,20 @@ from qwen_routing import route  # noqa: E402
 
 
 # ── Server calls ──────────────────────────────────────────────
-def is_up(port):
+def router_health():
     try:
-        with urllib.request.urlopen(f"http://localhost:{port}/v1/models", timeout=3):
-            return True
-    except OSError:
-        return False
+        with urllib.request.urlopen(f"{ROUTER}/health", timeout=3) as r:
+            return json.load(r)
+    except (OSError, ValueError):
+        return None
 
 
-def stream(port, model_id, messages, params, show_think):
+def stream(model_id, messages, show_think):
     """Streamt eine Antwort. mlx_lm.server liefert Reasoning separat im Feld `reasoning`
     (grau bei --show-think//think, sonst ausgeblendet), die Antwort in `content`."""
     req = urllib.request.Request(
-        f"http://localhost:{port}/v1/chat/completions",
-        data=json.dumps({"model": model_id, "messages": messages, "stream": True, **params}).encode(),
+        f"{ROUTER}/v1/chat/completions",
+        data=json.dumps({"model": model_id, "messages": messages, "stream": True}).encode(),
         headers={"Content-Type": "application/json"},
     )
     answer, in_reasoning = "", False
@@ -90,23 +91,19 @@ def main():
     p.add_argument("--system", default=None)
     a = p.parse_args()
 
-    online = {}
-    for name, m in MODELS.items():
-        try:
-            if is_up(m["port"]):
-                online[name] = m["model"]
-        except Exception:
-            pass
-    if not online:
-        sys.exit("No model server running — start them with: ai-qwen-mlx")
+    health = router_health()
+    if not health:
+        sys.exit("Router (:8083) läuft nicht — starte mit: ai-start (oder ai-qwen-mlx)")
+    online = {name: m["model"] for name, m in MODELS.items()}
 
     sys_msg = [{"role": "system", "content": a.system}] if a.system else []
     messages, mode, last, show_think = list(sys_msg), "auto", None, a.show_think
 
     print(f"{BOLD}ai-chat{RESET}  (auto-routing)")
+    status = {"daily": "bereit" if health.get("daily") else f"{YELLOW}offline{RESET}",
+              "coder": health.get("coder_state") or ("bereit" if health.get("coder") else "startet bei Bedarf")}
     for name, m in MODELS.items():
-        status = online.get(name, f"{YELLOW}offline{RESET}")
-        print(f"  {m['color']}{name:5}{RESET} :{m['port']}  {status}")
+        print(f"  {m['color']}{name:5}{RESET} {status[name]}")
     print(f"{DIM}/code, /chat, /mode auto|code|chat, /think, /reset, /exit{RESET}\n")
 
     while True:
@@ -149,7 +146,9 @@ def main():
         print(f"{m['color']}[{target}]{RESET} ", end="", flush=True)
         messages.append({"role": "user", "content": user})
         try:
-            answer = stream(m["port"], online[target], messages, m["params"], show_think)
+            if target == "coder" and not (router_health() or {}).get("coder"):
+                print(f"{DIM}(Coder wird geladen — erste Antwort dauert etwas länger …){RESET} ", end="", flush=True)
+            answer = stream(online[target], messages, show_think)
         except KeyboardInterrupt:
             print("\n(interrupted)")
             messages.pop()

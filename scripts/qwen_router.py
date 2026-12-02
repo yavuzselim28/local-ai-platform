@@ -13,9 +13,13 @@ Warum nur dieser Endpunkt in Open WebUI: mlx_lm.server listet alle Modelle im HF
 ein angefragtes fremdes Modell zusätzlich (+16–17GB). Der Router setzt immer die richtige Modell-ID.
 Ist ein Ziel offline, wird das andere genommen. Nur Standardbibliothek.
 
+Coder bei Bedarf: Der Router startet den Coder (mlx_lm.server :8082) selbst bei der ersten Coding-Anfrage und
+beendet ihn nach QWEN_CODER_IDLE_MIN Minuten ohne Anfrage (Default 15) → spart ~17–24GB RAM, solange nicht
+programmiert wird. Läuft auf :8082 schon ein fremder Coder, wird er genutzt, aber nie beendet.
+
 Start: python3 qwen_router.py [--port 8083]   (startet automatisch mit ai-qwen-mlx / ai-start)
 """
-import argparse, json, os, sys, time, http.client
+import argparse, json, os, signal, subprocess, sys, threading, time, http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from qwen_routing import route
@@ -45,6 +49,19 @@ FORCED.update({mid: tgt for mid, (tgt, _) in MODELS.items() if tgt})
 
 def log(msg):
     print(f"[qwen-router {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+STATS_FILE = os.path.expanduser(os.environ.get("QWEN_STATS_FILE", "~/Library/Logs/qwen-router-stats.jsonl"))
+_stats_lock = threading.Lock()
+
+
+def stat(**fields):
+    """Eine Zeile pro Anfrage/Ereignis → ~/Library/Logs/qwen-router-stats.jsonl (Auswertung: ai-stats)."""
+    try:
+        with _stats_lock, open(STATS_FILE, "a") as f:
+            f.write(json.dumps({"ts": round(time.time(), 1), **fields}, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def text_of(content):
@@ -80,6 +97,80 @@ def add_language_hint(body):
     body["messages"] = msgs
 
 
+class CoderManager:
+    """Startet/stoppt den Coder-Server nach Bedarf."""
+    CMD = [os.path.expanduser("~/.local/bin/mlx_lm.server"), "--model", "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit",
+           "--host", "127.0.0.1", "--port", "8082", "--temp", "0.7", "--top-p", "0.8", "--top-k", "20",
+           "--max-tokens", "8192", "--prompt-cache-bytes", "2GB"]
+    LOG = os.path.expanduser("~/Library/Logs/mlxlm-coder.log")
+
+    def __init__(self, idle_minutes):
+        self.idle = idle_minutes * 60
+        self.proc = None
+        self.lock = threading.Lock()
+        self.active = 0
+        self.last_used = time.time()
+        threading.Thread(target=self._watchdog, daemon=True).start()
+
+    def state(self):
+        if self.proc and self.proc.poll() is None:
+            return "geladen (vom Router gestartet)"
+        return "läuft extern" if is_up(8082) else "nicht geladen (startet bei Bedarf)"
+
+    def ensure_up(self):
+        if is_up(8082):
+            return True
+        with self.lock:
+            if is_up(8082):
+                return True
+            if not (self.proc and self.proc.poll() is None):
+                log("▶️  Coder wird gestartet (erste Coding-Anfrage) …")
+                stat(event="coder_start")
+                self.proc = subprocess.Popen(self.CMD, stdout=open(self.LOG, "a"), stderr=subprocess.STDOUT,
+                                             start_new_session=True)
+            for _ in range(90):  # Server-Start dauert Sekunden; Modell lädt danach beim ersten Request
+                if is_up(8082):
+                    self.last_used = time.time()
+                    return True
+                if self.proc.poll() is not None:
+                    break
+                time.sleep(1)
+        log("❌ Coder konnte nicht gestartet werden (siehe ~/Library/Logs/mlxlm-coder.log)")
+        return False
+
+    def begin(self):
+        with self.lock:
+            self.active += 1
+            self.last_used = time.time()
+
+    def end(self):
+        with self.lock:
+            self.active = max(0, self.active - 1)
+            self.last_used = time.time()
+
+    def stop(self, reason):
+        if self.proc and self.proc.poll() is None:
+            log(f"⏹  Coder wird beendet ({reason}) → Speicher frei")
+            stat(event="coder_stop", reason=reason)
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+
+    def _watchdog(self):
+        while True:
+            time.sleep(30)
+            with self.lock:
+                idle_for = time.time() - self.last_used
+                if self.proc and self.proc.poll() is None and self.active == 0 and idle_for > self.idle:
+                    self.stop(f"{int(idle_for // 60)} min Leerlauf")
+
+
+CODER = None  # wird in main() gesetzt
+
+
 def is_up(port):
     try:
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
@@ -113,11 +204,13 @@ class Handler(BaseHTTPRequestHandler):
                 {"id": mid, "object": "model", "created": now, "owned_by": "local", "meta": {"description": desc}}
                 for mid, (_, desc) in MODELS.items()]})
         elif path in ("/health", ""):
-            self.send_json(200, {"daily": is_up(8081), "coder": is_up(8082)})
+            self.send_json(200, {"daily": is_up(8081), "coder": is_up(8082),
+                                 "coder_state": CODER.state() if CODER else "unbekannt"})
         else:
             self.send_json(404, {"error": "not found"})
 
     def do_POST(self):
+        t_received = time.time()
         if self.path.rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
             return self.send_json(404, {"error": "not found"})
         try:
@@ -128,6 +221,8 @@ class Handler(BaseHTTPRequestHandler):
         requested = body.get("model", "qwen-auto")
         target = FORCED.get(requested) or pick_target(body.get("messages", []))
         how = "fest" if requested in FORCED else "auto"
+        if target == "coder" and CODER:
+            CODER.ensure_up()
         if not is_up(TARGETS[target]["port"]):
             other = "coder" if target == "daily" else "daily"
             if not is_up(TARGETS[other]["port"]):
@@ -149,33 +244,52 @@ class Handler(BaseHTTPRequestHandler):
             f"msgs={len(body.get('messages', []))}, tools={len(body.get('tools') or [])}{stripped})")
 
         up = None
+        t_start = t_received  # inkl. evtl. Coder-Start
+        result = {"chars": 0, "loop_guard": False, "status": None, "error": None}
+        busy = target == "coder" and CODER is not None
+        if busy:
+            CODER.begin()  # verhindert Entladen während einer laufenden Anfrage
         try:
             up = http.client.HTTPConnection("127.0.0.1", t["port"], timeout=600)
             up.request("POST", "/v1/chat/completions", body=json.dumps(body),
                        headers={"Content-Type": "application/json", "Authorization": "Bearer dummy"})
             resp = up.getresponse()
+            result["status"] = resp.status
             self.send_response(resp.status)
             self.send_header("Content-Type", resp.getheader("Content-Type", "application/json"))
             self.send_header("X-Qwen-Route", target)
             self.end_headers()
             if body.get("stream") and resp.status == 200:
-                self.relay_with_loop_guard(resp, target, body["model"])
+                result["chars"], result["loop_guard"] = self.relay_with_loop_guard(resp, target, body["model"])
             else:
+                data = b""
                 while True:
                     chunk = resp.read1(8192)
                     if not chunk:
                         break
+                    data += chunk
                     self.wfile.write(chunk)
                     self.wfile.flush()
+                try:
+                    result["chars"] = len(json.loads(data)["choices"][0]["message"].get("content") or "")
+                except (ValueError, KeyError, IndexError):
+                    pass
         except (BrokenPipeError, ConnectionResetError):
             log("Client hat die Verbindung geschlossen")
+            result["error"] = "client_closed"
         except OSError as e:
             log(f"Fehler bei {target}: {e}")
+            result["error"] = str(e)[:120]
             try:
                 self.send_json(502, {"error": {"message": f"{target}: {e}"}})
             except OSError:
                 pass
         finally:
+            stat(event="request", model=requested, target=target, how=how, stream=bool(body.get("stream")),
+                 msgs=len(body.get("messages") or []), tools_stripped=bool(stripped),
+                 seconds=round(time.time() - t_start, 2), **result)
+            if busy:
+                CODER.end()
             if up is not None:
                 up.close()  # bei Client-Abbruch/Schleife auch die Verbindung zum Modell schließen → Generierung stoppt
 
@@ -200,8 +314,9 @@ class Handler(BaseHTTPRequestHandler):
                     if reason:
                         log(f"⚠️ Schleife bei {target} erkannt ({reason}, {len(content)} Zeichen) → abgebrochen")
                         self.finish_stream(content, model)
-                        return
+                        return len(content), True
         self.wfile.flush()
+        return len(content), False
 
     def finish_stream(self, content, model):
         note = ("\n```" if content.count("```") % 2 else "") + \
@@ -238,12 +353,25 @@ def main():
     p.add_argument("--port", type=int, default=8083)
     p.add_argument("--host", default="0.0.0.0")
     a = p.parse_args()
+    global CODER
+    if os.environ.get("QWEN_CODER_ON_DEMAND", "1") == "1":
+        CODER = CoderManager(float(os.environ.get("QWEN_CODER_IDLE_MIN", "15")))
+
+    def shutdown(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, shutdown)  # ai-qwen.sh beendet den Router mit SIGTERM → Coder mitnehmen
+
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
-    log(f"lauscht auf http://{a.host}:{a.port}/v1 — Modelle: {', '.join(MODELS)}")
+    srv.daemon_threads = True
+    log(f"lauscht auf http://{a.host}:{a.port}/v1 — Modelle: {', '.join(MODELS)}"
+        + (f" — Coder bei Bedarf, entladen nach {CODER.idle / 60:g} min Leerlauf" if CODER else ""))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        if CODER:
+            CODER.stop("Router beendet")
 
 
 if __name__ == "__main__":
