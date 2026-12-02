@@ -161,9 +161,10 @@ Open WebUI uses it via `http://searxng.search.svc.cluster.local:8080/search?q=<q
 per chat with the globe icon. `ai-start` deploys it if missing; the health agent checks it.
 
 ### Phone Access (Tailscale)
-`ai-remote on` publishes Open WebUI with `tailscale serve` at `https://<mac>.<tailnet>.ts.net` — reachable
+`ai-remote on` publishes Open WebUI with `tailscale serve` at `https://<mac>.<tailnet>.ts.net:8443` — reachable
 only from your own Tailscale devices (no `funnel`, nothing public). It refuses to turn on while Tailscale
 is logged out, HTTPS certificates are off, Open WebUI has no login, or the default password is unchanged.
+Port 8443, not 443: Docker Desktop binds `*:443` for the ingress-nginx LoadBalancer and would catch the connections.
 
 ---
 

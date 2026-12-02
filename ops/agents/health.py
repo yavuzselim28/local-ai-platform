@@ -135,7 +135,7 @@ def check_remote(r: Result) -> None:
     elif st.get("BackendState") != "Running":
         r.add("KI-Stack", "Handy-Zugriff", WARN, f"Freigabe an, aber Tailscale {st.get('BackendState') or 'aus'}")
     else:
-        r.add("KI-Stack", "Handy-Zugriff", OK, f"https://{ai_remote.hostname(st)}")
+        r.add("KI-Stack", "Handy-Zugriff", OK, ai_remote.url(st))
 
 
 def check_repo(r: Result) -> None:

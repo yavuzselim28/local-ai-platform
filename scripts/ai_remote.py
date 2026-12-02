@@ -2,7 +2,7 @@
 """ai-remote — Open WebUI vom iPhone/iPad/anderen Geräten nutzen, über Tailscale (privat, mit HTTPS).
 
   ai-remote          Zustand: Tailscale, Freigabe, Adresse fürs Handy, Sicherheitsprüfung
-  ai-remote on       Freigabe einschalten: https://<mac>.<tailnet>.ts.net → Open WebUI (localhost:3000)
+  ai-remote on       Freigabe einschalten: https://<mac>.<tailnet>.ts.net:8443 → Open WebUI (localhost:3000)
   ai-remote off      Freigabe ausschalten
 
 Nur deine eigenen Tailscale-Geräte erreichen die Adresse ("tailscale serve"), nicht das Internet
@@ -21,6 +21,7 @@ import urllib.request
 
 WEBUI = "http://localhost:3000"
 TARGET = "http://localhost:3000"
+PORT = 8443   # nicht 443: Docker Desktop belegt *:443 (ingress-nginx LoadBalancer) und fängt die Verbindungen ab
 APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"   # gehört zum laufenden App-Dienst
 DEFAULT_LOGIN = ("admin@localhost", "admin")                       # legt Open WebUI im Modus ohne Anmeldung an
 GREEN, YELLOW, RED, DIM, BOLD, RESET = "\033[32m", "\033[33m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"
@@ -54,12 +55,16 @@ def hostname(st: dict) -> str:
     return (st.get("Self") or {}).get("DNSName", "").rstrip(".")
 
 
+def url(st: dict) -> str:
+    return f"https://{hostname(st)}:{PORT}"
+
+
 def serving(st: dict) -> bool:
     """True, wenn eine Serve-Freigabe auf Open WebUI zeigt."""
     rc, out = ts("serve", "status", "--json")
     if rc != 0 or not out.startswith("{"):
         return False
-    return TARGET in out or "127.0.0.1:3000" in out
+    return f":{PORT}" in out and (TARGET in out or "127.0.0.1:3000" in out)
 
 
 def webui_auth() -> bool | None:
@@ -109,7 +114,7 @@ def show() -> int:
     print(f"  Tailscale:  {st.get('BackendState') or 'nicht erreichbar'}" + (f"  {DIM}({host}){RESET}" if host else ""))
     print(f"  Freigabe:   {GREEN + 'an' if on else DIM + 'aus'}{RESET}")
     if on and host:
-        print(f"  Adresse:    {BOLD}https://{host}{RESET}")
+        print(f"  Adresse:    {BOLD}{url(st)}{RESET}")
     issues = problems(st)
     for p in issues:
         print(f"  {YELLOW}!{RESET} {p}")
@@ -127,7 +132,7 @@ def brief() -> int:
     if issues:
         print(f"{YELLOW}!{RESET} Handy-Zugriff: {issues[0]}")
     else:
-        print(f"{GREEN}✓{RESET} Handy-Zugriff → https://{hostname(st)}")
+        print(f"{GREEN}✓{RESET} Handy-Zugriff → {url(st)}")
     return 0
 
 
@@ -139,17 +144,17 @@ def turn_on() -> int:
         for p in issues:
             print(f"  - {p}")
         return 1
-    rc, out = ts("serve", "--bg", "--https=443", TARGET, timeout=60)
+    rc, out = ts("serve", "--bg", f"--https={PORT}", TARGET, timeout=60)
     if rc != 0:
         print(f"{RED}tailscale serve fehlgeschlagen:{RESET}\n{out}")
         return 1
-    print(f"{GREEN}Freigabe an:{RESET} https://{hostname(st)}  {DIM}(nur deine Tailscale-Geräte){RESET}")
+    print(f"{GREEN}Freigabe an:{RESET} {url(st)}  {DIM}(nur deine Tailscale-Geräte){RESET}")
     print("iPhone: Tailscale-App verbinden → Adresse in Safari öffnen → Teilen → „Zum Home-Bildschirm“")
     return 0
 
 
 def turn_off() -> int:
-    rc, out = ts("serve", "--https=443", "off")
+    rc, out = ts("serve", f"--https={PORT}", "off")
     if rc != 0 and "not" not in out.lower():
         print(f"{RED}Fehler:{RESET} {out}")
         return 1
