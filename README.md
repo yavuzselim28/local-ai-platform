@@ -146,7 +146,9 @@ LaunchAgent on loopback only and stores every exchange verbatim (wing `chats`, r
   schemas would bloat every prompt.
 - If MemPalace is down, chats simply run without memory. Off switch: `QWEN_MEMORY=0`; per request the header
   `X-Qwen-Memory: off` (used by the live tests and the ops agents, so their traffic never lands in memory).
-- Search by hand: `ai-memory "question"`. Backups: weekly by the patch agent (`~/Backups/mempalace-*.tar.gz`).
+- Inspect and clean up with `ai-memory` (`scripts/memory_cli.py`): overview, `list`, `search "…"`, `show ID`,
+  `delete ID`, `forget "topic"` (pick matches by number), `clear` (everything, backup first).
+  Backups: weekly by the patch agent (`~/Backups/mempalace-*.tar.gz`).
 
 ---
 
