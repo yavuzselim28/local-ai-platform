@@ -351,7 +351,8 @@ class TestStats(unittest.TestCase):
             for i in range(20):
                 w.write(event="request", i=i)
             self.assertTrue(os.path.exists(path + ".1"))
-            rows = [json.loads(l) for l in open(path)]
+            with open(path) as f:
+                rows = [json.loads(l) for l in f]
             self.assertEqual(rows[-1]["i"], 19)
             self.assertIn("ts", rows[-1])
 
