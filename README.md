@@ -84,6 +84,7 @@ mac-setup/
 │   ├── port-forward.sh      # Open WebUI → localhost:3000 (LaunchAgent)
 │   ├── start.sh             # Cluster pods + ingress port-forward (ollama-start)
 │   └── update-openwebui.sh  # Update Open WebUI image
+├── ops/                     # Ops agents: health, patch (backup/test/rollback), release scout, reporter + launchd
 ├── kagent/                  # kagent manifests (currently not installed)
 ├── setup-mac.sh             # Full Mac bootstrap script
 ├── ingress.yaml             # Ingress resources (grafana, opencost)
