@@ -45,7 +45,6 @@ Cluster (docker-desktop)
 | NGINX Ingress | Ingress controller with local DNS via /etc/hosts |
 | MLX (mlx_lm.server, vllm-swift) | Local LLM inference on Apple Silicon (Qwen3.8-27B + Qwen3-Coder-30B) |
 | Open WebUI | Chat UI in the cluster, connected to the host MLX servers |
-| HolmesGPT | Kubernetes diagnostics with the local Qwen model |
 
 ---
 
@@ -71,6 +70,8 @@ mac-setup/
 │   ├── ai-qwen.sh           # Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082) on mlx_lm.server + router (:8083)
 │   ├── qwen_router.py       # OpenAI-compatible router: qwen-auto / qwen-daily / qwen-coder for Open WebUI
 │   ├── qwen_routing.py      # Shared routing rules (chat.py + router)
+│   ├── test_router.py       # Tests for routing rules and router (--live against the running stack)
+│   ├── ai_stats.py          # Request statistics from the router (duration, loop guard, coder load times)
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
 │   ├── port-forward.sh      # Open WebUI → localhost:3000 (LaunchAgent)
 │   ├── start.sh             # Cluster pods + ingress port-forward (ollama-start)
@@ -253,11 +254,12 @@ Models run natively on the host via MLX (Apple Silicon GPU, unified memory) — 
 
 | Role | Model | Port | Memory | Notes |
 |------|-------|------|--------|-------|
-| Daily | Qwen3.8-27B (MLX 4-bit) | 8081 | ~16GB | General questions, reasoning, HolmesGPT |
+| Daily | Qwen3.8-27B (MLX 4-bit) | 8081 | ~16GB | General questions, reasoning |
 | Coder | Qwen3-Coder-30B-A3B (MLX 4-bit) | 8082 | ~17GB | Code; MoE → fast |
 | Alternative | Qwen3.8-27B on vllm-swift | 8000 | ~16GB | TurboQuant KV cache, batching |
 
-Both MLX models together use ~33GB, leaving headroom for long contexts, Docker and macOS.
+The router starts the coder on the first coding request and unloads it after 15 minutes idle,
+so most of the time only the daily model (~17GB) is resident.
 
 ---
 

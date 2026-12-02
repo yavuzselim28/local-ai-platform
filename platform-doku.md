@@ -375,7 +375,6 @@ alias argocd-sync="argocd app sync ollama-app"
 alias ai-start="~/mac-setup/scripts/ai-start.sh"      # alles starten
 alias ai-qwen-mlx="~/mac-setup/scripts/ai-qwen.sh"    # Qwen Daily :8081 + Coder :8082
 alias ai-chat="python3 ~/mac-setup/scripts/chat.py"   # Terminal-Chat mit Routing
-alias h="cd ~ && OVERRIDE_MAX_CONTENT_SIZE=131072 OVERRIDE_MAX_OUTPUT_TOKEN=4096 command holmes ask --fast-mode"
 ```
 
 ---
