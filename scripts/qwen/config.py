@@ -65,7 +65,7 @@ MEMORY_URL = os.environ.get("QWEN_MEMORY_URL", "http://127.0.0.1:8765")
 
 # Laufzeit-Schalter (zur Aufrufzeit gelesen, damit Tests sie setzen können)
 def coder_tools_enabled() -> bool:
-    """Open WebUI schickt ~39 eingebaute Tools; der Coder nutzt sie übereifrig → standardmäßig entfernt."""
+    """QWEN_CODER_TOOLS=1: Coder bekommt ALLE Tools. Standard: nur Recherche-Tools (policies.CODER_TOOLS)."""
     return os.environ.get("QWEN_CODER_TOOLS") == "1"
 
 

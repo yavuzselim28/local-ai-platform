@@ -133,6 +133,8 @@ Routing is a fast keyword/pattern score — no model call. Strong signals (code 
 file names, error names, language/tool names, "write a … function") send a message to the coder.
 Inside a coding conversation one weak signal is enough to stay there. Short follow-ups ("make it
 shorter", "jetzt mit Tests") stay with the previous model; a short standalone question goes back to daily.
+Open WebUI's background tasks (titles, tags, search queries) always go to daily, so they never load the coder.
+The coder only gets research tools (web search, fetch URL, uploaded files) out of Open WebUI's ~39 built-in tools.
 The router also adds a loop guard for streaming answers and logs request statistics (`ai-stats`).
 Tests: `ai-test` (add `--live` to test against the running stack).
 

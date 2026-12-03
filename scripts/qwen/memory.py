@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
-from .routing import text_of
+from .routing import is_background_task, text_of
 
 log = logging.getLogger("qwen.memory")
 
@@ -44,12 +44,6 @@ def last_user_text(messages: list[dict]) -> str:
         if m.get("role") == "user":
             return text_of(m.get("content")).strip()
     return ""
-
-
-def is_background_task(messages: list[dict]) -> bool:
-    """Open WebUI schickt Hintergrundaufgaben (Titel, Tags, Folgefragen, Suchanfragen) als normale Chat-Anfrage.
-    Sie beginnen alle mit '### Task:' — weder suchen noch ablegen."""
-    return last_user_text(messages).startswith("### Task:")
 
 
 @dataclass(frozen=True)

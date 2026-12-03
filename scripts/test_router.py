@@ -160,6 +160,14 @@ class TestChooseTarget(unittest.TestCase):
     def test_forced_public_and_real_ids(self):
         self.assertEqual(choose_target({"model": "qwen-daily", "messages": [{"role": "user", "content": "python code"}]}), ("daily", "fest"))
         self.assertEqual(choose_target({"model": "qwen-coder"}), ("coder", "fest"))
+
+    def test_background_tasks_go_to_daily(self):
+        """Open WebUI erzeugt Titel/Tags mit qwen-auto; der Verlauf enthält Code → darf den Coder nicht laden."""
+        task = "### Task:\nGenerate a concise title.\n<chat_history>\nUSER: fix this python traceback in def main()\n</chat_history>"
+        self.assertEqual(choose_target({"model": "qwen-auto", "messages": [{"role": "user", "content": task}]}),
+                         ("daily", "aufgabe"))
+        self.assertEqual(choose_target({"model": "qwen-coder", "messages": [{"role": "user", "content": task}]}),
+                         ("coder", "fest"))
         self.assertEqual(choose_target({"model": config.CODER.hf_id}), ("coder", "fest"))
 
     def test_auto_and_unknown_models_route_by_content(self):
@@ -191,6 +199,14 @@ class TestPrepareRequest(unittest.TestCase):
         self.assertNotIn("tools", p.body)
         self.assertNotIn("tool_choice", p.body)
         self.assertEqual(p.body["messages"][0], {"role": "system", "content": LANG_HINT})
+
+    def test_coder_keeps_only_research_tools(self):
+        owui = [{"type": "function", "function": {"name": n, "parameters": {"type": "object"}}}
+                for n in ("search_web", "fetch_url", "create_tool", "add_memory", "write_note", "view_file")]
+        p = prepare_request({"messages": [], "tools": owui, "tool_choice": "auto"}, "coder")
+        self.assertEqual([t["function"]["name"] for t in p.body["tools"]], ["search_web", "fetch_url", "view_file"])
+        self.assertEqual(p.tools_stripped, 3)
+        self.assertEqual(p.body["tool_choice"], "auto")
 
     def test_coder_tools_can_be_enabled(self):
         p = prepare_request({"messages": [], "tools": TOOLS}, "coder", coder_tools=True)

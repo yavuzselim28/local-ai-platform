@@ -2,7 +2,8 @@
 
   - echte Modell-ID setzen (mlx_lm.server würde sonst ein fremdes Modell zusätzlich laden)
   - Sampling-Defaults des Ziels, nur wenn der Client nichts mitschickt
-  - Coder: Sprachhinweis (antwortet sonst oft Englisch) und Open-WebUI-Tools entfernen (übereifrige Tool-Runden)
+  - Coder: Sprachhinweis (antwortet sonst oft Englisch) und nur Recherche-Tools durchlassen: Open WebUI schickt
+    ~39 eingebaute Tools, der Coder rief daraus übereifrig z.B. create_tool auf (29.11.2026)
 """
 from __future__ import annotations
 
@@ -12,6 +13,14 @@ from .config import TARGETS
 
 LANG_HINT = "Antworte immer in der Sprache der letzten Nachricht des Nutzers (Code-Kommentare ebenso)."
 TOOL_KEYS = ("tools", "tool_choice", "parallel_tool_calls")
+# Werkzeuge, die der Coder behalten darf (Namen der eingebauten Open-WebUI-Tools, open_webui/tools/builtin.py):
+# Websuche + Seite lesen (aktuelle Doku/APIs/Fehlermeldungen) und hochgeladene Dateien lesen
+CODER_TOOLS = frozenset({"search_web", "fetch_url", "list_chat_files", "view_file", "grep_chat_files",
+                         "query_chat_files"})
+
+
+def tool_name(tool: dict) -> str:
+    return (tool.get("function") or {}).get("name") or tool.get("name") or ""
 
 
 @dataclass(frozen=True)
@@ -40,7 +49,11 @@ def prepare_request(body: dict, target: str, coder_tools: bool = False) -> Prepa
     if target == "coder":
         out["messages"] = with_system_hint(body.get("messages") or [], LANG_HINT)
         if out.get("tools") and not coder_tools:
-            stripped = len(out["tools"])
-            for k in TOOL_KEYS:
-                out.pop(k, None)
+            kept = [t for t in out["tools"] if tool_name(t) in CODER_TOOLS]
+            stripped = len(out["tools"]) - len(kept)
+            if kept:
+                out["tools"] = kept
+            else:
+                for k in TOOL_KEYS:
+                    out.pop(k, None)
     return Prepared(out, stripped)

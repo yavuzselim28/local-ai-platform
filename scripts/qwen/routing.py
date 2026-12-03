@@ -88,6 +88,15 @@ def text_of(content) -> str:
     return ""
 
 
+def is_background_task(messages: list[dict]) -> bool:
+    """Open WebUI schickt Hintergrundaufgaben (Titel, Tags, Folgefragen, Suchanfragen) als normale Chat-Anfrage.
+    Sie beginnen alle mit '### Task:'."""
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            return text_of(m.get("content")).lstrip().startswith("### Task:")
+    return False
+
+
 def pick_target(messages: list[dict]) -> str:
     users = [text_of(m.get("content")) for m in messages if m.get("role") == "user"]
     if not users:
@@ -107,5 +116,9 @@ def choose_target(body: dict) -> tuple[str, str]:
     requested = body.get("model", "qwen-auto")
     if requested in FORCED:
         return FORCED[requested], "fest"
-    return pick_target(body.get("messages") or []), "auto"
+    messages = body.get("messages") or []
+    if is_background_task(messages):
+        # enthalten den Chatverlauf (oft mit Code) → würden sonst den Coder laden (17–24 GB) nur für einen Titel
+        return "daily", "aufgabe"
+    return pick_target(messages), "auto"
 
