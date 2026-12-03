@@ -68,12 +68,17 @@ class Result:
         return asdict(self)
 
 
-def run(cmd: list[str] | str, timeout: float = 60, cwd: str | Path | None = None) -> tuple[int, str]:
-    """Führt einen Befehl aus; gibt (Exit-Code, stdout+stderr) zurück, nie eine Exception."""
+def run(cmd: list[str] | str, timeout: float = 60, cwd: str | Path | None = None,
+        stderr: bool = True) -> tuple[int, str]:
+    """Führt einen Befehl aus; gibt (Exit-Code, stdout+stderr) zurück, nie eine Exception.
+
+    stderr=False: nur stdout — für JSON-Ausgaben, sonst landen Warnungen (z.B. von brew) hinter dem JSON.
+    Bei Exit-Code ≠ 0 wird stderr trotzdem angehängt, damit Fehlermeldungen sichtbar bleiben."""
     try:
         p = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout,
                            cwd=cwd, env=ENV)
-        return p.returncode, (p.stdout + p.stderr).strip()
+        out = p.stdout + p.stderr if stderr or p.returncode != 0 else p.stdout
+        return p.returncode, out.strip()
     except subprocess.TimeoutExpired:
         return 124, f"Timeout nach {timeout:g}s"
     except OSError as e:

@@ -185,5 +185,35 @@ class TestReporter(unittest.TestCase):
         self.assertIn("| ArgoCD | v3.3.8 | v3.3.19 | Patch |", md)
 
 
+class TestRobustness(unittest.TestCase):
+    """Absturz vom 03.12.2026: brew schrieb eine Warnung auf stderr, run() hängte sie ans JSON → JSONDecodeError."""
+
+    def test_run_stdout_only_keeps_json_parseable(self):
+        cmd = """echo '{"formulae": []}'; echo 'Warning: something' >&2"""
+        rc, out = lib.run(cmd, stderr=False)
+        self.assertEqual(json.loads(out), {"formulae": []})
+        rc, out = lib.run(cmd)                       # Standard: wie bisher zusammen
+        self.assertIn("Warning", out)
+
+    def test_run_stdout_only_shows_stderr_on_failure(self):
+        rc, out = lib.run("echo kaputt >&2; exit 3", stderr=False)
+        self.assertEqual((rc, out), (3, "kaputt"))
+
+    def test_crashing_check_becomes_warning(self):
+        saved = health.check_repo
+        def boom(r):
+            raise ValueError("Extra data")
+        boom.__name__ = "check_repo"
+        health.check_repo = boom
+        try:
+            r = health.run_health(with_updates=False)
+        finally:
+            health.check_repo = saved
+        crashed = [c for c in r.checks if c.name == "check_repo"]
+        self.assertEqual(len(crashed), 1)
+        self.assertEqual(crashed[0].level, WARN)
+        self.assertIn("Extra data", crashed[0].message)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

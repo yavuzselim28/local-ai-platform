@@ -28,7 +28,7 @@ BREAKING_WORDS = re.compile(r"\b(breaking|BREAKING CHANGE|removed|deprecat\w*|mi
 
 def release_notes(repo: str, prefix: str, current: str, latest: str) -> str:
     rc, out = run(["gh", "api", f"repos/{repo}/releases?per_page=50", "--jq",
-                   "[.[] | select(.draft == false and .prerelease == false) | {tag: .tag_name, body: .body}]"], timeout=30)
+                   "[.[] | select(.draft == false and .prerelease == false) | {tag: .tag_name, body: .body}]"], timeout=30, stderr=False)
     try:
         releases = json.loads(out) if rc == 0 else []
     except ValueError:

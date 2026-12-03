@@ -9,7 +9,7 @@ from pathlib import Path
 from lib import ICON, OPS_DIR, REPO_DIR, REPORT_DIR, run
 
 B, D, R = "\033[1m", "\033[2m", "\033[0m"
-LEVEL_OF_EXIT = {"0": "✅ ok", "1": "⚠️ Warnung", "2": "❌ Fehler"}
+LEVEL_OF_EXIT = {"0": "✅ ok", "1": "⚠️ Warnung", "2": "❌ Fehler", "3": "💥 abgestürzt"}
 WEEKDAYS = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"]
 
 
@@ -46,6 +46,9 @@ def latest_report() -> list[str]:
         return ["  noch kein Bericht"]
     text = path.read_text()
     lines = [f"  {text.splitlines()[0].lstrip('# ')}"]
+    crash = re.search(r"```\n(.*?)```", text, re.S) if "ABGESTÜRZT" in lines[0] else None
+    if crash:   # letzte Zeile des Tracebacks = die eigentliche Fehlermeldung
+        lines.append(f"  {B}Fehler:{R} {crash.group(1).strip().splitlines()[-1][:200]}")
     m = re.search(r"## Zusammenfassung\n\n(.*?)\n\n", text, re.S)
     if m:
         lines += ["  " + l.strip() for l in m.group(1).splitlines() if l.strip()]
@@ -81,7 +84,7 @@ def show() -> None:
         print(f"\n{B}Letzte Läufe{R}")
         for p in reports:
             head = p.read_text().splitlines()[0]
-            lvl = next((icon for icon in ICON.values() if icon in head), "")
+            lvl = "💥" if "ABGESTÜRZT" in head else next((icon for icon in ICON.values() if icon in head), "")
             print(f"  {lvl} {p.stem}")
     rc, commits = run(["git", "log", "--oneline", "-3", "--fixed-strings", "--grep=(Ops-Agent)"], cwd=REPO_DIR)
     print(f"\n{B}Commits der Agenten{R}")

@@ -14,7 +14,7 @@ launchd startet die Läufe zum Termin UND bei jeder Anmeldung, jeweils mit --aut
 nachgeholt, die verpasst wurden, weil der Mac ausgeschaltet war — ohne doppelt zu laufen.
 
 Berichte: ops/reports/ (latest.md = neuester). Zustand: ops/state/. Beides nicht im Git.
-Exit-Code: 0 ok/info, 1 Warnung, 2 Fehler.
+Exit-Code: 0 ok/info, 1 Warnung, 2 Fehler, 3 abgestürzt (Crash-Bericht in reports/).
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import time                                    # noqa: E402
-from lib import FAIL, LEVEL_ORDER, WARN, Lock, load_state, run, save_state  # noqa: E402
+from lib import FAIL, LEVEL_ORDER, REPORT_DIR, WARN, Lock, load_state, notify, run, save_state  # noqa: E402
 from agents.health import run_health          # noqa: E402
 from agents.patch import PatchAgent           # noqa: E402
 from agents.reporter import report            # noqa: E402
@@ -96,5 +96,35 @@ def main() -> int:
     return 2 if level == FAIL else 1 if level == WARN else 0
 
 
+EXIT_CRASH = 3
+
+
+def crash_report(argv: list[str]) -> str:
+    """Bei einem Absturz trotzdem einen Bericht schreiben — sonst zeigt latest.md still den alten Stand."""
+    import traceback
+    stamp = time.strftime("%Y-%m-%d_%H%M")
+    md = (f"# Ops-Bericht {time.strftime('%d.%m.%Y %H:%M')} — 💥 ABGESTÜRZT\n\n"
+          f"Befehl: `ops {' '.join(argv)}`\n\n"
+          "Der Lauf ist abgebrochen, bevor ein normaler Bericht entstehen konnte.\n\n"
+          f"```\n{traceback.format_exc()}```\n")
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    path = REPORT_DIR / f"{stamp}-crash.md"
+    path.write_text(md)
+    (REPORT_DIR / "latest.md").write_text(md)
+    return str(path)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except Exception:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        try:
+            path = crash_report(sys.argv[1:])
+            print(f"\nCrash-Bericht: {path}")
+            if "--quiet" not in sys.argv:
+                notify("Ops-Team", "Lauf abgestürzt — siehe ops status", "💥 Absturz")
+        except Exception:  # noqa: BLE001 — der Crash-Bericht selbst darf nicht noch einmal abstürzen
+            traceback.print_exc()
+        sys.exit(EXIT_CRASH)

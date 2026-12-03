@@ -40,7 +40,7 @@ def wait_until(check, timeout: float, interval: float = 5) -> bool:
 
 
 def helm_revision(release: str, ns: str) -> str | None:
-    rc, out = run(["helm", "status", release, "-n", ns, "-o", "json"], timeout=30)
+    rc, out = run(["helm", "status", release, "-n", ns, "-o", "json"], timeout=30, stderr=False)
     try:
         return str(json.loads(out)["version"]) if rc == 0 else None
     except (ValueError, KeyError):
@@ -77,7 +77,7 @@ class PatchAgent:
             rc, out = run(["brew", "update", "--quiet"], timeout=600)
             if rc != 0:
                 return self.r.add("Brew", "update", WARN, f"brew update fehlgeschlagen: {out[-150:]}")
-        rc, out = run(["brew", "outdated", "--json=v2"], timeout=120)
+        rc, out = run(["brew", "outdated", "--json=v2"], timeout=120, stderr=False)
         if rc != 0:
             return self.r.add("Brew", "outdated", WARN, out[-150:])
         d = json.loads(out)

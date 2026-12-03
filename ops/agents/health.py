@@ -32,7 +32,7 @@ def check_docker_k8s(r: Result) -> bool:
 
 
 def check_pods(r: Result) -> None:
-    rc, out = run(["kubectl", "get", "pods", "-A", "-o", "json"], timeout=20)
+    rc, out = run(["kubectl", "get", "pods", "-A", "-o", "json"], timeout=20, stderr=False)
     if rc != 0:
         r.add("Kubernetes", "Pods", FAIL, f"kubectl fehlgeschlagen: {out[:120]}")
         return
@@ -153,7 +153,7 @@ def check_repo(r: Result) -> None:
 # ── Updates ───────────────────────────────────────────────────
 def _gh_releases(repo: str, limit: int = 40) -> list[str]:
     rc, out = run(["gh", "api", f"repos/{repo}/releases?per_page={limit}", "--jq",
-                   "[.[] | select(.prerelease == false and .draft == false) | .tag_name]"], timeout=30)
+                   "[.[] | select(.prerelease == false and .draft == false) | .tag_name]"], timeout=30, stderr=False)
     try:
         return json.loads(out) if rc == 0 else []
     except ValueError:
@@ -173,7 +173,7 @@ def _add_update(r: Result, component: str, current: str, latest: str, note: str 
 
 
 def check_updates(r: Result, k8s_ok: bool) -> None:
-    rc, out = run(["brew", "outdated", "--json=v2"], timeout=120)
+    rc, out = run(["brew", "outdated", "--json=v2"], timeout=120, stderr=False)
     if rc == 0:
         d = json.loads(out)
         for f in d.get("formulae", []):
@@ -214,15 +214,24 @@ def check_updates(r: Result, k8s_ok: bool) -> None:
             _add_update(r, "ingress-nginx", ingress, tags[0], "neueste Version")
 
 
+def _guarded(r: Result, area: str, check, *args):
+    """Eine abstürzende Prüfung wird als Warnung gemeldet, statt den ganzen Lauf (und den Bericht) zu verhindern."""
+    try:
+        return check(r, *args)
+    except Exception as e:  # noqa: BLE001 — bewusst breit: jede Prüfung ist optional
+        r.add(area, check.__name__, WARN, f"Prüfung abgestürzt: {type(e).__name__}: {str(e)[:150]}")
+        return None
+
+
 def run_health(with_updates: bool = True) -> Result:
     r = Result(agent="health")
-    k8s_ok = check_docker_k8s(r)
+    k8s_ok = bool(_guarded(r, "Kubernetes", check_docker_k8s))
     if k8s_ok:
-        check_pods(r)
-        check_websearch(r)
-    check_memory_disk(r)
-    check_ai_stack(r)
-    check_repo(r)
+        _guarded(r, "Kubernetes", check_pods)
+        _guarded(r, "Websuche", check_websearch)
+    _guarded(r, "Speicher", check_memory_disk)
+    _guarded(r, "KI-Stack", check_ai_stack)
+    _guarded(r, "Repo", check_repo)
     if with_updates:
-        check_updates(r, k8s_ok)
+        _guarded(r, "Updates", check_updates, k8s_ok)
     return r
