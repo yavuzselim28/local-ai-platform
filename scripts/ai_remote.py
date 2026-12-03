@@ -99,7 +99,7 @@ def problems(st: dict) -> list[str]:
     if auth is None:
         out.append("Open WebUI nicht erreichbar (localhost:3000) — ai-start")
     elif not auth:
-        out.append("Open WebUI läuft ohne Anmeldung — in charts/ollama/values.yaml auth: \"True\", dann update-openwebui")
+        out.append("Open WebUI läuft ohne Anmeldung — in charts/ollama/values.yaml auth: \"True\", dann git commit + push (ArgoCD rollt aus)")
     elif default_password_works():
         out.append("Open WebUI hat noch das Startpasswort (admin@localhost / admin) — "
                    "unter http://localhost:3000 → Einstellungen → Konto ändern")

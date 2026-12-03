@@ -139,6 +139,74 @@ def save_state(name: str, data: dict) -> None:
     (STATE_DIR / f"{name}.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
 
 
+# ── GitOps: GitHub → ArgoCD → Cluster ────────────────────────
+WEBUI_VALUES = REPO_DIR / "charts/ollama/values.yaml"
+ARGO_APPS = ("root", "ollama-app", "platform")
+
+
+def git(*args: str, timeout: float = 120) -> tuple[int, str]:
+    return run(["git", *args], cwd=REPO_DIR, timeout=timeout)
+
+
+def argo_app(name: str) -> dict:
+    """{"sync": "Synced", "health": "Healthy", "revision": "<commit>"} einer ArgoCD-Application (leer, wenn es sie nicht gibt)."""
+    rc, out = run(["kubectl", "get", "application", "-n", "argocd", name, "-o", "json"], timeout=15, stderr=False)
+    try:
+        st = json.loads(out).get("status", {}) if rc == 0 else {}
+    except ValueError:
+        return {}
+    return {"sync": st.get("sync", {}).get("status", ""), "health": st.get("health", {}).get("status", ""),
+            "revision": st.get("sync", {}).get("revision", "")}
+
+
+def argo_refresh(name: str) -> None:
+    """ArgoCD sofort nach neuen Commits schauen lassen (sonst bis zu 3 min Abfrage-Intervall)."""
+    run(["kubectl", "annotate", "application", "-n", "argocd", name, "argocd.argoproj.io/refresh=normal",
+         "--overwrite"], timeout=20)
+
+
+def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
+    """Datei im Repo per edit(text) -> text ändern, nur diese Datei committen und pushen.
+
+    Gibt (True, Commit-Hash) zurück; bei Fehler (False, Grund) und das Repo ist wieder wie vorher."""
+    rel = str(path.relative_to(REPO_DIR))
+    rc, out = git("pull", "--ff-only", "-q")
+    if rc != 0:
+        return False, f"git pull fehlgeschlagen: {out[-150:]}"
+    if git("diff", "--quiet", "--", rel)[0] != 0:
+        return False, f"{rel} hat uncommittete Änderungen — nichts angefasst"
+    old = path.read_text()
+    new = edit(old)
+    if new == old:
+        return False, f"{rel}: nichts zu ändern"
+    path.write_text(new)
+    rc, out = git("commit", "-q", "-m", message, "--", rel)
+    if rc != 0:
+        path.write_text(old)
+        return False, f"git commit fehlgeschlagen: {out[-150:]}"
+    rc, out = git("push", "-q", "origin", "main", timeout=120)
+    if rc != 0:
+        git("reset", "-q", "--soft", "HEAD~1")        # nur den eigenen Commit zurücknehmen, sonst nichts anfassen
+        git("restore", "--staged", "--", rel)
+        path.write_text(old)
+        return False, f"git push fehlgeschlagen: {out[-150:]}"
+    return True, git("rev-parse", "HEAD")[1]
+
+
+def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
+    """Commit per git revert rückgängig machen und pushen → ArgoCD spielt den alten Stand wieder ein."""
+    git("pull", "--ff-only", "-q")
+    rc, out = git("revert", "--no-edit", commit)
+    if rc != 0:
+        git("revert", "--abort")
+        return False, f"git revert fehlgeschlagen: {out[-150:]}"
+    git("commit", "-q", "--amend", "-m", message)
+    rc, out = git("push", "-q", "origin", "main", timeout=120)
+    if rc != 0:
+        return False, f"git push (Revert) fehlgeschlagen: {out[-150:]}"
+    return True, git("rev-parse", "HEAD")[1]
+
+
 # ── Änderungsprotokoll (Audit-Trail) und Freigaben ────────────
 def log_change(component: str, current: str, target: str, trigger: str, result: str, detail: str = "",
                assessment: dict | None = None) -> None:

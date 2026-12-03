@@ -74,7 +74,7 @@ mac-setup/
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
 │   ├── port-forward.sh      # Open WebUI → localhost:3000 (LaunchAgent)
 │   ├── start.sh             # Open WebUI + ingress port-forward (ollama-start)
-│   └── update-openwebui.sh  # Update Open WebUI (Helm)
+│   └── update-openwebui.sh  # Update Open WebUI (GitOps: commit + push → ArgoCD)
 ├── memory/                  # MemPalace: install.sh + LaunchAgent
 ├── ops/                     # Ops agents + launchd schedules
 ├── dotfiles/.zshrc          # Aliases with descriptions (source for ai-help)
@@ -99,8 +99,14 @@ ollama-start       # optional: Open WebUI via http://ollama.local
 Update Open WebUI:
 
 ```bash
-update-openwebui   # helm upgrade ollama-app -n phoenix -f charts/ollama/values.yaml
+update-openwebui   # sets the version in charts/ollama/values.yaml, commits + pushes → ArgoCD rolls it out
 ```
+
+### GitOps: GitHub → ArgoCD → cluster
+Everything in the cluster that belongs to the platform comes from this repo: ArgoCD (`argocd/root.yaml`, app of
+apps) deploys `charts/ollama` (Open WebUI) and `k8s/` (ingresses, SearXNG) from `main`, with self-heal. A change is
+a commit + push; a rollback is `git revert` + push. Bootstrap once: `kubectl apply -f argocd/root.yaml`.
+ingress-nginx and ArgoCD itself are upstream manifests, kept up to date by the patch agent.
 
 > Open WebUI stores its model connections in its database; change them under Admin Settings → Connections.
 
@@ -179,7 +185,7 @@ to catch up runs missed while the Mac was off).
 | Agent | Task |
 |-------|------|
 | Health | Docker/K8s, pod restarts, disk/swap/RAM, AI stack incl. memory, repo state, available updates — read-only |
-| Patch | Daily: Homebrew. Weekly: Docker Desktop, Open WebUI (DB backup → upgrade → check → `helm rollback`), mlx-lm (tested via test stack), MemPalace (backup every week; update → check → rollback of version and data), ArgoCD/ingress-nginx patch releases with rollback |
+| Patch | Daily: Homebrew. Weekly: Docker Desktop, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`), mlx-lm (tested via test stack), MemPalace (backup every week; update → check → rollback of version and data), ArgoCD/ingress-nginx patch releases with rollback |
 | Scout | Reads release notes between installed and latest version: security fixes, breaking changes |
 | Reporter | Markdown report + macOS notification |
 

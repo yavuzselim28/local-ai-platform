@@ -2,7 +2,8 @@
 
 Modi:
   daily   Brew-Formeln und -Apps (ohne Docker Desktop — dessen Update startet Docker/Kubernetes neu)
-  weekly  zusätzlich Docker Desktop, Open WebUI, mlx-lm, MemPalace (immer mit Backup), ArgoCD und ingress-nginx:
+  weekly  zusätzlich Docker Desktop, Open WebUI (GitOps: Commit → ArgoCD → Prüfung, sonst git revert), mlx-lm,
+          MemPalace (immer mit Backup), ArgoCD und ingress-nginx:
           Patches immer; Neben-/Hauptversionen automatisch, wenn der Scout (Modell) die Release Notes gelesen hat
           und nichts dieses Setup betrifft — sonst Vormerkung für "ops approve" (Mensch entscheidet mit y/n).
           Läuft das Modell nicht, wird es für die Bewertung kurz gestartet.
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import tarfile
@@ -23,8 +25,8 @@ from datetime import datetime
 from pathlib import Path
 
 from lib import (ENV, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
-                 WARN, REPO_DIR, STATE_DIR, Result, Update, http_json, http_status, load_state, log_change, run,
-                 save_state, version_kind)
+                 WARN, REPO_DIR, STATE_DIR, WEBUI_VALUES, Result, Update, argo_app, argo_refresh, gitops_push,
+                 gitops_revert, http_json, http_status, load_state, log_change, run, save_state, version_kind)
 from agents.health import _gh_releases, _image_tag
 from agents.scout import CACHE_VERSION, assess, auto_ok, model_ready
 
@@ -95,12 +97,13 @@ def wait_until(check, timeout: float, interval: float = 5) -> bool:
     return False
 
 
-def helm_revision(release: str, ns: str) -> str | None:
-    rc, out = run(["helm", "status", release, "-n", ns, "-o", "json"], timeout=30, stderr=False)
-    try:
-        return str(json.loads(out)["version"]) if rc == 0 else None
-    except (ValueError, KeyError):
-        return None
+def set_webui_image(text: str, version: str) -> str:
+    return re.sub(r"(open-webui/open-webui:)v?[0-9][\w.\-]*", rf"\g<1>{version}", text)
+
+
+def argo_deployed(app: str, commit: str) -> bool:
+    a = argo_app(app)
+    return a.get("revision") == commit and a.get("sync") == "Synced" and a.get("health") == "Healthy"
 
 
 def k8s_ready() -> bool:
@@ -121,8 +124,6 @@ class PatchAgent:
     def __init__(self, mode: str, dry_run: bool = False):
         self.mode, self.dry_run = mode, dry_run
         self.r = Result(agent=f"patch ({mode}{', Probelauf' if dry_run else ''})")
-        self.changed_files: list[str] = []
-        self.commit_notes: list[str] = []
 
     def act(self, text: str) -> None:
         self.r.actions.append(("[Probelauf] würde: " if self.dry_run else "") + text)
@@ -192,32 +193,41 @@ class PatchAgent:
             return self.r.add("Open WebUI", "Version", WARN, "Version nicht ermittelbar")
         if not version_kind(current, latest):
             return self.r.add("Open WebUI", "Version", OK, f"aktuell ({current})")
-        self.act(f"Open WebUI {current} → {latest} (mit DB-Backup, helm rollback bei Fehler)")
+        self.act(f"Open WebUI {current} → {latest} (DB-Backup → Commit → ArgoCD → Versionscheck; "
+                 "bei Fehler git revert)")
         if self.dry_run:
             return
         backup = self.backup_webui_db()
         if not backup:
             return self.r.add("Open WebUI", "Backup", FAIL, "DB-Backup fehlgeschlagen — Update NICHT eingespielt")
-        rev_before = helm_revision("ollama-app", "phoenix")
-        rc, out = run([str(REPO_DIR / "scripts/update-openwebui.sh")], timeout=1200, cwd=REPO_DIR)
+        ok, commit = gitops_push(WEBUI_VALUES, lambda t: set_webui_image(t, latest),
+                                 f"chore: Open WebUI {current} → {latest} (Ops-Agent)\n\nDB-Backup: {backup.name}")
+        if not ok:
+            return self.r.add("Open WebUI", "Update", WARN, f"{current} → {latest} nicht eingespielt: {commit}")
+        self.act(f"committet und gepusht: Open WebUI {current} → {latest} ({commit[:7]}) — ArgoCD rollt aus")
 
         def healthy() -> bool:
             v = http_json("http://localhost:3000/api/version", timeout=5)
-            return bool(v) and v.get("version") == latest
-        if rc == 0 and wait_until(healthy, 240, 10):
-            self.r.add("Open WebUI", "Update", OK, f"{current} → {latest} (Backup: {backup.name})")
-            log_change("Open WebUI", current, latest, "auto", "ok", f"DB-Backup {backup.name}")
-            self.changed_files.append("charts/ollama/values.yaml")
-            self.commit_notes.append(f"Open WebUI {current} → {latest}")
+            return argo_deployed("ollama-app", commit) and bool(v) and v.get("version") == latest
+        argo_refresh("ollama-app")
+        if wait_until(healthy, 600, 10):
+            self.r.add("Open WebUI", "Update", OK, f"{current} → {latest} über ArgoCD (Commit {commit[:7]}, "
+                       f"Backup: {backup.name})")
+            log_change("Open WebUI", current, latest, "auto", "ok", f"Commit {commit[:7]}, DB-Backup {backup.name}")
             return
-        # nur zurückrollen, wenn das Update wirklich eine neue Helm-Revision erzeugt hat — und zwar gezielt
-        # auf die Revision von vorher (sonst würde ein Fehler VOR helm upgrade eine fremde Revision zurückholen)
-        if rev_before and helm_revision("ollama-app", "phoenix") != rev_before:
-            run(["helm", "rollback", "ollama-app", rev_before, "-n", "phoenix", "--wait", "--timeout", "5m"], timeout=360)
-        run(["git", "checkout", "--", "charts/ollama/values.yaml"], cwd=REPO_DIR)
-        self.r.add("Open WebUI", "Update", FAIL, f"{latest} nicht gesund → helm rollback auf {current}. "
-                   f"DB-Backup: {backup}. Ausgabe: {out[-150:]}")
-        log_change("Open WebUI", current, latest, "auto", "zurückgerollt", f"DB-Backup {backup}; {out[-150:]}")
+        # zurück: Commit rückgängig machen, ArgoCD spielt den alten Stand ein
+        ok, rev = gitops_revert(commit, f"revert: Open WebUI {latest} nicht gesund → zurück auf {current} (Ops-Agent)")
+        back = False
+        if ok:
+            argo_refresh("ollama-app")
+            back = wait_until(lambda: argo_deployed("ollama-app", rev) and
+                              (http_json("http://localhost:3000/api/version", timeout=5) or {}).get("version")
+                              == current, 600, 10)
+        detail = (f"{latest} nicht gesund → git revert ({rev[:7]}), ArgoCD zurück auf {current}" if back else
+                  f"{latest} nicht gesund und Rollback NICHT bestätigt ({rev}) — bitte prüfen: argocd.local")
+        detail += f". DB-Backup: {backup} (bei Hauptversionen ggf. zurückspielen — DB wurde evtl. migriert)"
+        self.r.add("Open WebUI", "Update", FAIL, detail)
+        log_change("Open WebUI", current, latest, "auto", "zurückgerollt" if back else "fehlgeschlagen", detail)
 
     # ── mlx-lm ────────────────────────────────────────────────
     def mlxlm(self) -> None:
@@ -470,24 +480,6 @@ class PatchAgent:
             self._unqueue(name)
         return ok
 
-    # ── Git ───────────────────────────────────────────────────
-    def commit(self) -> None:
-        if not self.changed_files or self.dry_run:
-            return
-        if any(c.level == FAIL for c in self.r.checks):
-            return self.r.add("Repo", "Commit", WARN, "nicht committet, weil ein Schritt fehlgeschlagen ist")
-        rc, diff = run(["git", "status", "--porcelain", *self.changed_files], cwd=REPO_DIR)
-        if not diff.strip():
-            return
-        msg = "chore: " + ", ".join(self.commit_notes) + " (Ops-Agent)\n\nAutomatisch nach erfolgreicher Verifikation."
-        cmds = [["git", "add", *self.changed_files], ["git", "commit", "-q", "-m", msg],
-                ["git", "push", "-q", "origin", "main"]]
-        for cmd in cmds:
-            rc, out = run(cmd, cwd=REPO_DIR, timeout=120)
-            if rc != 0:
-                return self.r.add("Repo", "Commit", WARN, f"{' '.join(cmd[:2])} fehlgeschlagen: {out[-150:]}")
-        self.act(f"committet und gepusht: {msg.splitlines()[0]}")
-
     # ── Ablauf ────────────────────────────────────────────────
     def run(self) -> Result:
         self.brew()
@@ -502,5 +494,4 @@ class PatchAgent:
                 self.kubernetes()
             self.mlxlm()
             self.mempalace()
-        self.commit()
         return self.r

@@ -9,7 +9,7 @@ import json
 import re
 import shutil
 
-from lib import (FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, OK, WARN, REPO_DIR, Result, Update, http_json,
+from lib import (ARGO_APPS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, OK, WARN, REPO_DIR, Result, Update, argo_app, http_json,
                  http_status, load_state, run, save_state, version_kind)
 
 DISK_WARN_GB, DISK_FAIL_GB = 50, 15
@@ -104,6 +104,21 @@ def check_ai_stack(r: Result) -> None:
         r.add("KI-Stack", "Open WebUI", WARN, "nicht erreichbar (Port-Forward/Pod prüfen)")
         return
     check_remote(r)
+
+
+def check_gitops(r: Result) -> None:
+    """GitHub → ArgoCD → Cluster: sind alle Applications synchron mit main und gesund?"""
+    apps = {name: argo_app(name) for name in ARGO_APPS}
+    missing = [n for n, a in apps.items() if not a]
+    if len(missing) == len(apps):
+        return r.add("GitOps", "ArgoCD", WARN, "keine Applications — einmalig: kubectl apply -f ~/mac-setup/argocd/root.yaml")
+    bad = [f"{n}: {a.get('sync') or '?'}/{a.get('health') or '?'}" for n, a in apps.items()
+           if a and (a.get("sync") != "Synced" or a.get("health") != "Healthy")]
+    bad += [f"{n}: fehlt" for n in missing]
+    if bad:
+        return r.add("GitOps", "ArgoCD", WARN, "nicht synchron/gesund: " + ", ".join(bad) + " (argocd.local)")
+    rev = apps["ollama-app"].get("revision", "")[:7]
+    r.add("GitOps", "ArgoCD", OK, f"{len(apps)} Apps synchron mit GitHub main ({rev})")
 
 
 def check_websearch(r: Result) -> None:
@@ -229,6 +244,7 @@ def run_health(with_updates: bool = True) -> Result:
     if k8s_ok:
         _guarded(r, "Kubernetes", check_pods)
         _guarded(r, "Websuche", check_websearch)
+        _guarded(r, "GitOps", check_gitops)
     _guarded(r, "Speicher", check_memory_disk)
     _guarded(r, "KI-Stack", check_ai_stack)
     _guarded(r, "Repo", check_repo)

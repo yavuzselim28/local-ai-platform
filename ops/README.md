@@ -18,7 +18,7 @@ getestete Abläufe; das lokale KI-Modell fasst nur zusammen (dort sind Fehler ha
 | Agent | Datei | Aufgabe |
 |---|---|---|
 | Health | `agents/health.py` | Docker/K8s, Pods (Container-Status + Neustarts seit letztem Lauf), Platte/Swap/RAM, KI-Stack inkl. Gedächtnis (MemPalace), Repo, verfügbare Updates. Ändert nichts. |
-| Patch | `agents/patch.py` | **daily:** Brew (ohne Docker Desktop). **weekly:** zusätzlich Docker Desktop, Open WebUI (DB-Backup → Update → Versionscheck → revisionsgenauer `helm rollback`), mlx-lm (nur wenn KI-Stack aus; Test-Stack + `test_router.py --live`, sonst zurück), MemPalace (jede Woche Backup bei kurz gestopptem Dienst; Update → Dienst/Integrität/Suche prüfen, sonst Version **und** Palast zurück), ArgoCD/ingress-nginx: Patches immer, **Neben-/Hauptversionen automatisch, wenn der Scout grünes Licht gibt**, sonst Vormerkung für `ops approve` (Rollback auf alte Version bei Fehler). Jede Änderung → `ops/state/changes.jsonl`. Commit+Push mit `chore:`, wenn alles grün. |
+| Patch | `agents/patch.py` | **daily:** Brew (ohne Docker Desktop). **weekly:** zusätzlich Docker Desktop, Open WebUI per GitOps (DB-Backup → Commit + Push von `charts/ollama/values.yaml` → ArgoCD rollt aus → Versionscheck → bei Fehler `git revert` + Push), mlx-lm (nur wenn KI-Stack aus; Test-Stack + `test_router.py --live`, sonst zurück), MemPalace (jede Woche Backup bei kurz gestopptem Dienst; Update → Dienst/Integrität/Suche prüfen, sonst Version **und** Palast zurück), ArgoCD/ingress-nginx: Patches immer, **Neben-/Hauptversionen automatisch, wenn der Scout grünes Licht gibt**, sonst Vormerkung für `ops approve` (Rollback auf alte Version bei Fehler). Jede Änderung → `ops/state/changes.jsonl`. Agenten-Commits: `chore: … (Ops-Agent)`. |
 | Scout | `agents/scout.py` | Release Notes zwischen installiert und neuest (bei Sprüngen: die `.0`-Releases jeder Nebenversion + Patches der Zielversion) → Sicherheitsupdate? Breaking Changes? **Betrifft es dieses Setup?** (abgeglichen mit genutzten Ingress-Annotations, ConfigMaps, K8s-Version). Daily-Modell, sonst Stichwortsuche; nur Modell-Bewertungen werden gecacht. |
 | Reporter | `agents/reporter.py` | Markdown-Bericht `ops/reports/latest.md` + macOS-Benachrichtigung; KI-Zusammenfassung nur, wenn Daily schon läuft |
 
@@ -54,15 +54,18 @@ Nachvollziehbarkeit: jede eingespielte, zurückgerollte oder gescheiterte Änder
 (automatisch / freigegeben) und Scout-Einschätzung in `ops/state/changes.jsonl` → `ai-report --changes`.
 
 Grenzen des Rollbacks: Manifeste werden zurückgespielt, aber CRD-Änderungen und neu hinzugekommene Objekte bleiben;
-die Prüfung danach erkennt "läuft nicht", nicht subtil geändertes Verhalten. Open WebUI rollt per Helm zurück, die
+die Prüfung danach erkennt "läuft nicht", nicht subtil geändertes Verhalten. Open WebUI rollt per `git revert` zurück, die
 DB-Migration einer Hauptversion aber nicht (dafür liegt das DB-Backup in `~/Backups`).
 
 ## Bewusst NICHT automatisch
 - macOS-Updates, Kubernetes selbst (Docker Desktop bringt es mit)
 - mlx-lm, solange der KI-Stack läuft (Update beim nächsten Lauf)
 
-## Getestet (02.12.2026)
-Update **und** Rollback für Open WebUI, mlx-lm und ingress-nginx (ArgoCD nutzt denselben Pfad);
+## Getestet
+03.12.2026: GitOps-Übernahme (ArgoCD synchron, kein Pod-Neustart); Commit/Push/Revert-Pfad mit Tests gegen ein
+Wegwerf-Repo — ein echtes Open-WebUI-Update über ArgoCD steht noch aus (nächste neue Version, sonntags).
+
+02.12.2026: Update **und** Rollback für Open WebUI, mlx-lm und ingress-nginx (ArgoCD nutzt denselben Pfad);
 echter Lauf ArgoCD 3.3.8→3.3.19, ingress-nginx 1.12.0→1.12.8; Lauf unter launchd.
 
 Logs: `~/Library/Logs/ops-daily.log`, `ops-weekly.log`. Backups: `~/Backups/webui-*.db`, `~/Backups/mempalace-*.tar.gz` (je letzte 5).

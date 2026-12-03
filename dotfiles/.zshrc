@@ -34,7 +34,7 @@ alias ai-qwen-vllm="~/mac-setup/scripts/ai-qwen-vllm.sh"          # Alternative:
 
 # ── Plattform / Kubernetes ───────────────────────────────────
 alias ollama-start="~/mac-setup/scripts/start.sh"                 # Open WebUI zusätzlich über http://ollama.local
-alias update-openwebui="~/mac-setup/scripts/update-openwebui.sh"  # Open WebUI sofort aktualisieren
+alias update-openwebui="~/mac-setup/scripts/update-openwebui.sh"  # Open WebUI sofort aktualisieren (commit + push → ArgoCD)
 alias update-all="~/mac-setup/scripts/update-all.sh"              # Brew + Open WebUI sofort aktualisieren (sonst macht's der Patch-Agent)
 
 # ── Ops-Agenten ──────────────────────────────────────────────

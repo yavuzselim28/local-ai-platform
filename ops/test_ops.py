@@ -343,5 +343,66 @@ class TestChangeLog(unittest.TestCase):
         self.assertEqual(lib.load_changes(since="9999"), [])
 
 
+class TestGitOps(unittest.TestCase):
+    """Commit/Push/Revert in einem echten Wegwerf-Repo mit eigenem Remote (nie im echten mac-setup)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.remote, self.repo = root / "remote.git", root / "repo"
+        sh = lambda *c, cwd=root: lib.subprocess.run(c, cwd=cwd, check=True, capture_output=True)  # noqa: E731
+        sh("git", "init", "-q", "--bare", "-b", "main", str(self.remote))
+        sh("git", "clone", "-q", str(self.remote), str(self.repo))
+        for k, v in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            sh("git", "config", k, v, cwd=self.repo)
+        self.values = self.repo / "values.yaml"
+        self.values.write_text("image: ghcr.io/open-webui/open-webui:0.13.5\n")
+        sh("git", "add", ".", cwd=self.repo)
+        sh("git", "commit", "-q", "-m", "init", cwd=self.repo)
+        sh("git", "push", "-q", "origin", "HEAD:main", cwd=self.repo)
+        sh("git", "branch", "-q", "--set-upstream-to=origin/main", cwd=self.repo)
+        self.saved = lib.REPO_DIR
+        lib.REPO_DIR = self.repo
+
+    def tearDown(self):
+        lib.REPO_DIR = self.saved
+        self.tmp.cleanup()
+
+    def remote_head_file(self):
+        return lib.subprocess.run(["git", "--git-dir", str(self.remote), "show", "main:values.yaml"],
+                                  capture_output=True, text=True).stdout
+
+    def test_set_image(self):
+        self.assertEqual(patch.set_webui_image("image: ghcr.io/open-webui/open-webui:v0.13.5", "0.14.0"),
+                         "image: ghcr.io/open-webui/open-webui:0.14.0")
+
+    def test_push_then_revert(self):
+        ok, commit = lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")
+        self.assertTrue(ok, commit)
+        self.assertIn("0.14.0", self.remote_head_file())
+        ok, rev = lib.gitops_revert(commit, "revert: x")
+        self.assertTrue(ok, rev)
+        self.assertIn("0.13.5", self.remote_head_file())
+
+    def test_push_failure_leaves_repo_as_before(self):
+        other = self.repo / "notes.txt"
+        other.write_text("eigene Arbeit")                      # fremde, uncommittete Datei bleibt unberührt
+        lib.subprocess.run(["git", "remote", "set-url", "--push", "origin", "/nicht/da"], cwd=self.repo)
+        head = lib.git("rev-parse", "HEAD")[1]
+        ok, why = lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")
+        self.assertFalse(ok)
+        self.assertIn("push", why)
+        self.assertEqual(lib.git("rev-parse", "HEAD")[1], head)
+        self.assertIn("0.13.5", self.values.read_text())
+        self.assertEqual(other.read_text(), "eigene Arbeit")
+
+    def test_refuses_dirty_values(self):
+        self.values.write_text("image: von Hand geändert\n")
+        ok, why = lib.gitops_push(self.values, lambda t: t + "x", "chore: x")
+        self.assertFalse(ok)
+        self.assertIn("uncommittete", why)
+        self.assertEqual(self.values.read_text(), "image: von Hand geändert\n")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
