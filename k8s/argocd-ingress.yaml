@@ -1,0 +1,22 @@
+# argocd.local → ArgoCD-UI. nginx terminiert TLS selbst und spricht per HTTPS mit argocd-server.
+# (Kein ssl-passthrough: der Controller läuft aus dem Upstream-Manifest ohne --enable-ssl-passthrough.)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: argocd-ingress
+  namespace: argocd
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: argocd.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: argocd-server
+                port:
+                  number: 443

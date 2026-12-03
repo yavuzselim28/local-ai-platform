@@ -1,0 +1,21 @@
+# GitOps-Einstieg ("App of Apps"): ArgoCD liest argocd/apps/ aus GitHub und legt daraus die Applications an.
+# Einmalig anwenden: kubectl apply -f ~/mac-setup/argocd/root.yaml   (danach läuft alles über git push)
+# Kein resources-finalizer: Löschen einer Application lässt die Ressourcen im Cluster stehen.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/yavuzselim28/mac-setup.git
+    targetRevision: main
+    path: argocd/apps
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true      # Application aus argocd/apps/ gelöscht → Application weg (ihre Ressourcen bleiben, s.o.)
+      selfHeal: true

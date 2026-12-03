@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-open-webui
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-open-webui
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-open-webui
+    spec:
+      containers:
+        - name: open-webui
+          image: {{ .Values.openWebui.image }}
+          ports:
+            - containerPort: {{ .Values.openWebui.port }}
+          env:
+            - name: WEBUI_AUTH
+              value: "{{ .Values.openWebui.auth }}"
+            - name: OPENAI_API_BASE_URL
+              value: "{{ .Values.openWebui.env.OPENAI_API_BASE_URL }}"
+            - name: OPENAI_API_KEY
+              value: "{{ .Values.openWebui.env.OPENAI_API_KEY }}"
+            - name: OPENAI_API_BASE_URLS
+              value: "{{ .Values.openWebui.env.OPENAI_API_BASE_URLS }}"
+            - name: OPENAI_API_KEYS
+              value: "{{ .Values.openWebui.env.OPENAI_API_KEYS }}"
+          volumeMounts:
+            - name: webui-storage
+              mountPath: /app/backend/data
+      volumes:
+        - name: webui-storage
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-webui-pvc
