@@ -52,9 +52,9 @@ def ai_summary(results: list[Result]) -> str | None:
     resp = http_json(f"{ROUTER}/v1/chat/completions", timeout=180, headers=NO_MEMORY, data={
         "model": "qwen-daily", "max_tokens": 2000, "messages": [{"role": "user", "content": prompt}]})
     try:
-        text = resp["choices"][0]["message"]["content"].strip()
+        text = (resp["choices"][0]["message"]["content"] or "").strip()   # leer, wenn das Modell nur "denkt"
         return text.split("</think>")[-1].strip() or None
-    except (TypeError, KeyError, IndexError):
+    except (TypeError, KeyError, IndexError, AttributeError):
         return None
 
 

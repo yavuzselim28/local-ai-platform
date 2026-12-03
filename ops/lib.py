@@ -139,6 +139,44 @@ def save_state(name: str, data: dict) -> None:
     (STATE_DIR / f"{name}.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
 
 
+# ── Änderungsprotokoll (Audit-Trail) und Freigaben ────────────
+def log_change(component: str, current: str, target: str, trigger: str, result: str, detail: str = "",
+               assessment: dict | None = None) -> None:
+    """Jede Änderung, die ein Agent einspielt (oder versucht), als eine JSON-Zeile in ops/state/changes.jsonl.
+
+    trigger: "auto" | "freigegeben";  result: "ok" | "zurückgerollt" | "fehlgeschlagen"."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    entry = {"time": datetime.now().isoformat(timespec="seconds"), "component": component, "from": current,
+             "to": target, "trigger": trigger, "result": result, "detail": detail[:300]}
+    if assessment:
+        entry["assessment"] = {k: assessment.get(k) for k in ("security", "breaking", "affects_setup", "summary",
+                                                              "source")}
+    with open(STATE_DIR / "changes.jsonl", "a") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def load_changes(since: str = "") -> list[dict]:
+    """Einträge aus changes.jsonl, optional nur ab ISO-Zeitpunkt `since`."""
+    try:
+        lines = (STATE_DIR / "changes.jsonl").read_text().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("time", "") >= since:
+            out.append(e)
+    return out
+
+
+def pending_approvals() -> dict:
+    """Updates, die auf "ops approve" warten: {Komponente: {current, target, kind, reason, summary, since}}."""
+    return load_state("pending")
+
+
 class Lock:
     """Verhindert, dass zwei Ops-Läufe gleichzeitig arbeiten."""
 

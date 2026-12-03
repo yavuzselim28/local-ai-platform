@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Ops-Koordinator: ruft die Agenten auf und lässt den Reporter zusammenfassen.
 
-  python3 ops/ops.py status              # Überblick: Zeitpläne, letzte Läufe, neuester Bericht (Alias: ops-status)
+  python3 ops/ops.py [status]            # Überblick: Zeitpläne, letzte Läufe, neuester Bericht (Alias: ops-status)
+  python3 ops/ops.py report              # Bericht + was die Agenten seit deinem letzten Blick getan haben (ai-report)
+  python3 ops/ops.py report --changes    # Änderungshistorie: was wurde wann warum aktualisiert (--days N)
+  python3 ops/ops.py approve             # vorgemerkte Neben-/Hauptversionen ansehen und mit y/n freigeben (--yes: alle)
   python3 ops/ops.py health              # Zustand + verfügbare Updates prüfen, Bericht + Benachrichtigung
   python3 ops/ops.py health --no-ai      # ohne KI-Zusammenfassung
   python3 ops/ops.py health --quiet      # ohne macOS-Benachrichtigung (nur Bericht)
@@ -24,7 +27,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import time                                    # noqa: E402
-from lib import FAIL, LEVEL_ORDER, REPORT_DIR, WARN, Lock, load_state, notify, run, save_state  # noqa: E402
+from lib import (FAIL, LEVEL_ORDER, REPORT_DIR, WARN, Lock, load_state, notify, pending_approvals,  # noqa: E402
+                 run, save_state)
 from agents.health import run_health          # noqa: E402
 from agents.patch import PatchAgent           # noqa: E402
 from agents.reporter import report            # noqa: E402
@@ -52,7 +56,7 @@ def wait_for_docker(seconds: int = 180) -> None:
 
 def main() -> int:
     p = argparse.ArgumentParser(prog="ops", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["status", "health", "patch"])
+    p.add_argument("command", nargs="?", default="status", choices=["status", "health", "patch", "approve", "report"])
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--daily", action="store_const", const="daily", dest="mode")
     mode.add_argument("--weekly", action="store_const", const="weekly", dest="mode")
@@ -61,11 +65,20 @@ def main() -> int:
     p.add_argument("--quiet", action="store_true", help="ohne macOS-Benachrichtigung")
     p.add_argument("--no-updates", action="store_true", help="Update-Prüfung überspringen (schneller)")
     p.add_argument("--auto", action="store_true", help="nur laufen, wenn der letzte Lauf lange genug her ist (launchd)")
+    p.add_argument("--yes", action="store_true", help="approve: alle vorgemerkten Updates ohne Rückfrage einspielen")
+    p.add_argument("--changes", action="store_true", help="report: Änderungshistorie statt Bericht")
+    p.add_argument("--days", type=int, default=30, help="report --changes: Zeitraum in Tagen (Standard 30)")
     a = p.parse_args()
     if a.command == "status":   # nur lesend, kein Lock
         from status import show
         show()
         return 0
+    if a.command == "report":
+        from status import show_changes, show_report
+        show_changes(a.days) if a.changes else show_report()
+        return 0
+    if a.command == "approve":
+        return approve(a)
 
     mode = a.mode or "daily"
     if a.auto and a.command == "patch":
@@ -93,6 +106,54 @@ def main() -> int:
     level = max((r.level for r in results), key=LEVEL_ORDER.get)
     print(open(path).read())
     print(f"\nBericht: {path}")
+    return 2 if level == FAIL else 1 if level == WARN else 0
+
+
+def approve(a) -> int:
+    """Mensch-in-der-Schleife: vorgemerkte Neben-/Hauptversionen zeigen und mit y/n einspielen."""
+    pending = pending_approvals()
+    if not pending:
+        print("Keine Updates warten auf Freigabe. ✅")
+        return 0
+    interactive = sys.stdin.isatty() and not a.yes
+    agent = PatchAgent("freigabe", dry_run=a.dry_run)
+    chosen = []
+    for name, item in pending.items():
+        ass = item.get("assessment") or {}
+        flags = " · ".join(x for x, on in (("🔒 Sicherheitsupdate", ass.get("security")),
+                                            ("⚠️ Breaking Changes", ass.get("breaking"))) if on)
+        print(f"\n\033[1m{name}: {item['current']} → {item['target']}\033[0m "
+              f"({'Hauptversion' if item.get('kind') == 'major' else 'Nebenversion'}, vorgemerkt seit "
+              f"{item.get('since', '?')[:16].replace('T', ' ')})")
+        print(f"  Warum nicht automatisch: {item.get('reason', '?')}")
+        if item.get("summary") and item["summary"] not in item.get("reason", ""):
+            print(f"  Scout ({ass.get('source', '?')}): {item['summary']}")
+        if flags:
+            print(f"  {flags}")
+        print("  Sicherheitsnetz: bei Fehler automatischer Rollback auf die alte Version.")
+        if a.yes:
+            chosen.append(name)
+        elif interactive:
+            if input("  Einspielen? [y/N] ").strip().lower() in ("y", "j", "ja", "yes"):
+                chosen.append(name)
+            else:
+                print("  → bleibt vorgemerkt")
+    if not chosen:
+        if not interactive and not a.yes:
+            print("\nFreigeben: ops approve (im Terminal) oder ops approve --yes")
+        return 0
+    with Lock():
+        for name in chosen:
+            print(f"\n{name}: wird eingespielt …", flush=True)
+            agent.approve(name)
+        results = [agent.r]
+        if not a.dry_run:
+            results.append(run_health(with_updates=False))
+        path = report(results, use_ai=not a.no_ai, send_notification=False, name="freigabe")
+    for c in agent.r.checks:
+        print(f"  {c.name}: {c.message}")
+    print(f"\nBericht: {path}")
+    level = max((r.level for r in results), key=LEVEL_ORDER.get)
     return 2 if level == FAIL else 1 if level == WARN else 0
 
 

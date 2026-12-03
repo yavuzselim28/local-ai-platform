@@ -42,7 +42,11 @@ alias ops="python3 ~/mac-setup/ops/ops.py"                        # Ops-Team: pr
 #   ops status                      Zeitpläne, letzte Läufe, neuester Bericht
 #   ops health                      Zustand + verfügbare Updates jetzt prüfen
 #   ops patch --weekly --dry-run    zeigen, was sonntags passieren würde
+#   ops approve                     vorgemerkte große Updates ansehen und mit y/n freigeben
 alias ops-status="ops status"                                     # = ops status
+alias ai-report="ops report"                                      # Ops-Bericht + was die Agenten seit deinem letzten Blick getan haben
+#   ai-report --changes             Änderungshistorie: was wurde wann warum aktualisiert
+#   ai-report --changes --days 7    nur die letzten 7 Tage
 alias agent-monitor="ops-status"                                  # = ops-status
 alias ai-monitor="ops-status"                                     # = ops-status
 

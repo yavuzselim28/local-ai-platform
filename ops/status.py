@@ -1,4 +1,5 @@
-"""ops-status: Überblick über das Ops-Team — Zeitpläne, letzte Läufe, neuester Bericht, Commits, Backups. Nur lesend."""
+"""ops-status / ai-report: Überblick über das Ops-Team, Berichte und Änderungshistorie. Nur lesend (bis auf den
+Zeitpunkt "zuletzt angesehen" für ai-report)."""
 from __future__ import annotations
 
 import plistlib
@@ -6,7 +7,7 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from lib import ICON, OPS_DIR, REPO_DIR, REPORT_DIR, run
+from lib import ICON, OPS_DIR, REPO_DIR, REPORT_DIR, load_changes, load_state, pending_approvals, run, save_state
 
 B, D, R = "\033[1m", "\033[2m", "\033[0m"
 LEVEL_OF_EXIT = {"0": "✅ ok", "1": "⚠️ Warnung", "2": "❌ Fehler", "3": "💥 abgestürzt"}
@@ -86,11 +87,62 @@ def show() -> None:
             head = p.read_text().splitlines()[0]
             lvl = "💥" if "ABGESTÜRZT" in head else next((icon for icon in ICON.values() if icon in head), "")
             print(f"  {lvl} {p.stem}")
+    print_pending()
     rc, commits = run(["git", "log", "--oneline", "-3", "--fixed-strings", "--grep=(Ops-Agent)"], cwd=REPO_DIR)
     print(f"\n{B}Commits der Agenten{R}")
     print("\n".join(f"  {c}" for c in commits.splitlines()) if commits.strip() else "  noch keine")
     backups = sorted((Path.home() / "Backups").glob("webui-*.db"))
     if backups:
         print(f"\n{B}Open-WebUI-Backups{R}: {len(backups)}, neuestes {backups[-1].name}")
-    print(f"\n{D}Bericht lesen: cat $HOME/mac-setup/ops/reports/latest.md · Live-Log: tail -f "
+    print(f"\n{D}Bericht lesen: ai-report · Änderungen: ai-report --changes · Live-Log: tail -f "
           f"$HOME/Library/Logs/ops-daily.log · Sofort laufen lassen: launchctl kickstart gui/$(id -u)/com.yavuz.ops-daily{R}")
+
+
+# ── Freigaben und Änderungshistorie (ai-report) ───────────────
+RESULT_ICON = {"ok": "✅", "zurückgerollt": "↩️", "fehlgeschlagen": "❌"}
+TRIGGER_LABEL = {"auto": "automatisch", "freigegeben": "von dir freigegeben"}
+
+
+def print_pending() -> None:
+    pending = pending_approvals()
+    if not pending:
+        return
+    print(f"\n{B}⏳ Wartet auf deine Freigabe{R}  {D}(ops approve){R}")
+    for name, item in pending.items():
+        print(f"  {name}: {item['current']} → {item['target']} — {item.get('reason', '')[:140]}")
+
+
+def change_line(e: dict) -> str:
+    when = e["time"][:16].replace("T", " ")
+    ver = f"{e['from']} → {e['to']}" if e.get("from") else e.get("to", "")
+    line = (f"  {RESULT_ICON.get(e['result'], '•')} {when}  {e['component']}: {ver}  "
+            f"{D}({TRIGGER_LABEL.get(e['trigger'], e['trigger'])}){R}")
+    a = e.get("assessment") or {}
+    if a.get("summary"):
+        line += f"\n      {D}Scout: {a['summary'][:160]}{R}"
+    if e["result"] != "ok" and e.get("detail"):
+        line += f"\n      {D}{e['detail'][:160]}{R}"
+    return line
+
+
+def show_report() -> None:
+    """ai-report: erst was sich seit dem letzten Blick getan hat, dann der neueste Bericht."""
+    seen = load_state("seen").get("report", "")
+    changes = load_changes(since=seen)
+    since = f"seit {seen[:16].replace('T', ' ')}" if seen else "bisher"
+    print(f"{B}🛠  Was die Agenten {since} getan haben{R}")
+    print("\n".join(change_line(e) for e in changes) if changes else "  nichts geändert")
+    print_pending()
+    path = REPORT_DIR / "latest.md"
+    print(f"\n{D}{'─' * 70}{R}")
+    print(path.read_text() if path.exists() else "noch kein Bericht")
+    print(f"{D}Ältere Berichte: ls {REPORT_DIR} · Änderungshistorie: ai-report --changes{R}")
+    save_state("seen", {**load_state("seen"), "report": datetime.now().isoformat(timespec="seconds")})
+
+
+def show_changes(days: int = 30) -> None:
+    since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    changes = load_changes(since=since)
+    print(f"{B}🛠  Änderungen der letzten {days} Tage{R}  {D}(ops/state/changes.jsonl){R}")
+    print("\n".join(change_line(e) for e in reversed(changes)) if changes else "  keine")
+    print_pending()

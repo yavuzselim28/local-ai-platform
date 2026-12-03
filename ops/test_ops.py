@@ -14,6 +14,11 @@ import agents.health as health               # noqa: E402
 from agents.reporter import to_markdown      # noqa: E402
 from agents.scout import heuristic           # noqa: E402
 import agents.patch as patch                 # noqa: E402
+import agents.scout as scout                 # noqa: E402
+
+# Zustand (Änderungsprotokoll, Freigaben, Scout-Cache) nie im echten ops/state schreiben
+_STATE_TMP = tempfile.TemporaryDirectory()
+lib.STATE_DIR = Path(_STATE_TMP.name)
 
 
 class TestVersions(unittest.TestCase):
@@ -200,19 +205,142 @@ class TestRobustness(unittest.TestCase):
         self.assertEqual((rc, out), (3, "kaputt"))
 
     def test_crashing_check_becomes_warning(self):
-        saved = health.check_repo
+        names = ("check_docker_k8s", "check_memory_disk", "check_ai_stack", "check_repo")
+        saved = {n: getattr(health, n) for n in names}
         def boom(r):
             raise ValueError("Extra data")
         boom.__name__ = "check_repo"
+        for n in names[:-1]:
+            setattr(health, n, lambda r: False)   # übrige Prüfungen still (kein echter Mac-Zugriff im Test)
         health.check_repo = boom
         try:
             r = health.run_health(with_updates=False)
         finally:
-            health.check_repo = saved
+            for n, f in saved.items():
+                setattr(health, n, f)
         crashed = [c for c in r.checks if c.name == "check_repo"]
         self.assertEqual(len(crashed), 1)
         self.assertEqual(crashed[0].level, WARN)
         self.assertIn("Extra data", crashed[0].message)
+
+
+class TestScoutDecision(unittest.TestCase):
+    """Neben-/Hauptversionen: automatisch nur nach Modell-Bewertung ohne Setup-Bezug."""
+
+    def setUp(self):
+        self.saved = {k: getattr(scout, k) for k in ("release_notes", "ai_assessment", "setup_context")}
+        scout.release_notes = lambda *a: "## v1.15.0\nNew feature."
+        scout.setup_context = lambda c: "Setup"
+        lib.save_state("scout", {})
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(scout, k, v)
+
+    def test_heuristic_minor_is_not_reported_as_clean(self):
+        self.assertIn("nicht vom Modell geprüft", heuristic("New feature.", "minor")["summary"])
+        self.assertEqual(heuristic("New feature.", "patch")["summary"], "keine Auffälligkeiten")
+
+    def test_heuristic_not_cached_model_result_cached(self):
+        u = Update("ingress-nginx", "v1.12.8", "v1.15.1", "minor")
+        scout.ai_assessment = lambda *a: None                 # Modell aus
+        self.assertEqual(scout.assess(u)["source"], "Stichwortsuche")
+        self.assertEqual(lib.load_state("scout"), {})           # nur vorläufig
+        model = {"security": False, "breaking": True, "affects_setup": False, "summary": "s", "source": "Daily-Modell"}
+        scout.ai_assessment = lambda *a: model                # Modell läuft → neu bewertet und gemerkt
+        self.assertEqual(scout.assess(u), model)
+        scout.ai_assessment = lambda *a: self.fail("nicht erneut fragen")
+        self.assertEqual(scout.assess(u), model)
+
+    def test_release_notes_prefer_dot_zero_over_backports(self):
+        tags = ["v1.15.1", "v1.14.5", "v1.13.9", "v1.15.0", "v1.14.0", "v1.13.0", "v1.12.9", "v1.12.8"]
+        saved_run, saved_rn = scout.run, self.saved["release_notes"]
+        scout.run = lambda *a, **k: (0, json.dumps([{"tag": "controller-" + t, "body": "x"} for t in tags]))
+        try:
+            notes = saved_rn("kubernetes/ingress-nginx", "controller-v", "v1.12.8", "v1.15.1")
+        finally:
+            scout.run = saved_run
+        got = [l[3:] for l in notes.splitlines() if l.startswith("## ")]
+        # 1.12.9 (Patch der installierten Linie) bleibt, 1.13.9/1.14.5 (Backports dazwischen) fallen weg
+        self.assertEqual(got, ["controller-v1.12.9", "controller-v1.13.0", "controller-v1.14.0", "controller-v1.15.0",
+                               "controller-v1.15.1"])
+
+    def test_auto_ok(self):
+        m = {"source": "Daily-Modell", "affects_setup": False}
+        self.assertTrue(scout.auto_ok(m))
+        self.assertFalse(scout.auto_ok({**m, "affects_setup": True}))
+        self.assertFalse(scout.auto_ok({**m, "affects_setup": None}))
+        self.assertFalse(scout.auto_ok({"source": "Stichwortsuche", "affects_setup": False}))
+        self.assertFalse(scout.auto_ok(None))
+
+
+class TestK8sUpdates(unittest.TestCase):
+    def setUp(self):
+        self.saved = {k: getattr(patch, k) for k in ("k8s_versions", "assess")}
+        lib.save_state("pending", {})
+        self.applied = []
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(patch, k, v)
+
+    def agent(self, assessment, apply_ok=True, current="v1.12.7"):
+        patch.k8s_versions = lambda name: (current, ["v1.15.1", "v1.15.0", "v1.12.8", "v1.12.7"])
+        patch.assess = lambda u: assessment
+        a = patch.PatchAgent("weekly")
+        def fake_apply(name, cur, target, trigger, ass=None):
+            self.applied.append((cur, target, trigger))
+            return apply_ok
+        a._k8s_apply = fake_apply
+        return a
+
+    def test_auto_when_model_says_setup_unaffected(self):
+        a = self.agent({"source": "Daily-Modell", "affects_setup": False, "summary": "ok"})
+        a.k8s_component("ingress-nginx")
+        self.assertEqual(self.applied, [("v1.12.7", "v1.15.1", "auto")])   # direkt auf neueste, kein Patch extra
+        self.assertEqual(lib.pending_approvals(), {})
+
+    def test_queued_when_setup_affected_but_patch_still_applied(self):
+        a = self.agent({"source": "Daily-Modell", "affects_setup": True, "summary": "Annotation entfernt"})
+        a.k8s_component("ingress-nginx")
+        self.assertEqual(self.applied, [("v1.12.7", "v1.12.8", "auto")])
+        item = lib.pending_approvals()["ingress-nginx"]
+        self.assertEqual(item["target"], "v1.15.1")
+        self.assertIn("Annotation entfernt", item["reason"])
+
+    def test_queued_without_model(self):
+        a = self.agent(heuristic("x", "minor"))
+        a.k8s_component("ingress-nginx")
+        self.assertIn("nicht vom Modell", lib.pending_approvals()["ingress-nginx"]["reason"])
+
+    def test_failed_auto_update_is_queued(self):
+        a = self.agent({"source": "Daily-Modell", "affects_setup": False, "summary": ""}, apply_ok=False)
+        a.k8s_component("ingress-nginx")
+        self.assertIn("zurückgerollt", lib.pending_approvals()["ingress-nginx"]["reason"])
+
+    def test_dry_run_changes_nothing(self):
+        a = self.agent({"source": "Daily-Modell", "affects_setup": True, "summary": ""})
+        a.dry_run = True
+        a.k8s_component("ingress-nginx")
+        self.assertEqual((self.applied, lib.pending_approvals()), ([], {}))
+
+    def test_approve_applies_and_unqueues(self):
+        a = self.agent({"source": "Daily-Modell", "affects_setup": True, "summary": ""})
+        a.k8s_component("ingress-nginx")
+        self.applied.clear()
+        b = self.agent(None)
+        self.assertTrue(b.approve("ingress-nginx"))
+        self.assertEqual(self.applied, [("v1.12.7", "v1.15.1", "freigegeben")])
+        self.assertEqual(lib.pending_approvals(), {})
+
+
+class TestChangeLog(unittest.TestCase):
+    def test_log_and_filter(self):
+        (lib.STATE_DIR / "changes.jsonl").unlink(missing_ok=True)
+        lib.log_change("ArgoCD", "v3.6.4", "v3.7.0", "auto", "ok", "", {"summary": "s", "source": "Daily-Modell"})
+        entries = lib.load_changes()
+        self.assertEqual(entries[0]["assessment"]["summary"], "s")
+        self.assertEqual(lib.load_changes(since="9999"), [])
 
 
 if __name__ == "__main__":
