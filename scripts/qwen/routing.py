@@ -126,13 +126,14 @@ FORCED.update({mid: tgt for mid, (tgt, _) in PUBLIC_MODELS.items() if tgt})
 
 def choose_target(body: dict) -> tuple[str, str]:
     requested = body.get("model", "qwen-auto")
-    if has_images(body.get("messages") or []):
+    messages = body.get("messages") or []
+    if has_images(messages):
         return "vision", "bild"
+    if is_background_task(messages):
+        # VOR den festen Modellen: Open WebUI schickt Titel/Tags mit dem gewählten Modell (qwen-fast, qwen-coder …).
+        # Enthalten den Chatverlauf (oft mit Code) → würden sonst den Coder laden (17–24 GB) nur für einen Titel
+        return "daily", "aufgabe"
     if requested in FORCED:
         return FORCED[requested], "fest"
-    messages = body.get("messages") or []
-    if is_background_task(messages):
-        # enthalten den Chatverlauf (oft mit Code) → würden sonst den Coder laden (17–24 GB) nur für einen Titel
-        return "daily", "aufgabe"
     return pick_target(messages), "auto"
 

@@ -161,13 +161,21 @@ class TestChooseTarget(unittest.TestCase):
         self.assertEqual(choose_target({"model": "qwen-daily", "messages": [{"role": "user", "content": "python code"}]}), ("daily", "fest"))
         self.assertEqual(choose_target({"model": "qwen-coder"}), ("coder", "fest"))
 
+    def test_background_tasks_with_fixed_model_are_still_tasks(self):
+        task = [{"role": "user", "content": "### Task:\nGenerate a concise title."}]
+        for model in ("qwen-fast", "qwen-coder", "qwen-daily", config.CODER.hf_id):
+            self.assertEqual(choose_target({"model": model, "messages": task}), ("daily", "aufgabe"), model)
+        self.assertEqual(choose_target({"model": "qwen-fast", "messages": [{"role": "user", "content": "Hallo"}]}),
+                         ("daily", "fest"))
+
     def test_background_tasks_go_to_daily(self):
         """Open WebUI erzeugt Titel/Tags mit qwen-auto; der Verlauf enthält Code → darf den Coder nicht laden."""
         task = "### Task:\nGenerate a concise title.\n<chat_history>\nUSER: fix this python traceback in def main()\n</chat_history>"
         self.assertEqual(choose_target({"model": "qwen-auto", "messages": [{"role": "user", "content": task}]}),
                          ("daily", "aufgabe"))
+        # auch bei fest gewähltem Coder: ein Titel lädt nicht 17–24 GB (seit 04.12.2026)
         self.assertEqual(choose_target({"model": "qwen-coder", "messages": [{"role": "user", "content": task}]}),
-                         ("coder", "fest"))
+                         ("daily", "aufgabe"))
         self.assertEqual(choose_target({"model": config.CODER.hf_id}), ("coder", "fest"))
 
     def test_auto_and_unknown_models_route_by_content(self):
