@@ -60,6 +60,7 @@ ROUTER_PORT = 8083
 ROUTER_BIND_HOSTS = ("127.0.0.1", "10.254.254.254")
 ROUTER_URL = f"http://localhost:{ROUTER_PORT}"
 MAX_BODY_BYTES = 32_000_000          # Open WebUI schickt Bilder als base64 → großzügig, aber begrenzt
+MAX_OCR_BODY_BYTES = 150_000_000     # gescannte PDFs (base64) zur Texterkennung
 UPSTREAM_TIMEOUT_S = 600
 
 MLX_LM_SERVER = os.path.expanduser("~/.local/bin/mlx_lm.server")   # pipx install mlx-lm

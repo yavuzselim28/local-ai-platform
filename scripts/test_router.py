@@ -561,6 +561,45 @@ class TestVision(unittest.TestCase):
         self.assertEqual(events, ["vision_start", "vision_stop"])
 
 
+
+# ── Texterkennung für Open WebUI (/layout-parsing) ─────────────
+class TestOCR(unittest.TestCase):
+    def run_ocr(self, payload, pages=None, vision_ok=True):
+        import base64
+        from qwen.ocr import layout_parsing
+        self.calls = []
+        def read(img, mime):
+            self.calls.append(mime)
+            return f"OCR {base64.b64decode(img)[:4]!r}"
+        return layout_parsing(payload, ensure_vision=lambda: vision_ok,
+                              split_pdf=lambda data: pages, read_image=read)
+
+    def test_text_pages_skip_the_model(self):
+        import base64
+        pages = [{"page": 1, "text": "Mietvertrag"}, {"page": 2, "image": base64.b64encode(b"\x89PNGx").decode()}]
+        answer, info = self.run_ocr({"file": base64.b64encode(b"%PDF").decode(), "fileType": 0}, pages)
+        texts = [r["markdown"]["text"] for r in answer["result"]["layoutParsingResults"]]
+        self.assertEqual(texts[0], "Mietvertrag")
+        self.assertTrue(texts[1].startswith("OCR"))
+        self.assertEqual(info, {"pages": 2, "ocr_pages": 1})
+
+    def test_image_upload_is_one_page_with_mime(self):
+        import base64
+        answer, info = self.run_ocr({"file": base64.b64encode(b"\xff\xd8jpegdata").decode(), "fileType": 1})
+        self.assertEqual(self.calls, ["image/jpeg"])
+        self.assertEqual(info["ocr_pages"], 1)
+
+    def test_vision_down_raises(self):
+        import base64
+        pages = [{"page": 1, "image": "AAAA"}]
+        with self.assertRaises(RuntimeError):
+            self.run_ocr({"file": base64.b64encode(b"%PDF").decode(), "fileType": 0}, pages, vision_ok=False)
+
+    def test_empty_file_rejected(self):
+        with self.assertRaises(ValueError):
+            self.run_ocr({"file": "", "fileType": 0})
+
+
 class TestConfig(unittest.TestCase):
     def test_server_cmd_is_local_and_complete(self):
         cmd = config.server_cmd(config.CODER)

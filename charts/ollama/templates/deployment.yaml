@@ -29,6 +29,10 @@ spec:
               value: "{{ .Values.openWebui.env.OPENAI_API_BASE_URLS }}"
             - name: OPENAI_API_KEYS
               value: "{{ .Values.openWebui.env.OPENAI_API_KEYS }}"
+            {{- range $name, $value := .Values.openWebui.extraEnv }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
           volumeMounts:
             - name: webui-storage
               mountPath: /app/backend/data

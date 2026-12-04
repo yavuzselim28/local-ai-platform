@@ -129,6 +129,11 @@ the daily model (~17GB) is resident. mlx_lm.server is text-only (it drops the vi
 mlx_vlm.server, which serves the same Qwen3.8 checkpoint with its vision encoder. Images are scaled to at most
 4 megapixels (12 MP phone photo: 12 s instead of 54 s, same result).
 
+Files: Open WebUI extracts text from uploaded PDFs itself, without OCR, so a scanned PDF came out empty. It now uses
+the router as its OCR engine for PDFs and images (`POST /layout-parsing`, the PaddleOCR-VL interface): pages with a
+text layer are taken as they are, scanned pages are rendered and transcribed by the vision model (handwriting too).
+Word, Excel and other files still use Open WebUI's built-in loaders.
+
 ### Router (:8083)
 
 Open WebUI talks to one OpenAI-compatible endpoint that offers three models:

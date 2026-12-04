@@ -3,6 +3,7 @@
   GET  /v1/models            → qwen-auto, qwen-daily, qwen-coder, qwen-vision
   GET  /health               → Erreichbarkeit Daily/Coder/Vision/Gedächtnis, Zustand der Bedarfs-Modelle
   POST /v1/chat/completions  → choose_target → prepare_request → an Daily (:8081) / Coder (:8082) / Vision (:8084)
+  POST /layout-parsing       → Texterkennung für Open WebUI (gescannte PDFs, Bilder) über das Bild-Modell (ocr.py)
 
 Ablauf einer Anfrage: Ziel wählen (routing) → Coder ggf. starten (coder) → Fallback, falls Ziel offline →
 Erinnerungen suchen (memory) → Anfrage umbauen (policies) → weiterleiten, Streams mit Schleifenschutz (guard) →
@@ -28,6 +29,7 @@ from . import config
 from .coder import OnDemandModel
 from .guard import CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop
 from .memory import MemoryClient, memory_wanted, with_memories
+from .ocr import layout_parsing
 from .policies import prepare_request
 from .routing import choose_target
 from .stats import StatsWriter
@@ -88,6 +90,8 @@ class Handler(BaseHTTPRequestHandler):
     # ── POST ──────────────────────────────────────────────────
     def do_POST(self) -> None:
         t0 = time.time()
+        if self.path.rstrip("/") == "/layout-parsing":
+            return self._ocr(t0)
         if self.path.rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
             return self.send_json(404, {"error": "not found"})
         body = self._read_json()
@@ -132,14 +136,38 @@ class Handler(BaseHTTPRequestHandler):
             if held:
                 held.end()
 
-    def _read_json(self) -> dict | None:
+    def _ocr(self, t0: float) -> None:
+        """Open WebUI schickt gescannte PDFs/Bilder zum Abschreiben (Engine "PaddleOCR-vl")."""
+        payload = self._read_json(config.MAX_OCR_BODY_BYTES)
+        if payload is None:
+            return
+        vision = self.app.vision
+        if vision:
+            vision.begin()
+        try:
+            def ensure_vision() -> bool:
+                return vision.ensure_up() if vision else target_up("vision")
+            answer, info = layout_parsing(payload, ensure_vision)
+            log.info("📄 Texterkennung: %d Seite(n), davon %d per Bild-Modell (%.0f s)", info["pages"],
+                     info["ocr_pages"], time.time() - t0)
+            self.send_json(200, answer)
+            self.app.stats.write(event="ocr", seconds=round(time.time() - t0, 2), **info)
+        except Exception as e:  # Open WebUI zeigt die Meldung als Dokumentinhalt
+            log.error("❌ Texterkennung fehlgeschlagen: %s", e)
+            self.send_json(500, {"errorCode": 1, "errorMsg": str(e)[:300]})
+            self.app.stats.write(event="ocr", seconds=round(time.time() - t0, 2), error=str(e)[:120])
+        finally:
+            if vision:
+                vision.end()
+
+    def _read_json(self, max_bytes: int = config.MAX_BODY_BYTES) -> dict | None:
         try:
             length = int(self.headers.get("Content-Length", 0))
         except ValueError:
             self.send_json(400, {"error": "invalid Content-Length"})
             return None
-        if length > config.MAX_BODY_BYTES:
-            self.send_json(413, {"error": f"request body too large (max {config.MAX_BODY_BYTES // 1_000_000} MB)"})
+        if length > max_bytes:
+            self.send_json(413, {"error": f"request body too large (max {max_bytes // 1_000_000} MB)"})
             return None
         try:
             body = json.loads(self.rfile.read(length) or b"{}")
