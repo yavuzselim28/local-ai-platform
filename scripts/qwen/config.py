@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class ModelConfig:
-    name: str                    # "daily" | "coder"
+    name: str                    # "daily" | "coder" | "vision"
     hf_id: str                   # Modell im HF-Cache (mlx-community/…)
     port: int
     max_tokens: int              # Server-Default; Open WebUI schickt kein Limit (mlx_lm-Default 512 schneidet ab)
@@ -34,13 +34,23 @@ CODER = ModelConfig(
     request_sampling={"temperature": 0.7, "top_p": 0.8, "top_k": 20,
                       "presence_penalty": 0.5, "presence_context_size": 512},
 )
-TARGETS: dict[str, ModelConfig] = {"daily": DAILY, "coder": CODER}
+# Bilder: dasselbe Qwen3.8-27B (der Checkpoint enthält den Vision-Encoder), aber über mlx_vlm.server —
+# mlx_lm.server verwirft die Vision-Gewichte und lehnt Bilder ab ("Only 'text' content type is supported").
+VISION = ModelConfig(
+    name="vision", hf_id=DAILY.hf_id, port=8084, max_tokens=16384,
+    request_sampling=dict(DAILY.request_sampling),
+)
+# Bilder werden auf höchstens 4 Megapixel verkleinert (A4-Foto ≈ 2400×1700 — Handschrift bleibt lesbar).
+# Gemessen 04.12.2026 (12-MP-Handyfoto): ohne Limit 11.871 Tokens / 54 s, mit Limit 4.042 Tokens / 12 s, beide fehlerfrei.
+VISION_MAX_PIXELS = 4 * 1024 * 1024
+TARGETS: dict[str, ModelConfig] = {"daily": DAILY, "coder": CODER, "vision": VISION}
 
 # Öffentliche Modell-IDs des Routers → (festes Ziel oder None = Auto-Routing, Beschreibung)
 PUBLIC_MODELS: dict[str, tuple[str | None, str]] = {
     "qwen-auto": (None, "Auto-Routing: Qwen3.8-27B (Daily) / Qwen3-Coder-30B (Coder)"),
     "qwen-daily": ("daily", "Qwen3.8-27B — Fragen, Reasoning, Texte"),
     "qwen-coder": ("coder", "Qwen3-Coder-30B-A3B — Code"),
+    "qwen-vision": ("vision", "Qwen3.8-27B mit Bildverständnis — Fotos, Screenshots, Handschrift"),
 }
 
 # Netzwerk: Modelle nur lokal; Router lokal + Loopback-Alias (darüber kommt Open WebUI aus dem Cluster).
@@ -53,9 +63,11 @@ MAX_BODY_BYTES = 32_000_000          # Open WebUI schickt Bilder als base64 → 
 UPSTREAM_TIMEOUT_S = 600
 
 MLX_LM_SERVER = os.path.expanduser("~/.local/bin/mlx_lm.server")   # pipx install mlx-lm
+MLX_VLM_SERVER = os.path.expanduser("~/.local/bin/mlx_vlm.server")  # pipx install mlx-vlm (siehe README: Pins)
 PROMPT_CACHE_BYTES = "2GB"
 LOG_DIR = os.path.expanduser("~/Library/Logs")
 CODER_LOG = os.path.join(LOG_DIR, "mlxlm-coder.log")
+VISION_LOG = os.path.join(LOG_DIR, "mlxvlm-vision.log")
 STATS_FILE = os.path.expanduser(os.environ.get("QWEN_STATS_FILE", os.path.join(LOG_DIR, "qwen-router-stats.jsonl")))
 STATS_MAX_BYTES = 10_000_000          # danach rotiert nach *.1
 
@@ -82,8 +94,19 @@ def coder_idle_minutes() -> float:
     return float(os.environ.get("QWEN_CODER_IDLE_MIN", "15"))
 
 
+def vision_on_demand() -> bool:
+    return os.environ.get("QWEN_VISION_ON_DEMAND", "1") == "1"
+
+
+def vision_idle_minutes() -> float:
+    return float(os.environ.get("QWEN_VISION_IDLE_MIN", "10"))
+
+
 def server_cmd(m: ModelConfig) -> list[str]:
-    """Startbefehl für einen mlx_lm.server mit den Parametern dieses Modells."""
+    """Startbefehl für den Modell-Server dieses Modells (mlx_lm.server bzw. mlx_vlm.server für Bilder)."""
+    if m.name == "vision":
+        return [MLX_VLM_SERVER, "--model", m.hf_id, "--host", MODEL_HOST, "--port", str(m.port),
+                "--max-tokens", str(m.max_tokens), "--max-pixels", str(VISION_MAX_PIXELS)]
     cmd = [MLX_LM_SERVER, "--model", m.hf_id, "--host", MODEL_HOST, "--port", str(m.port)]
     for k, v in m.server_sampling.items():
         cmd += [f"--{k}", str(v)]

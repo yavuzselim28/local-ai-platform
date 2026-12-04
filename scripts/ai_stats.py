@@ -30,8 +30,6 @@ def main():
             if r.get("ts", 0) >= since:
                 rows.append(r)
     reqs = [r for r in rows if r.get("event") == "request"]
-    starts = [r for r in rows if r.get("event") == "coder_start"]
-    stops = [r for r in rows if r.get("event") == "coder_stop"]
 
     print(f"{BOLD}ai-stats{RESET} — letzte {a.days:g} Tage, {len(reqs)} Anfragen\n")
     if not reqs:
@@ -45,7 +43,7 @@ def main():
     for tgt, rs in sorted(by_target.items()):
         secs = [r.get("seconds", 0) for r in rs]
         chars = [r.get("chars", 0) for r in rs]
-        color = CYAN if tgt == "daily" else GREEN
+        color = CYAN if tgt == "daily" else YELLOW if tgt == "vision" else GREEN
         print(f"{color}{tgt:8}{RESET} {len(rs):8} {statistics.mean(secs):8.1f}s {statistics.median(secs):7.1f}s "
               f"{max(secs):7.1f}s {statistics.mean(chars):10.0f}")
 
@@ -60,7 +58,7 @@ def main():
     stripped = [r for r in reqs if r.get("tools_stripped")]
     print(f"\n{BOLD}Schleifenschutz{RESET}: {len(loops)}× gegriffen"
           + (f" ({', '.join(time.strftime('%d.%m. %H:%M', time.localtime(r['ts'])) for r in loops[-5:])})" if loops else ""))
-    print(f"{BOLD}Tools für Coder entfernt{RESET}: {len(stripped)}×   "
+    print(f"{BOLD}Tools entfernt (Coder/Bild){RESET}: {len(stripped)}×   "
           f"{BOLD}Abgebrochen vom Client{RESET}: {len(closed)}×   {BOLD}Fehler{RESET}: {len(errors)}×")
     for r in errors[-3:]:
         print(f"  {YELLOW}{time.strftime('%d.%m. %H:%M', time.localtime(r['ts']))} {r.get('target')}: {r.get('error')}{RESET}")
@@ -72,20 +70,22 @@ def main():
         print(f"{BOLD}Gedächtnis{RESET}: bei {len(with_hits)} von {len(mem)} Anfragen Erinnerungen genutzt "
               f"({sum(r['memory_hits'] for r in mem)} insgesamt), {sum(1 for r in mem if r.get('memory_saved'))} Chats abgelegt")
 
-    # Coder-Ladezeiten (Start → Stop)
-    loaded = 0.0
-    open_start = None
-    for r in sorted(starts + stops, key=lambda x: x["ts"]):
-        if r["event"] == "coder_start":
-            open_start = r["ts"]
-        elif open_start is not None:
-            loaded += r["ts"] - open_start
-            open_start = None
-    if open_start is not None:
-        loaded += time.time() - open_start
-    print(f"\n{BOLD}Coder bei Bedarf{RESET}: {len(starts)}× gestartet, {len(stops)}× entladen, "
-          f"insgesamt {loaded / 3600:.1f} h geladen {DIM}(Rest der Zeit ~17–24 GB RAM frei){RESET}")
-
+    # Bedarfs-Modelle: Ladezeiten (Start → Stop)
+    print()
+    for event, label, ram in (("coder", "Coder", "~17–24 GB"), ("vision", "Vision (Bilder)", "~16 GB")):
+        starts = [r for r in rows if r.get("event") == f"{event}_start"]
+        stops = [r for r in rows if r.get("event") == f"{event}_stop"]
+        loaded, open_start = 0.0, None
+        for r in sorted(starts + stops, key=lambda x: x["ts"]):
+            if r["event"] == f"{event}_start":
+                open_start = r["ts"]
+            elif open_start is not None:
+                loaded += r["ts"] - open_start
+                open_start = None
+        if open_start is not None:
+            loaded += time.time() - open_start
+        print(f"{BOLD}{label} bei Bedarf{RESET}: {len(starts)}× gestartet, {len(stops)}× entladen, "
+              f"insgesamt {loaded / 3600:.1f} h geladen {DIM}(Rest der Zeit {ram} RAM frei){RESET}")
 
 if __name__ == "__main__":
     main()

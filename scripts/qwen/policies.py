@@ -2,6 +2,7 @@
 
   - echte Modell-ID setzen (mlx_lm.server würde sonst ein fremdes Modell zusätzlich laden)
   - Sampling-Defaults des Ziels, nur wenn der Client nichts mitschickt
+  - Vision: keine Tools (mlx_vlm.server)
   - Coder: Sprachhinweis (antwortet sonst oft Englisch) und nur Recherche-Tools durchlassen: Open WebUI schickt
     ~39 eingebaute Tools, der Coder rief daraus übereifrig z.B. create_tool auf (29.11.2026)
 """
@@ -46,6 +47,10 @@ def prepare_request(body: dict, target: str, coder_tools: bool = False) -> Prepa
     for k, v in m.request_sampling.items():
         out.setdefault(k, v)
     stripped = 0
+    if target == "vision":   # mlx_vlm.server: Open-WebUI-Tools nicht durchreichen (Bild-Chats ohne Werkzeuge)
+        stripped = len(out.get("tools") or [])
+        for k in TOOL_KEYS:
+            out.pop(k, None)
     if target == "coder":
         out["messages"] = with_system_hint(body.get("messages") or [], LANG_HINT)
         if out.get("tools") and not coder_tools:

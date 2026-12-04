@@ -1,8 +1,8 @@
 """Qwen-Router: OpenAI-kompatibler Endpunkt vor den lokalen Modellen (nur Orchestrierung).
 
-  GET  /v1/models            → qwen-auto, qwen-daily, qwen-coder
-  GET  /health               → Erreichbarkeit Daily/Coder/Gedächtnis, Coder-Zustand
-  POST /v1/chat/completions  → choose_target → prepare_request → an Daily (:8081) / Coder (:8082) weiterleiten
+  GET  /v1/models            → qwen-auto, qwen-daily, qwen-coder, qwen-vision
+  GET  /health               → Erreichbarkeit Daily/Coder/Vision/Gedächtnis, Zustand der Bedarfs-Modelle
+  POST /v1/chat/completions  → choose_target → prepare_request → an Daily (:8081) / Coder (:8082) / Vision (:8084)
 
 Ablauf einer Anfrage: Ziel wählen (routing) → Coder ggf. starten (coder) → Fallback, falls Ziel offline →
 Erinnerungen suchen (memory) → Anfrage umbauen (policies) → weiterleiten, Streams mit Schleifenschutz (guard) →
@@ -15,6 +15,7 @@ import argparse
 import http.client
 import json
 import logging
+import os
 import signal
 import subprocess
 import sys
@@ -24,13 +25,13 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config
-from .coder import CoderManager
+from .coder import OnDemandModel
 from .guard import CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop
 from .memory import MemoryClient, memory_wanted, with_memories
 from .policies import prepare_request
 from .routing import choose_target
 from .stats import StatsWriter
-from .upstream import is_up
+from .upstream import is_up, target_up
 
 log = logging.getLogger("qwen.router")
 
@@ -38,7 +39,11 @@ log = logging.getLogger("qwen.router")
 @dataclass
 class App:
     stats: StatsWriter
-    coder: CoderManager | None = None
+    coder: OnDemandModel | None = None
+    vision: OnDemandModel | None = None
+
+    def manager(self, target: str) -> OnDemandModel | None:
+        return {"coder": self.coder, "vision": self.vision}.get(target)
     memory: MemoryClient | None = None
     started: float = field(default_factory=time.time)
 
@@ -71,10 +76,11 @@ class Handler(BaseHTTPRequestHandler):
                 {"id": mid, "object": "model", "created": now, "owned_by": "local", "meta": {"description": desc}}
                 for mid, (_, desc) in config.PUBLIC_MODELS.items()]})
         elif path in ("/health", ""):
-            coder = self.app.coder
-            memory = self.app.memory
+            coder, vision, memory = self.app.coder, self.app.vision, self.app.memory
             self.send_json(200, {"daily": is_up(config.DAILY.port), "coder": is_up(config.CODER.port),
                                  "coder_state": coder.state() if coder else "nicht verwaltet",
+                                 "vision": target_up("vision"),
+                                 "vision_state": vision.state() if vision else "nicht verwaltet",
                                  "memory": memory.healthy() if memory else None})
         else:
             self.send_json(404, {"error": "not found"})
@@ -90,18 +96,20 @@ class Handler(BaseHTTPRequestHandler):
 
         requested = body.get("model", "qwen-auto")
         target, how = choose_target(body)
-        coder = self.app.coder
-        holds_coder = target == "coder" and coder is not None
-        if holds_coder:
-            coder.begin()          # VOR ensure_up: sonst kann der Watchdog den Coder dazwischen entladen
-            coder.ensure_up()
+        wanted = target
+        held = self.app.manager(target)   # Bedarfs-Modell (Coder/Vision): hält es während der Anfrage geladen
+        if held:
+            held.begin()           # VOR ensure_up: sonst kann der Watchdog das Modell dazwischen entladen
+            held.ensure_up()
         try:
             target = self._available_target(target)
             if target is None:
-                return self.send_json(503, {"error": {"message": "Weder Daily noch Coder laufen — ai-qwen-mlx starten"}})
-            if holds_coder and target != "coder":
-                coder.end()
-                holds_coder = False
+                msg = ("Bild-Modell (qwen-vision) startet nicht — Log: ~/Library/Logs/mlxvlm-vision.log"
+                       if wanted == "vision" else "Weder Daily noch Coder laufen — ai-qwen-mlx starten")
+                return self.send_json(503, {"error": {"message": msg}})
+            if held and target != wanted:
+                held.end()
+                held = None
             memory = self.app.memory if memory_wanted(self.headers) else None
             memories = memory.recall(body.get("messages") or []) if memory else []
             prepared = prepare_request(body, target, config.coder_tools_enabled())
@@ -121,8 +129,8 @@ class Handler(BaseHTTPRequestHandler):
                                  memory="on" if memory else "off", memory_hits=len(memories), memory_saved=saved,
                                  seconds=round(time.time() - t0, 2), **result)
         finally:
-            if holds_coder:
-                coder.end()
+            if held:
+                held.end()
 
     def _read_json(self) -> dict | None:
         try:
@@ -145,10 +153,12 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _available_target(target: str) -> str | None:
-        if is_up(config.TARGETS[target].port):
+        if target_up(target):
             return target
+        if target == "vision":   # kein Ausweichen: Daily/Coder lehnen Bilder ab
+            return None
         other = "coder" if target == "daily" else "daily"
-        if is_up(config.TARGETS[other].port):
+        if target_up(other):
             log.warning("%s offline → %s", target, other)
             return other
         return None
@@ -242,9 +252,18 @@ def build_app() -> App:
         def start_coder():
             return subprocess.Popen(config.server_cmd(config.CODER), stdout=open(config.CODER_LOG, "a"),
                                     stderr=subprocess.STDOUT, start_new_session=True)
-        app.coder = CoderManager(start_process=start_coder, is_up=lambda: is_up(config.CODER.port),
+        app.coder = OnDemandModel(start_process=start_coder, is_up=lambda: is_up(config.CODER.port),
                                  idle_seconds=config.coder_idle_minutes() * 60, on_event=stats.write)
         app.coder.start_watchdog()
+    if config.vision_on_demand():
+        def start_vision():
+            env = {**os.environ, "HF_HUB_OFFLINE": "1"}   # Modell liegt im HF-Cache; nie still nachladen
+            return subprocess.Popen(config.server_cmd(config.VISION), stdout=open(config.VISION_LOG, "a"),
+                                    stderr=subprocess.STDOUT, start_new_session=True, env=env)
+        app.vision = OnDemandModel(start_process=start_vision, is_up=lambda: target_up("vision"),
+                                   idle_seconds=config.vision_idle_minutes() * 60, on_event=stats.write,
+                                   start_timeout=180, label="Vision", event="vision")
+        app.vision.start_watchdog()
     return app
 
 
@@ -282,8 +301,9 @@ def main(argv: list[str] | None = None) -> int:
 
     for h in hosts[1:]:
         threading.Thread(target=serve, args=(h, a.port, app), name=f"serve-{h}", daemon=True).start()
-    log.info("Modelle: %s%s", ", ".join(config.PUBLIC_MODELS),
-             f" — Coder bei Bedarf, entladen nach {app.coder.idle_seconds / 60:g} min Leerlauf" if app.coder else "")
+    log.info("Modelle: %s%s%s", ", ".join(config.PUBLIC_MODELS),
+             f" — Coder bei Bedarf, entladen nach {app.coder.idle_seconds / 60:g} min Leerlauf" if app.coder else "",
+             f"; Vision (Bilder) bei Bedarf, entladen nach {app.vision.idle_seconds / 60:g} min" if app.vision else "")
     if app.memory:
         log.info("Gedächtnis: %s (%s)", config.MEMORY_URL, "erreichbar" if app.memory.healthy() else "noch nicht erreichbar")
     try:
@@ -295,4 +315,6 @@ def main(argv: list[str] | None = None) -> int:
             app.memory.flush()
         if app.coder:
             app.coder.stop("Router beendet")
+        if app.vision:
+            app.vision.stop("Router beendet")
     return 0

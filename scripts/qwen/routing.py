@@ -1,4 +1,7 @@
-"""Routing-Regeln: daily vs. coder. Reiner Keyword/Pattern-Check (Punktesystem), kein Modell-Call.
+"""Routing-Regeln: daily vs. coder (vs. vision). Reiner Keyword/Pattern-Check (Punktesystem), kein Modell-Call.
+
+Bilder gehen immer an vision — auch bei fest gewähltem Modell und bei Folgefragen (Open WebUI schickt das Bild
+im Verlauf mit; Daily und Coder lehnen Bilder ab).
 
   route(text, last)      → Ziel für eine einzelne Nachricht (last = Ziel der vorherigen Nachricht)
   pick_target(messages)  → Ziel für einen ganzen Verlauf (Open WebUI schickt die History mit)
@@ -88,6 +91,15 @@ def text_of(content) -> str:
     return ""
 
 
+IMAGE_PART_TYPES = ("image_url", "input_image", "image")
+
+
+def has_images(messages: list[dict]) -> bool:
+    return any(isinstance(m.get("content"), list) and
+               any(isinstance(p, dict) and p.get("type") in IMAGE_PART_TYPES for p in m["content"])
+               for m in messages)
+
+
 def is_background_task(messages: list[dict]) -> bool:
     """Open WebUI schickt Hintergrundaufgaben (Titel, Tags, Folgefragen, Suchanfragen) als normale Chat-Anfrage.
     Sie beginnen alle mit '### Task:'."""
@@ -108,12 +120,14 @@ def pick_target(messages: list[dict]) -> str:
 
 
 # feste Modell-IDs: öffentliche (qwen-daily/qwen-coder) und echte HF-IDs
-FORCED: dict[str, str] = {m.hf_id: name for name, m in TARGETS.items()}
+FORCED: dict[str, str] = {m.hf_id: name for name, m in TARGETS.items() if name != "vision"}  # gleiche HF-ID wie daily
 FORCED.update({mid: tgt for mid, (tgt, _) in PUBLIC_MODELS.items() if tgt})
 
 
 def choose_target(body: dict) -> tuple[str, str]:
     requested = body.get("model", "qwen-auto")
+    if has_images(body.get("messages") or []):
+        return "vision", "bild"
     if requested in FORCED:
         return FORCED[requested], "fest"
     messages = body.get("messages") or []

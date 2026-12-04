@@ -21,7 +21,7 @@ alias ai-memory="python3 ~/mac-setup/scripts/memory_cli.py"       # Gedächtnis 
 #   ai-memory forget "Thema"        zu einem Thema suchen, per Nummer auswählen und löschen
 #   ai-memory clear                 alles löschen (mit Backup)
 #   ai-memory purge                 Reste gelöschter Erinnerungen endgültig von der Platte
-alias ai-stats="python3 ~/mac-setup/scripts/ai_stats.py"          # Router-Statistik: Dauer, Routing, Gedächtnis, Coder
+alias ai-stats="python3 ~/mac-setup/scripts/ai_stats.py"          # Router-Statistik: Dauer, Routing, Gedächtnis, Coder, Bilder
 #   ai-stats --days 1               nur die letzten 24 Stunden
 alias ai-test="python3 ~/mac-setup/scripts/test_router.py"        # Router-Tests
 #   ai-test                         schnelle Tests ohne Modelle (<1 s)

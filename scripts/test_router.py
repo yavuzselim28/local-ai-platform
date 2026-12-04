@@ -16,7 +16,7 @@ from qwen.guard import closing_events, content_delta, detect_loop  # noqa: E402
 from qwen.memory import (MAX_DISTANCE, MEMORY_HEADER, OFF_HEADER, WING, Memory, MemoryClient,  # noqa: E402
                          is_background_task, memory_wanted, with_memories)
 from qwen.policies import LANG_HINT, prepare_request, with_system_hint  # noqa: E402
-from qwen.routing import choose_target, pick_target, route      # noqa: E402
+from qwen.routing import FORCED, choose_target, has_images, pick_target, route  # noqa: E402
 from qwen.stats import StatsWriter                              # noqa: E402
 
 LIVE = "--live" in sys.argv
@@ -488,6 +488,79 @@ class TestMemory(unittest.TestCase):
 
 
 # ── Konfiguration ──────────────────────────────────────────────
+
+# ── Bilder → Vision ───────────────────────────────────────────
+def img_msg(text="Was steht hier?"):
+    return {"role": "user", "content": [{"type": "text", "text": text},
+                                        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}
+
+
+class TestVision(unittest.TestCase):
+    def test_image_goes_to_vision(self):
+        self.assertEqual(choose_target({"model": "qwen-auto", "messages": [img_msg()]}), ("vision", "bild"))
+
+    def test_image_beats_forced_text_models(self):
+        for model in ("qwen-daily", "qwen-coder", config.DAILY.hf_id):
+            self.assertEqual(choose_target({"model": model, "messages": [img_msg()]})[0], "vision", model)
+
+    def test_followup_after_image_stays_on_vision(self):
+        msgs = [img_msg(), {"role": "assistant", "content": "Ein Einkaufszettel."},
+                {"role": "user", "content": "Und was steht in der letzten Zeile?"}]
+        self.assertEqual(choose_target({"model": "qwen-auto", "messages": msgs})[0], "vision")
+
+    def test_text_only_unchanged(self):
+        self.assertFalse(has_images([{"role": "user", "content": "Hallo"}]))
+        self.assertEqual(choose_target({"model": "qwen-auto", "messages": [{"role": "user", "content": "Hallo"}]})[0],
+                         "daily")
+
+    def test_daily_hf_id_still_means_daily(self):   # vision hat dieselbe HF-ID
+        self.assertEqual(FORCED[config.DAILY.hf_id], "daily")
+        self.assertEqual(FORCED["qwen-vision"], "vision")
+
+    def test_vision_request_has_no_tools(self):
+        body = {"model": "qwen-auto", "messages": [img_msg()], "tools": [{"function": {"name": "search_web"}}],
+                "tool_choice": "auto"}
+        out = prepare_request(body, "vision")
+        self.assertNotIn("tools", out.body)
+        self.assertNotIn("tool_choice", out.body)
+        self.assertEqual(out.tools_stripped, 1)
+        self.assertEqual(out.body["model"], config.VISION.hf_id)
+
+    def test_vision_cmd_uses_mlx_vlm(self):
+        cmd = config.server_cmd(config.VISION)
+        self.assertEqual(cmd[0], config.MLX_VLM_SERVER)
+        self.assertEqual(cmd[cmd.index("--port") + 1], "8084")
+        self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
+
+    def test_build_app_wires_coder_and_vision(self):
+        from qwen import server
+        with tempfile.TemporaryDirectory() as d:
+            saved = config.STATS_FILE
+            config.STATS_FILE = os.path.join(d, "stats.jsonl")
+            os.environ["QWEN_MEMORY"] = "0"
+            try:
+                app = server.build_app()
+            finally:
+                config.STATS_FILE = saved
+                os.environ.pop("QWEN_MEMORY")
+        self.assertEqual((app.coder.label, app.vision.label), ("Coder", "Vision"))
+        self.assertIs(app.manager("vision"), app.vision)
+        self.assertIsNone(app.manager("daily"))
+
+    def test_manager_events_are_named(self):
+        events = []
+        class P:
+            def poll(self): return None
+            def terminate(self): pass
+            def kill(self): pass
+            def wait(self, timeout=None): return 0
+        m = CoderManager(start_process=P, is_up=lambda: bool(events), idle_seconds=0,
+                         on_event=lambda **e: events.append(e["event"]), label="Vision", event="vision")
+        m.ensure_up()
+        m.stop("Test")
+        self.assertEqual(events, ["vision_start", "vision_stop"])
+
+
 class TestConfig(unittest.TestCase):
     def test_server_cmd_is_local_and_complete(self):
         cmd = config.server_cmd(config.CODER)
@@ -558,6 +631,18 @@ class TestLive(unittest.TestCase):
                                              extra={"tools": tools})
         self.assertEqual(route_hdr, "coder")
         self.assertIn("def ", content)
+
+    def test_image_is_read_by_vision(self):
+        """Bild → vision (startet bei Bedarf, bis ~20 s); liest deutsche Schreibschrift inkl. Betrag."""
+        import base64
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "schreibschrift.jpg")
+        url = "data:image/jpeg;base64," + base64.b64encode(open(path, "rb").read()).decode()
+        content = [{"type": "text", "text": "Welcher Betrag und welcher Name stehen in der letzten Zeile? Kurz."},
+                   {"type": "image_url", "image_url": {"url": url}}]
+        route_hdr, answer, finish, done = chat("qwen-auto", content, extra={"max_tokens": 3000}, timeout=600)
+        self.assertEqual(route_hdr, "vision")
+        self.assertIn("237,50", answer)
+        self.assertIn("Müller", answer)
 
     def test_not_reachable_from_lan(self):
         try:

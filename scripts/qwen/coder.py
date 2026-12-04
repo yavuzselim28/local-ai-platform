@@ -1,4 +1,4 @@
-"""Coder bei Bedarf: startet den Coder-Server bei der ersten Coding-Anfrage, entlädt ihn nach Leerlauf.
+"""Modell bei Bedarf (Coder, Vision): startet den Server bei der ersten passenden Anfrage, entlädt ihn nach Leerlauf.
 
 Regeln für das Locking: unter dem Lock wird nur Zustand gelesen/geändert — gewartet (Start, Beenden)
 wird immer außerhalb, damit parallele Anfragen nicht blockieren. Ein Coder, den der Router nicht selbst
@@ -24,10 +24,11 @@ class Process(Protocol):
     def wait(self, timeout: float | None = None) -> int: ...
 
 
-class CoderManager:
+class OnDemandModel:
     def __init__(self, start_process: Callable[[], Process], is_up: Callable[[], bool], idle_seconds: float,
                  on_event: Callable[..., None] = lambda **_: None, clock: Callable[[], float] = time.time,
-                 start_timeout: float = 90, poll_interval: float = 1.0):
+                 start_timeout: float = 90, poll_interval: float = 1.0, label: str = "Coder", event: str = "coder"):
+        self.label, self._event = label, event
         self._start_process = start_process
         self._is_up = is_up
         self.idle_seconds = idle_seconds
@@ -67,8 +68,8 @@ class CoderManager:
             return True
         with self._lock:                      # nur entscheiden + starten, nicht warten
             if not self._owned_running():
-                log.info("▶️  Coder wird gestartet (erste Coding-Anfrage) …")
-                self._on_event(event="coder_start")
+                log.info("▶️  %s wird gestartet (erste passende Anfrage) …", self.label)
+                self._on_event(event=f"{self._event}_start")
                 self._proc = self._start_process()
             proc = self._proc
         deadline = self._clock() + self._start_timeout
@@ -78,7 +79,7 @@ class CoderManager:
             if proc.poll() is not None:
                 break
             time.sleep(self._poll_interval)
-        log.error("❌ Coder konnte nicht gestartet werden (siehe Coder-Log)")
+        log.error("❌ %s konnte nicht gestartet werden (siehe Log)", self.label)
         return False
 
     # ── Entladen ──────────────────────────────────────────────
@@ -99,8 +100,8 @@ class CoderManager:
             self._terminate(proc, reason)
 
     def _terminate(self, proc: Process, reason: str) -> None:
-        log.info("⏹  Coder wird beendet (%s) → Speicher frei", reason)
-        self._on_event(event="coder_stop", reason=reason)
+        log.info("⏹  %s wird beendet (%s) → Speicher frei", self.label, reason)
+        self._on_event(event=f"{self._event}_stop", reason=reason)
         proc.terminate()
         try:
             proc.wait(timeout=15)
@@ -115,4 +116,7 @@ class CoderManager:
                     self.maybe_unload()
                 except Exception:  # Watchdog darf nie sterben
                     log.exception("Watchdog-Fehler")
-        threading.Thread(target=loop, name="coder-watchdog", daemon=True).start()
+        threading.Thread(target=loop, name=f"{self._event}-watchdog", daemon=True).start()
+
+
+CoderManager = OnDemandModel   # alter Name (Tests, Importe)

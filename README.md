@@ -9,8 +9,8 @@
 
 ```
 Host (macOS, Apple Silicon)
-├── MLX model servers   → Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082)
-├── Router (:8083)      → OpenAI-compatible endpoint: qwen-auto / qwen-daily / qwen-coder
+├── MLX model servers   → Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082) + Qwen3.8-27B with vision (:8084)
+├── Router (:8083)      → OpenAI-compatible endpoint: qwen-auto / qwen-daily / qwen-coder / qwen-vision
 ├── MemPalace (:8765)   → long-term memory: past chats recalled and filed by the router
 └── Ops agents          → launchd: health checks, patching with rollback, release scout, reports
 
@@ -39,7 +39,7 @@ Cluster (docker-desktop)
 | Helm | Deploys Open WebUI (custom chart) |
 | NGINX Ingress | Ingress controller with local DNS via /etc/hosts |
 | ArgoCD | GitOps tool, kept patched by the ops agents |
-| MLX (mlx_lm.server, vllm-swift) | Local LLM inference on Apple Silicon |
+| MLX (mlx_lm.server, mlx_vlm.server, vllm-swift) | Local LLM inference on Apple Silicon (text + images) |
 | MemPalace | Local long-term memory (ChromaDB + multilingual EmbeddingGemma), MCP over HTTP |
 | Open WebUI | Chat UI in the cluster, connected to the host models via the router |
 | launchd | Schedules for the ops agents; keeps MemPalace and the Open WebUI port-forward running |
@@ -120,10 +120,14 @@ Models run natively on the host via MLX (Apple Silicon GPU, unified memory) — 
 |------|-------|------|--------|-------|
 | Daily | Qwen3.8-27B (MLX 4-bit) | 8081 | ~16GB | General questions, reasoning |
 | Coder | Qwen3-Coder-30B-A3B (MLX 4-bit) | 8082 | ~17GB | Code; MoE → fast |
+| Vision | Qwen3.8-27B (same checkpoint) on mlx_vlm.server | 8084 | ~16GB | Images: photos, screenshots, handwriting |
 | Alternative | Qwen3.8-27B on vllm-swift | 8000 | ~16GB | TurboQuant KV cache, batching (`ai-qwen-vllm`) |
 
-The router starts the coder on the first coding request and unloads it after 15 minutes idle,
-so most of the time only the daily model (~17GB) is resident.
+The router starts the coder on the first coding request and unloads it after 15 minutes idle, and the
+vision server on the first request with an image (unloaded after 10 minutes idle), so most of the time only
+the daily model (~17GB) is resident. mlx_lm.server is text-only (it drops the vision weights); images go to
+mlx_vlm.server, which serves the same Qwen3.8 checkpoint with its vision encoder. Images are scaled to at most
+4 megapixels (12 MP phone photo: 12 s instead of 54 s, same result).
 
 ### Router (:8083)
 
@@ -134,6 +138,7 @@ Open WebUI talks to one OpenAI-compatible endpoint that offers three models:
 | `qwen-auto` | Picks daily or coder per message |
 | `qwen-daily` | Always Qwen3.8-27B |
 | `qwen-coder` | Always Qwen3-Coder-30B |
+| `qwen-vision` | Qwen3.8-27B with vision. **Every request with an image goes here**, whatever model was picked |
 
 Routing is a fast keyword/pattern score — no model call. Strong signals (code fences, stack traces,
 file names, error names, language/tool names, "write a … function") send a message to the coder.
