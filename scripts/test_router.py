@@ -564,9 +564,26 @@ class TestThinkBudget(unittest.TestCase):
         self.assertNotIn("chat_template_kwargs", {k: v for k, v in second.items() if k != "chat_template_kwargs"})
         self.assertNotIn(TRIAGE_HINT, json.dumps(second, ensure_ascii=False))   # Anweisung nur in der Triage
 
-    def test_triage_is_off_by_default(self):
+    def test_triage_is_on_by_default(self):
         os.environ.pop("QWEN_AUTO_TRIAGE", None)
-        self.assertFalse(config.auto_triage())
+        self.assertTrue(config.auto_triage())
+
+    def test_safety_net_rules(self):
+        from qwen.policies import needs_care, triage_request
+        for q in ("Ist Warren Buffett noch am Leben?", "Wie steht der DAX heute?", "Was kostet der Ball, wenn beide 1,10 € "
+                  "kosten und der Schläger 1 € mehr?", "Wer ist aktuell Bundeskanzler?", "Wetter in Ingolstadt?"):
+            self.assertTrue(needs_care(q), q)
+        for q in ("Wer hat den Faust geschrieben?", "Erkläre mir künstliche Intelligenz", "Was bedeutet ASAP?",
+                  "Schreib eine E-Mail an meinen Vermieter wegen der Heizung."):
+            self.assertFalse(needs_care(q), q)
+        self.assertEqual(triage_request({"messages": [], "temperature": 0.6})["temperature"], 0.0)
+
+    def test_safety_net_reroutes_direct_answer(self):
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"
+        text, took, row = self.chat("qwen-auto", "Lebt er heute noch?")    # Triage sagt "direkt", Netz greift
+        self.assertEqual(row["triage"], "netz")
+        self.assertIn("Gedanke 0", text)                         # gründlicher Weg (denkt)
+        self.assertNotIn('"content": "Antwort"', text.split("Gedanke 0")[0])   # direkte Antwort nie gesendet
 
     def test_qwen_fast_never_thinks(self):
         text, took, row = self.chat("qwen-fast")

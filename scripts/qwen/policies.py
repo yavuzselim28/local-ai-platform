@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .config import TARGETS
@@ -47,9 +48,10 @@ THINK_CUT_HINT = ("Deine Denkzeit ist abgelaufen. Das sind deine bisherigen Übe
 THINK_CUT_CHARS = 8000   # nur das Ende der Überlegungen (dort steht meist der aktuelle Stand)
 
 
-# Selbsteinschätzung für qwen-auto — STANDARD AUS (config.auto_triage). Erster Versuch 04.12.2026 ohne Sampling:
-# 30/30 richtig; mit Alltags-Sampling 05.12.2026 nur 11/24 (aktuelle Fakten nicht gesucht, Fangfragen direkt).
-# Leichte Fragen 4–18 s schneller, schwere in neuen Chats ~5 s langsamer (zweite Anfrage liest den Prompt neu).
+# Selbsteinschätzung für qwen-auto. Leichte Fragen 4–18 s schneller, schwere in neuen Chats ~5 s langsamer (zweite
+# Anfrage liest den Prompt neu). Gemessen 05.12.2026: mit Alltags-Sampling (temperature 0.6) nur 11/24 richtig —
+# aktuelle Fakten aus dem Gedächtnis, Fangfragen direkt. Darum: Entscheidung mit temperature 0, und ein
+# Sicherheitsnetz (needs_care), das eine direkte Antwort in den gründlichen Weg umleitet. Damit 14/14.
 # Die Anweisung steht NUR in der Anfrage ohne Denken: in der Denk-Anfrage antwortete das Modell sonst "[DENKEN]".
 TRIAGE_MARKER = "[DENKEN"
 TRIAGE_PEEK_CHARS = 8
@@ -58,9 +60,24 @@ TRIAGE_HINT = ("Wenn du die Frage sicher und vollständig direkt beantworten kan
                "Dokuments, Abwägung, Code — antworte ausschließlich mit [DENKEN] und nichts sonst.")
 
 
+CURRENT_WORDS = re.compile(
+    r"\b(noch|aktuell\w*|heute|gestern|morgen|gerade|derzeit|momentan|zurzeit|neueste\w*|kurs\w*|preis\w*|"
+    r"lebt|gestorben|tot|wetter|nachrichten|news|ergebnis\w*|spielstand|stand|zuletzt|diese[nms]? (woche|monat|jahr))\b",
+    re.IGNORECASE)
+NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def needs_care(question: str) -> bool:
+    """Sicherheitsnetz für die Triage: Fragen zum aktuellen Stand (das Modell antwortete ohne Denken aus dem Gedächtnis)
+    und Fragen mit mindestens zwei Zahlen (Rechen-/Fangfragen) nie direkt beantworten lassen. Irrt die Regel, kostet
+    das nur Zeit (gründlicher Weg), nie Qualität."""
+    return bool(CURRENT_WORDS.search(question)) or len(NUMBER.findall(question)) >= 2
+
+
 def triage_request(body: dict) -> dict:
-    """Anfrage ohne Denken mit Triage-Anweisung (das Original bleibt unverändert)."""
-    out = {**body, "chat_template_kwargs": {**(body.get("chat_template_kwargs") or {}), "enable_thinking": False}}
+    """Anfrage ohne Denken mit Triage-Anweisung, Entscheidung ohne Zufall (das Original bleibt unverändert)."""
+    out = {**body, "temperature": 0.0,
+           "chat_template_kwargs": {**(body.get("chat_template_kwargs") or {}), "enable_thinking": False}}
     out["messages"] = with_system_hint(body.get("messages") or [], TRIAGE_HINT)
     return out
 

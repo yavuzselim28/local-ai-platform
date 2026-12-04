@@ -32,7 +32,9 @@ from .guard import (CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detec
                     reasoning_delta)
 from .memory import MemoryClient, memory_wanted, with_memories
 from .ocr import layout_parsing
-from .policies import TRIAGE_MARKER, TRIAGE_PEEK_CHARS, after_think_cut, prepare_request, triage_request
+from .policies import (TRIAGE_MARKER, TRIAGE_PEEK_CHARS, after_think_cut, needs_care, prepare_request,
+                       triage_request)
+from .routing import text_of
 from .priority import PrefillGate
 from .routing import choose_target
 from .stats import StatsWriter
@@ -132,6 +134,9 @@ class Handler(BaseHTTPRequestHandler):
             # Selbsteinschätzung (nur qwen-auto → Daily, gestreamt): erst ohne Denken fragen, ob Denken nötig ist
             triage = (triage_request(prepared.body) if how == "auto" and target == "daily" and stream and thinking
                       and config.auto_triage() else None)
+            last_user = next((text_of(m.get("content")) for m in reversed(body.get("messages") or [])
+                              if m.get("role") == "user"), "")
+            careful = needs_care(last_user)
             prep_s = round(time.time() - t0, 2)   # Gedächtnis-Suche + ggf. Modellstart, bevor das Modell rechnet
             waited = None
             if how == "aufgabe":
@@ -148,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
                         self.app.gate.leave()
                 try:
                     result = self._forward(target, prepared.body, stream, "on" if memory else "off", t0, first_token,
-                                           triage)
+                                           triage, careful)
                 finally:
                     first_token()
             answer = result.pop("answer")
@@ -219,7 +224,8 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _forward(self, target: str, body: dict, stream: bool, memory_state: str = "off",
-                 t0: float | None = None, on_first_token=None, triage_body: dict | None = None) -> dict:
+                 t0: float | None = None, on_first_token=None, triage_body: dict | None = None,
+                 careful: bool = False) -> dict:
         """Leitet weiter und gibt Statistikfelder plus den Antworttext ("answer") zurück. Fehler nach Beginn der
         Antwort beenden den Stream sauber (statt eine zweite HTTP-Antwort mitten in den Stream zu schreiben)."""
         # ttft_s: erstes sichtbares Token (auch Denktext), answer_s: erstes Antwort-Token — beide ab Eingang im Router
@@ -239,9 +245,12 @@ class Handler(BaseHTTPRequestHandler):
                               headers={"Content-Type": "application/json", "Authorization": "Bearer local"})
                 tresp = tconn.getresponse()
                 decision, buffered = self._triage_peek(tresp) if tresp.status == 200 else ("denken", [])
+                if decision == "direkt" and careful:   # Sicherheitsnetz: aktueller Stand / Zahlen → gründlich
+                    decision = "netz"
                 result["triage"] = decision
-                log.info("🧭 Triage: %s", "direkt (ohne Denken)" if decision == "direkt" else "denkt nach")
-                if decision == "direkt":
+                log.info("🧭 Triage: %s", {"direkt": "direkt (ohne Denken)", "werkzeug": "sucht/nutzt Werkzeug (ohne Denken)",
+                                           "netz": "Sicherheitsnetz → denkt nach", "denken": "denkt nach"}[decision])
+                if decision in ("direkt", "werkzeug"):
                     conn.close()
                     conn, resp, content_type = tconn, itertools.chain(buffered, tresp), tresp.getheader("Content-Type")
                     result["status"] = 200
@@ -349,7 +358,7 @@ class Handler(BaseHTTPRequestHandler):
             buffered.append(raw)
             line = raw.decode("utf-8", "replace")
             if first_token_kind(line) == "answer" and '"tool_calls"' in line:
-                return "direkt", buffered
+                return "werkzeug", buffered
             text += content_delta(line)
             if len(text.strip()) >= TRIAGE_PEEK_CHARS:
                 break
