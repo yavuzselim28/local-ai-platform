@@ -62,6 +62,18 @@ def first_token_kind(sse_line: str) -> str | None:
     return None
 
 
+def reasoning_delta(sse_line: str) -> str:
+    """Denktext eines SSE-'data:'-Events ('' für alles andere)."""
+    line = sse_line.strip()
+    if not line.startswith("data:") or line[5:].strip() in ("", "[DONE]"):
+        return ""
+    try:
+        delta = (json.loads(line[5:]).get("choices") or [{}])[0].get("delta") or {}
+        return delta.get("reasoning") or delta.get("reasoning_content") or ""
+    except (ValueError, AttributeError, IndexError):
+        return ""
+
+
 def content_delta(sse_line: str) -> str:
     """Text-Inhalt eines SSE-'data:'-Events ('' für alles andere)."""
     line = sse_line.strip()

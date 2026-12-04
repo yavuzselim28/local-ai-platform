@@ -190,12 +190,12 @@ class TestPrepareRequest(unittest.TestCase):
 
     def test_background_task_without_thinking(self):
         body = {"messages": [{"role": "user", "content": "### Task: Titel"}], "chat_template_kwargs": {"x": 1}}
-        out = prepare_request(body, "daily", background=True).body
+        out = prepare_request(body, "daily", thinking=False).body
         self.assertEqual(out["chat_template_kwargs"], {"enable_thinking": False, "x": 1})
         self.assertEqual(body["chat_template_kwargs"], {"x": 1})                    # Original unverändert
         self.assertNotIn("chat_template_kwargs", prepare_request({"messages": []}, "daily").body)   # Chats denken
         forced = prepare_request({"messages": [], "chat_template_kwargs": {"enable_thinking": True}}, "daily",
-                                 background=True)
+                                 thinking=False)
         self.assertTrue(forced.body["chat_template_kwargs"]["enable_thinking"])    # Client-Vorgabe gewinnt
 
     def test_client_sampling_wins(self):
@@ -445,6 +445,99 @@ class TestPrefillGate(unittest.TestCase):
         self.assertEqual(g.busy(), 1)
         g.leave(); g.leave()                          # nie negativ
         self.assertEqual(g.busy(), 0)
+
+
+# ── Denk-Budget und qwen-fast ──────────────────────────────────
+class FakeThinker:
+    """Nachgebildetes Daily: denkt endlos (Denktext alle 20 ms), außer enable_thinking=false → antwortet sofort."""
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        fake = self
+        self.bodies = []
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers()
+                self.wfile.write(b'{"data": []}')
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                fake.bodies.append(body)
+                self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+                ev = lambda d: ("data: " + json.dumps({"choices": [{"delta": d}]}) + "\n\n").encode()
+                try:
+                    if (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False:
+                        self.wfile.write(ev({"content": "Antwort"}) + b"data: [DONE]\n\n")
+                        return
+                    for i in range(200):
+                        self.wfile.write(ev({"reasoning": f"Gedanke {i}. "})); self.wfile.flush()
+                        time.sleep(0.02)
+                except OSError:
+                    pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, args=(0.02,), daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown(); self.srv.server_close()
+
+
+class TestThinkBudget(unittest.TestCase):
+    def setUp(self):
+        import dataclasses
+        from unittest import mock
+        from qwen.server import App, RouterServer
+        self.fake = FakeThinker()
+        self.tmp = tempfile.TemporaryDirectory()
+        patches = [mock.patch.dict(config.TARGETS, {"daily": dataclasses.replace(config.DAILY, port=self.fake.port)}),
+                   mock.patch.dict(os.environ, {"QWEN_THINK_BUDGET_S": "0.2"})]
+        for p in patches:
+            p.start(); self.addCleanup(p.stop)
+        self.stats = os.path.join(self.tmp.name, "s.jsonl")
+        self.router = RouterServer(("127.0.0.1", 0), App(stats=StatsWriter(self.stats, max_bytes=1_000_000)))
+        threading.Thread(target=self.router.serve_forever, args=(0.02,), daemon=True).start()
+
+    def tearDown(self):
+        self.router.shutdown(); self.router.server_close(); self.fake.close(); self.tmp.cleanup()
+
+    def chat(self, model):
+        import urllib.request
+        req = urllib.request.Request(f"http://127.0.0.1:{self.router.server_address[1]}/v1/chat/completions",
+                                     json.dumps({"model": model, "stream": True, "messages": [
+                                         {"role": "user", "content": "Eine Frage zum Nachdenken?"}]}).encode(),
+                                     {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
+        t0 = time.time()
+        text = urllib.request.urlopen(req, timeout=10).read().decode()
+        with open(self.stats) as f:
+            return text, time.time() - t0, json.loads(f.readlines()[-1])
+
+    def test_long_thinking_is_cut_and_answered_directly(self):
+        from qwen.policies import THINK_CUT_HINT
+        text, took, row = self.chat("qwen-auto")
+        self.assertLess(took, 2.0)                                # statt 4 s endlosem Denken
+        self.assertIn("Gedanke 0", text)                          # Denktext kam live beim Client an
+        self.assertIn('"content": "Antwort"', text)
+        self.assertEqual(len(self.fake.bodies), 2)
+        second = self.fake.bodies[1]
+        self.assertIs(second["chat_template_kwargs"]["enable_thinking"], False)
+        self.assertIn(THINK_CUT_HINT.split(".")[0], second["messages"][0]["content"])
+        self.assertIn("Gedanke 0", second["messages"][0]["content"])   # Überlegungen gehen nicht verloren
+        self.assertTrue(row["think_capped"])
+        self.assertNotIn("reasoning", row)                       # Denktext landet nicht in der Statistik
+        self.assertIsNotNone(row["answer_s"])
+
+    def test_qwen_fast_never_thinks(self):
+        text, took, row = self.chat("qwen-fast")
+        self.assertEqual(len(self.fake.bodies), 1)
+        self.assertIs(self.fake.bodies[0]["chat_template_kwargs"]["enable_thinking"], False)
+        self.assertIn('"content": "Antwort"', text)
+        self.assertNotIn("think_capped", row)
+        self.assertIn("qwen-fast", config.PUBLIC_MODELS)
 
 
 # ── Gedächtnis (MemPalace) ─────────────────────────────────────

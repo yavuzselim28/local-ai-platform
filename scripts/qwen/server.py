@@ -27,10 +27,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config
 from .coder import OnDemandModel
-from .guard import CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop, first_token_kind
+from .guard import (CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop, first_token_kind,
+                    reasoning_delta)
 from .memory import MemoryClient, memory_wanted, with_memories
 from .ocr import layout_parsing
-from .policies import prepare_request
+from .policies import after_think_cut, prepare_request
 from .priority import PrefillGate
 from .routing import choose_target
 from .stats import StatsWriter
@@ -118,7 +119,8 @@ class Handler(BaseHTTPRequestHandler):
                 held = None
             memory = self.app.memory if memory_wanted(self.headers) else None
             memories = memory.recall(body.get("messages") or []) if memory else []
-            prepared = prepare_request(body, target, config.coder_tools_enabled(), background=how == "aufgabe")
+            thinking = how != "aufgabe" and requested not in config.NO_THINKING_MODELS
+            prepared = prepare_request(body, target, config.coder_tools_enabled(), thinking=thinking)
             if memories:
                 prepared.body["messages"] = with_memories(prepared.body.get("messages") or [], memories)
             stream = bool(prepared.body.get("stream"))
@@ -236,7 +238,20 @@ class Handler(BaseHTTPRequestHandler):
             headers_sent = True
             if stream and resp.status == 200:
                 content, result["loop_guard"] = self._relay_stream(resp, target, body["model"], result, t0,
-                                                                   on_first_token)
+                                                                   on_first_token, config.think_budget_s())
+                if result.pop("think_cut", False):   # Denk-Budget erschöpft → ohne Denken direkt antworten lassen
+                    reasoning = result.pop("reasoning", "")
+                    log.warning("⏱  Denk-Budget (%.0f s) erschöpft bei %s → antwortet jetzt direkt (%d Zeichen Überlegungen)",
+                                config.think_budget_s(), target, len(reasoning))
+                    result["think_capped"] = True
+                    conn.close()   # erste Generierung stoppen
+                    conn = http.client.HTTPConnection(config.MODEL_HOST, config.TARGETS[target].port,
+                                                      timeout=config.UPSTREAM_TIMEOUT_S)
+                    conn.request("POST", "/v1/chat/completions", body=json.dumps(after_think_cut(body, reasoning)),
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer local"})
+                    more, result["loop_guard"] = self._relay_stream(conn.getresponse(), target, body["model"], result, t0)
+                    content += more
+                result.pop("reasoning", None)
                 result["answer"] = content
             else:
                 result["answer"] = self._relay_body(resp)
@@ -260,13 +275,26 @@ class Handler(BaseHTTPRequestHandler):
         return result
 
     def _relay_stream(self, resp, target: str, model: str, timing: dict | None = None,
-                      t0: float = 0.0, on_first_token=None) -> tuple[str, bool]:
+                      t0: float = 0.0, on_first_token=None, think_budget_s: float = 0.0) -> tuple[str, bool]:
+        """Reicht den Stream durch. Mit think_budget_s: Denkt das Modell länger, wird VOR dem Weiterreichen abgebrochen
+        (timing["think_cut"], timing["reasoning"]) — der Aufrufer lässt es dann ohne Denken antworten."""
         content, checked_at = "", 0
         timing = timing if timing is not None else {}
+        think_start, reasoning = None, ""
         for raw in resp:
+            line = raw.decode("utf-8", "replace")
+            if think_budget_s > 0 and timing.get("answer_s") is None:
+                piece = reasoning_delta(line)
+                if piece:
+                    think_start = think_start or time.time()
+                    reasoning += piece
+                    if time.time() - think_start > think_budget_s:
+                        self.wfile.flush()
+                        timing["think_cut"], timing["reasoning"] = True, reasoning
+                        return content, False
             self.wfile.write(raw)
             if timing.get("answer_s") is None:
-                kind = first_token_kind(raw.decode("utf-8", "replace"))
+                kind = first_token_kind(line)
                 if kind:
                     now = round(time.time() - t0, 2)
                     if timing.get("ttft_s") is None:
@@ -275,7 +303,7 @@ class Handler(BaseHTTPRequestHandler):
                             on_first_token()
                     if kind == "answer":
                         timing["answer_s"] = now
-            content += content_delta(raw.decode("utf-8", "replace"))
+            content += content_delta(line)
             if raw in (b"\n", b"\r\n"):  # Ende eines SSE-Events → flushen und prüfen
                 self.wfile.flush()
                 if len(content) - checked_at >= CHECK_EVERY:
