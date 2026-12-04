@@ -44,6 +44,16 @@ def mime_of(data: bytes) -> str:
     return "image/png"
 
 
+def strip_fence(text: str) -> str:
+    """Das Modell setzt die Abschrift manchmal in einen ```markdown-Block — der gehört nicht zum Dokument."""
+    t = text.strip()
+    if t.startswith("```"):
+        t = t.split("\n", 1)[1] if "\n" in t else ""
+        if t.rstrip().endswith("```"):
+            t = t.rstrip()[:-3]
+    return t.strip()
+
+
 def pdf_pages(data: bytes) -> list[dict]:
     """[{"page", "text"} | {"page", "image"}] über den Helfer im mlx-vlm-venv (pypdfium2)."""
     p = subprocess.run([VLM_PYTHON, PDF_HELPER, str(MAX_PAGES)], input=data, capture_output=True, timeout=300)
@@ -66,7 +76,7 @@ def transcribe(image_b64: str, mime: str) -> str:
         if resp.status != 200:
             raise RuntimeError(f"Bild-Modell: HTTP {resp.status} {raw[:200]!r}")
         text = json.loads(raw)["choices"][0]["message"].get("content") or ""
-        return text.split("</think>")[-1].strip()
+        return strip_fence(text.split("</think>")[-1])
     finally:
         conn.close()
 

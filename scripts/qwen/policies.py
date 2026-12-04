@@ -47,8 +47,9 @@ THINK_CUT_HINT = ("Deine Denkzeit ist abgelaufen. Das sind deine bisherigen Übe
 THINK_CUT_CHARS = 8000   # nur das Ende der Überlegungen (dort steht meist der aktuelle Stand)
 
 
-# Selbsteinschätzung für qwen-auto (Versuch 04.12.2026, 30 Fragen, 0 Fehlentscheidungen): leichte Fragen 4–18 s
-# schneller, schwere in neuen Chats ~5 s langsamer (zweite Anfrage liest den Prompt neu — Cache greift nicht).
+# Selbsteinschätzung für qwen-auto — STANDARD AUS (config.auto_triage). Erster Versuch 04.12.2026 ohne Sampling:
+# 30/30 richtig; mit Alltags-Sampling 05.12.2026 nur 11/24 (aktuelle Fakten nicht gesucht, Fangfragen direkt).
+# Leichte Fragen 4–18 s schneller, schwere in neuen Chats ~5 s langsamer (zweite Anfrage liest den Prompt neu).
 # Die Anweisung steht NUR in der Anfrage ohne Denken: in der Denk-Anfrage antwortete das Modell sonst "[DENKEN]".
 TRIAGE_MARKER = "[DENKEN"
 TRIAGE_PEEK_CHARS = 8

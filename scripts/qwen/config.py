@@ -83,8 +83,10 @@ MEMORY_URL = os.environ.get("QWEN_MEMORY_URL", "http://127.0.0.1:8765")
 
 # Laufzeit-Schalter (zur Aufrufzeit gelesen, damit Tests sie setzen können)
 def auto_triage() -> bool:
-    """QWEN_AUTO_TRIAGE=0 schaltet die Selbsteinschätzung von qwen-auto ab (dann denkt es immer)."""
-    return os.environ.get("QWEN_AUTO_TRIAGE", "1") != "0"
+    """QWEN_AUTO_TRIAGE=1 schaltet die Selbsteinschätzung von qwen-auto ein. Standard AUS seit 05.12.2026: Mit dem
+    Sampling aus dem Alltag (temperature 0.6) nur 11/24 richtige Entscheidungen — Fragen zum aktuellen Stand
+    (lebt X noch, DAX heute) aus dem Gedächtnis beantwortet statt gesucht, Fangfragen ohne Nachdenken."""
+    return os.environ.get("QWEN_AUTO_TRIAGE", "0") == "1"
 
 
 def think_budget_s() -> float:

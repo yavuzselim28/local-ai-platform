@@ -546,7 +546,7 @@ class TestThinkBudget(unittest.TestCase):
         self.assertIsNotNone(row["answer_s"])
 
     def test_triage_easy_question_answers_without_thinking(self):
-        os.environ["QWEN_AUTO_TRIAGE"] = "1"
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"   # Standard aus — hier ausdrücklich an
         text, took, row = self.chat("qwen-auto", "Hauptstadt von Australien?")
         self.assertEqual(len(self.fake.bodies), 1)                # nur die Anfrage ohne Denken
         self.assertIn('"content": "Antwort"', text)
@@ -563,6 +563,10 @@ class TestThinkBudget(unittest.TestCase):
         second = self.fake.bodies[1]
         self.assertNotIn("chat_template_kwargs", {k: v for k, v in second.items() if k != "chat_template_kwargs"})
         self.assertNotIn(TRIAGE_HINT, json.dumps(second, ensure_ascii=False))   # Anweisung nur in der Triage
+
+    def test_triage_is_off_by_default(self):
+        os.environ.pop("QWEN_AUTO_TRIAGE", None)
+        self.assertFalse(config.auto_triage())
 
     def test_qwen_fast_never_thinks(self):
         text, took, row = self.chat("qwen-fast")
@@ -766,6 +770,26 @@ class TestVision(unittest.TestCase):
 
 
 # ── Texterkennung für Open WebUI (/layout-parsing) ─────────────
+class TestPdfText(unittest.TestCase):
+    """Kaputte Textschichten (Schriften ohne Unicode-Zuordnung) müssen als Scan gelten — läuft im mlx-vlm-venv."""
+    def test_broken_text_layer_is_not_text(self):
+        import subprocess
+        from qwen.ocr import VLM_PYTHON
+        if not os.path.exists(VLM_PYTHON):
+            self.skipTest("mlx-vlm-venv fehlt")
+        code = ("import sys; sys.path.insert(0, 'qwen'); from pdf_pages import usable_text as u; "
+                "print(u('Mietvertrag zwischen Herrn Max Mustermann und Frau Erika Beispiel, Miete 850 Euro.'), "
+                "u(''.join(chr(i % 30 + 1) for i in range(300))), u('kurz'))")
+        out = subprocess.run([VLM_PYTHON, "-c", code], capture_output=True, text=True,
+                             cwd=os.path.dirname(os.path.abspath(__file__))).stdout.split()
+        self.assertEqual(out, ["True", "False", "False"])
+
+    def test_markdown_fence_is_removed(self):
+        from qwen.ocr import strip_fence
+        self.assertEqual(strip_fence("```markdown\n# Titel\nText\n```"), "# Titel\nText")
+        self.assertEqual(strip_fence("# Titel ohne Block"), "# Titel ohne Block")
+
+
 class TestOCR(unittest.TestCase):
     def run_ocr(self, payload, pages=None, vision_ok=True):
         import base64
