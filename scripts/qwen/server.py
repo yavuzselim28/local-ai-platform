@@ -134,9 +134,12 @@ class Handler(BaseHTTPRequestHandler):
             # Selbsteinschätzung (nur qwen-auto → Daily, gestreamt): erst ohne Denken fragen, ob Denken nötig ist
             triage = (triage_request(prepared.body) if how == "auto" and target == "daily" and stream and thinking
                       and config.auto_triage() else None)
-            last_user = next((text_of(m.get("content")) for m in reversed(body.get("messages") or [])
-                              if m.get("role") == "user"), "")
-            careful = needs_care(last_user)
+            msgs = body.get("messages") or []
+            last_user_i = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
+            # Liegen nach der Frage schon Werkzeug-Ergebnisse vor (Websuche), hat das Modell frische Daten → kein Netz
+            fresh_data = any(m.get("role") == "tool" for m in msgs[last_user_i + 1:])
+            careful = (last_user_i >= 0 and not fresh_data
+                       and needs_care(text_of(msgs[last_user_i].get("content"))))
             prep_s = round(time.time() - t0, 2)   # Gedächtnis-Suche + ggf. Modellstart, bevor das Modell rechnet
             waited = None
             if how == "aufgabe":

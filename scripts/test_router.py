@@ -578,6 +578,22 @@ class TestThinkBudget(unittest.TestCase):
             self.assertFalse(needs_care(q), q)
         self.assertEqual(triage_request({"messages": [], "temperature": 0.6})["temperature"], 0.0)
 
+    def test_safety_net_skipped_after_search_results(self):
+        import urllib.request
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"
+        msgs = [{"role": "user", "content": "Wie steht der DAX heute?"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function",
+                 "function": {"name": "search_web", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "1", "content": "DAX 24.100 Punkte"}]
+        req = urllib.request.Request(f"http://127.0.0.1:{self.router.server_address[1]}/v1/chat/completions",
+                                     json.dumps({"model": "qwen-auto", "stream": True, "messages": msgs}).encode(),
+                                     {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
+        text = urllib.request.urlopen(req, timeout=10).read().decode()
+        with open(self.stats) as f:
+            row = json.loads(f.readlines()[-1])
+        self.assertEqual(row["triage"], "direkt")               # Zusammenfassung der Suche: kein Umweg übers Denken
+        self.assertEqual(len(self.fake.bodies), 1)
+
     def test_safety_net_reroutes_direct_answer(self):
         os.environ["QWEN_AUTO_TRIAGE"] = "1"
         text, took, row = self.chat("qwen-auto", "Lebt er heute noch?")    # Triage sagt "direkt", Netz greift
