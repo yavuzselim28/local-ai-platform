@@ -38,6 +38,11 @@ def print_first_token(reqs):
         ans = [r["answer_s"] for r in group if r.get("answer_s") is not None]
         think = [r["answer_s"] - r["ttft_s"] for r in group if r.get("answer_s") is not None]
         print(f"{tgt:8} {len(group):6} {col(prep):>14} {col(first):>16} {col(ans):>15} {col(think):>14}")
+    tasks = [r["deferred_s"] for r in reqs if r.get("deferred_s") is not None]
+    held = [w for w in tasks if w > 2.0]   # mehr als die Schonfrist (1,5 s) → ein Chat hatte Vorrang
+    if tasks:
+        print(f"{DIM}Hintergrundaufgaben: {len(held)} von {len(tasks)} für einen Chat zurückgestellt"
+              + (f", Median {statistics.median(held):.1f} s" if held else "") + f"{RESET}")
 
 
 def main():

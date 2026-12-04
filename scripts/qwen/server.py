@@ -31,6 +31,7 @@ from .guard import CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect
 from .memory import MemoryClient, memory_wanted, with_memories
 from .ocr import layout_parsing
 from .policies import prepare_request
+from .priority import PrefillGate
 from .routing import choose_target
 from .stats import StatsWriter
 from .upstream import is_up, target_up
@@ -48,6 +49,7 @@ class App:
         return {"coder": self.coder, "vision": self.vision}.get(target)
     memory: MemoryClient | None = None
     started: float = field(default_factory=time.time)
+    gate: PrefillGate = field(default_factory=PrefillGate)   # Vorrang für Chats vor Hintergrundaufgaben
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -125,14 +127,31 @@ class Handler(BaseHTTPRequestHandler):
                      f", {prepared.tools_stripped} tools entfernt" if prepared.tools_stripped else "",
                      f", {len(memories)} Erinnerungen" if memories else "")
             prep_s = round(time.time() - t0, 2)   # Gedächtnis-Suche + ggf. Modellstart, bevor das Modell rechnet
-            result = self._forward(target, prepared.body, stream, "on" if memory else "off", t0)
+            waited = None
+            if how == "aufgabe":
+                waited = round(self.app.gate.wait_turn(), 2)
+                if waited > self.app.gate.grace_s + 0.5:
+                    log.info("⏸  Hintergrundaufgabe %.1f s zurückgestellt (Chat hatte Vorrang)", waited)
+                result = self._forward(target, prepared.body, stream, "on" if memory else "off", t0)
+            else:
+                self.app.gate.enter()
+                gate_open = [True]
+                def first_token() -> None:   # beim ersten Token (oder spätestens am Ende) Aufgaben freigeben
+                    if gate_open[0]:
+                        gate_open[0] = False
+                        self.app.gate.leave()
+                try:
+                    result = self._forward(target, prepared.body, stream, "on" if memory else "off", t0, first_token)
+                finally:
+                    first_token()
             answer = result.pop("answer")
             saved = bool(memory and result["status"] == 200 and not result["error"] and not result["loop_guard"]
                          and memory.remember(body.get("messages") or [], answer, target))
             self.app.stats.write(event="request", model=requested, target=target, how=how, stream=stream,
                                  msgs=len(body.get("messages") or []), tools_stripped=bool(prepared.tools_stripped),
                                  memory="on" if memory else "off", memory_hits=len(memories), memory_saved=saved,
-                                 seconds=round(time.time() - t0, 2), prep_s=prep_s, **result)
+                                 seconds=round(time.time() - t0, 2), prep_s=prep_s,
+                                 **({"deferred_s": waited} if waited is not None else {}), **result)
         finally:
             if held:
                 held.end()
@@ -193,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _forward(self, target: str, body: dict, stream: bool, memory_state: str = "off",
-                 t0: float | None = None) -> dict:
+                 t0: float | None = None, on_first_token=None) -> dict:
         """Leitet weiter und gibt Statistikfelder plus den Antworttext ("answer") zurück. Fehler nach Beginn der
         Antwort beenden den Stream sauber (statt eine zweite HTTP-Antwort mitten in den Stream zu schreiben)."""
         # ttft_s: erstes sichtbares Token (auch Denktext), answer_s: erstes Antwort-Token — beide ab Eingang im Router
@@ -216,7 +235,8 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             headers_sent = True
             if stream and resp.status == 200:
-                content, result["loop_guard"] = self._relay_stream(resp, target, body["model"], result, t0)
+                content, result["loop_guard"] = self._relay_stream(resp, target, body["model"], result, t0,
+                                                                   on_first_token)
                 result["answer"] = content
             else:
                 result["answer"] = self._relay_body(resp)
@@ -240,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
         return result
 
     def _relay_stream(self, resp, target: str, model: str, timing: dict | None = None,
-                      t0: float = 0.0) -> tuple[str, bool]:
+                      t0: float = 0.0, on_first_token=None) -> tuple[str, bool]:
         content, checked_at = "", 0
         timing = timing if timing is not None else {}
         for raw in resp:
@@ -251,6 +271,8 @@ class Handler(BaseHTTPRequestHandler):
                     now = round(time.time() - t0, 2)
                     if timing.get("ttft_s") is None:
                         timing["ttft_s"] = now
+                        if on_first_token:
+                            on_first_token()
                     if kind == "answer":
                         timing["answer_s"] = now
             content += content_delta(raw.decode("utf-8", "replace"))

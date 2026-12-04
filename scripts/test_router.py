@@ -414,6 +414,39 @@ class TestFirstToken(unittest.TestCase):
         self.assertIn(b"51", fake.wfile.getvalue())    # Stream wird unverändert durchgereicht
 
 
+# ── Vorrang für Chats vor Hintergrundaufgaben ──────────────────
+class TestPrefillGate(unittest.TestCase):
+    def test_task_waits_until_chat_has_first_token(self):
+        from qwen.priority import PrefillGate
+        g = PrefillGate(grace_s=0.05, max_wait_s=2)
+        g.enter()
+        threading.Timer(0.3, g.leave).start()        # Chat liefert nach 0,3 s das erste Token
+        waited = g.wait_turn()
+        self.assertGreaterEqual(waited, 0.28)
+        self.assertLess(waited, 1.0)
+
+    def test_task_waits_only_grace_when_idle(self):
+        from qwen.priority import PrefillGate
+        g = PrefillGate(grace_s=0.05, max_wait_s=2)
+        self.assertLess(g.wait_turn(), 0.2)
+
+    def test_chat_arriving_during_grace_gets_priority(self):
+        from qwen.priority import PrefillGate
+        g = PrefillGate(grace_s=0.1, max_wait_s=2)   # Open WebUI schickt die Aufgabe oft kurz VOR dem Chat
+        threading.Timer(0.02, g.enter).start()
+        threading.Timer(0.4, g.leave).start()
+        self.assertGreaterEqual(g.wait_turn(), 0.38)
+
+    def test_never_waits_longer_than_max(self):
+        from qwen.priority import PrefillGate
+        g = PrefillGate(grace_s=0.01, max_wait_s=0.2)
+        g.enter()                                     # Chat hängt → Titel kommt trotzdem
+        self.assertLess(g.wait_turn(), 0.4)
+        self.assertEqual(g.busy(), 1)
+        g.leave(); g.leave()                          # nie negativ
+        self.assertEqual(g.busy(), 0)
+
+
 # ── Gedächtnis (MemPalace) ─────────────────────────────────────
 class FakePalace:
     """Minimaler MemPalace-Ersatz: POST /mcp (tools/call) und GET /healthz, merkt sich alle Aufrufe."""
