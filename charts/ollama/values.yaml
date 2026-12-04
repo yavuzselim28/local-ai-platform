@@ -21,6 +21,8 @@ openWebui:
     # Texterkennung für gescannte PDFs und Bilder: Open WebUI liest PDFs sonst ohne OCR (Scan → leer).
     # "paddleocr_vl" gilt NUR für PDFs und Bilder; Word/Excel/… bleiben bei den eingebauten Loadern.
     # Der Qwen-Router bildet die Schnittstelle nach (POST /layout-parsing) und lässt das lokale Bild-Modell lesen.
+    # ⚠️ Open WebUI speichert diese Einstellungen in seiner DB (Tabelle config, rag.*) — ein dort gespeicherter Wert
+    # gewinnt gegen die Variable. Hier wirken sie nur bei frischer DB; sonst Admin → Einstellungen → Dokumente.
     CONTENT_EXTRACTION_ENGINE: "paddleocr_vl"
     PADDLEOCR_VL_BASE_URL: "http://10.254.254.254:8083"
     PADDLEOCR_VL_TOKEN: "local"   # Pflichtfeld in Open WebUI; der Router ist nur lokal erreichbar
