@@ -188,6 +188,16 @@ class TestPrepareRequest(unittest.TestCase):
         for k, v in config.DAILY.request_sampling.items():
             self.assertEqual(out[k], v)
 
+    def test_background_task_without_thinking(self):
+        body = {"messages": [{"role": "user", "content": "### Task: Titel"}], "chat_template_kwargs": {"x": 1}}
+        out = prepare_request(body, "daily", background=True).body
+        self.assertEqual(out["chat_template_kwargs"], {"enable_thinking": False, "x": 1})
+        self.assertEqual(body["chat_template_kwargs"], {"x": 1})                    # Original unverändert
+        self.assertNotIn("chat_template_kwargs", prepare_request({"messages": []}, "daily").body)   # Chats denken
+        forced = prepare_request({"messages": [], "chat_template_kwargs": {"enable_thinking": True}}, "daily",
+                                 background=True)
+        self.assertTrue(forced.body["chat_template_kwargs"]["enable_thinking"])    # Client-Vorgabe gewinnt
+
     def test_client_sampling_wins(self):
         out = prepare_request({"messages": [], "temperature": 0.1}, "coder").body
         self.assertEqual(out["temperature"], 0.1)

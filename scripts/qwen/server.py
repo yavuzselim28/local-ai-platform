@@ -116,7 +116,7 @@ class Handler(BaseHTTPRequestHandler):
                 held = None
             memory = self.app.memory if memory_wanted(self.headers) else None
             memories = memory.recall(body.get("messages") or []) if memory else []
-            prepared = prepare_request(body, target, config.coder_tools_enabled())
+            prepared = prepare_request(body, target, config.coder_tools_enabled(), background=how == "aufgabe")
             if memories:
                 prepared.body["messages"] = with_memories(prepared.body.get("messages") or [], memories)
             stream = bool(prepared.body.get("stream"))

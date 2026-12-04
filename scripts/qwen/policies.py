@@ -3,6 +3,8 @@
   - echte Modell-ID setzen (mlx_lm.server würde sonst ein fremdes Modell zusätzlich laden)
   - Sampling-Defaults des Ziels, nur wenn der Client nichts mitschickt
   - Vision: keine Tools (mlx_vlm.server)
+  - Hintergrundaufgaben von Open WebUI (Titel, Tags, Folgefragen): ohne Denken. Gemessen 04.12.2026: Titel mit
+    Denken 22,9 s / 376 Tokens, ohne 1,4 s / 17 Tokens, gleiches Ergebnis — mit Denken bremsten sie parallele Chats
   - Coder: Sprachhinweis (antwortet sonst oft Englisch) und nur Recherche-Tools durchlassen: Open WebUI schickt
     ~39 eingebaute Tools, der Coder rief daraus übereifrig z.B. create_tool auf (29.11.2026)
 """
@@ -40,12 +42,14 @@ def with_system_hint(messages: list[dict], hint: str) -> list[dict]:
     return [{"role": "system", "content": hint}] + msgs
 
 
-def prepare_request(body: dict, target: str, coder_tools: bool = False) -> Prepared:
+def prepare_request(body: dict, target: str, coder_tools: bool = False, background: bool = False) -> Prepared:
     """Gibt eine NEUE Anfrage zurück; das Original bleibt unverändert."""
     m = TARGETS[target]
     out = {**body, "model": m.hf_id}
     for k, v in m.request_sampling.items():
         out.setdefault(k, v)
+    if background:   # eine ausdrückliche Vorgabe des Clients (enable_thinking) bleibt bestehen
+        out["chat_template_kwargs"] = {"enable_thinking": False, **(body.get("chat_template_kwargs") or {})}
     stripped = 0
     if target == "vision":   # mlx_vlm.server: Open-WebUI-Tools nicht durchreichen (Bild-Chats ohne Werkzeuge)
         stripped = len(out.get("tools") or [])
