@@ -373,6 +373,37 @@ class TestStats(unittest.TestCase):
             self.assertIn("ts", rows[-1])
 
 
+# ── Zeit bis zum ersten Wort (ttft_s / answer_s) ───────────────
+class TestFirstToken(unittest.TestCase):
+    def sse(self, delta):
+        return ("data: " + json.dumps({"choices": [{"delta": delta}]}) + "\n").encode()
+
+    def test_kinds(self):
+        from qwen.guard import first_token_kind
+        self.assertEqual(first_token_kind(self.sse({"reasoning": "hm"}).decode()), "thinking")
+        self.assertEqual(first_token_kind(self.sse({"content": "Hallo"}).decode()), "answer")
+        self.assertEqual(first_token_kind(self.sse({"tool_calls": [{"index": 0}]}).decode()), "answer")
+        self.assertIsNone(first_token_kind(self.sse({"role": "assistant"}).decode()))
+        self.assertIsNone(first_token_kind("data: [DONE]"))
+
+    def test_relay_records_thinking_then_answer(self):
+        import io, time, types
+        from qwen.server import Handler
+        t0 = time.time()
+        class Slow:                          # Modell-Stream: Rolle → (0,1 s) Denken → (0,1 s) Antwort
+            def __iter__(self_):
+                yield self.sse({"role": "assistant"}); yield b"\n"
+                time.sleep(0.1); yield self.sse({"reasoning": "Überlege"}); yield b"\n"
+                time.sleep(0.1); yield self.sse({"content": "51"}); yield b"\n"
+        fake = types.SimpleNamespace(wfile=io.BytesIO())
+        timing = {"ttft_s": None, "answer_s": None}
+        content, loop = Handler._relay_stream(fake, Slow(), "daily", "m", timing, t0)
+        self.assertEqual(content, "51")
+        self.assertGreaterEqual(timing["ttft_s"], 0.09)
+        self.assertGreaterEqual(timing["answer_s"] - timing["ttft_s"], 0.09)
+        self.assertIn(b"51", fake.wfile.getvalue())    # Stream wird unverändert durchgereicht
+
+
 # ── Gedächtnis (MemPalace) ─────────────────────────────────────
 class FakePalace:
     """Minimaler MemPalace-Ersatz: POST /mcp (tools/call) und GET /healthz, merkt sich alle Aufrufe."""

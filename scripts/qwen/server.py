@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config
 from .coder import OnDemandModel
-from .guard import CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop
+from .guard import CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop, first_token_kind
 from .memory import MemoryClient, memory_wanted, with_memories
 from .ocr import layout_parsing
 from .policies import prepare_request
@@ -124,14 +124,15 @@ class Handler(BaseHTTPRequestHandler):
                      len(prepared.body.get("messages") or []), len(prepared.body.get("tools") or []),
                      f", {prepared.tools_stripped} tools entfernt" if prepared.tools_stripped else "",
                      f", {len(memories)} Erinnerungen" if memories else "")
-            result = self._forward(target, prepared.body, stream, "on" if memory else "off")
+            prep_s = round(time.time() - t0, 2)   # Gedächtnis-Suche + ggf. Modellstart, bevor das Modell rechnet
+            result = self._forward(target, prepared.body, stream, "on" if memory else "off", t0)
             answer = result.pop("answer")
             saved = bool(memory and result["status"] == 200 and not result["error"] and not result["loop_guard"]
                          and memory.remember(body.get("messages") or [], answer, target))
             self.app.stats.write(event="request", model=requested, target=target, how=how, stream=stream,
                                  msgs=len(body.get("messages") or []), tools_stripped=bool(prepared.tools_stripped),
                                  memory="on" if memory else "off", memory_hits=len(memories), memory_saved=saved,
-                                 seconds=round(time.time() - t0, 2), **result)
+                                 seconds=round(time.time() - t0, 2), prep_s=prep_s, **result)
         finally:
             if held:
                 held.end()
@@ -191,10 +192,14 @@ class Handler(BaseHTTPRequestHandler):
             return other
         return None
 
-    def _forward(self, target: str, body: dict, stream: bool, memory_state: str = "off") -> dict:
+    def _forward(self, target: str, body: dict, stream: bool, memory_state: str = "off",
+                 t0: float | None = None) -> dict:
         """Leitet weiter und gibt Statistikfelder plus den Antworttext ("answer") zurück. Fehler nach Beginn der
         Antwort beenden den Stream sauber (statt eine zweite HTTP-Antwort mitten in den Stream zu schreiben)."""
-        result = {"chars": 0, "loop_guard": False, "status": None, "error": None, "answer": ""}
+        # ttft_s: erstes sichtbares Token (auch Denktext), answer_s: erstes Antwort-Token — beide ab Eingang im Router
+        result = {"chars": 0, "loop_guard": False, "status": None, "error": None, "answer": "",
+                  "ttft_s": None, "answer_s": None}
+        t0 = t0 or time.time()
         headers_sent = False
         content = ""
         conn = http.client.HTTPConnection(config.MODEL_HOST, config.TARGETS[target].port,
@@ -211,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             headers_sent = True
             if stream and resp.status == 200:
-                content, result["loop_guard"] = self._relay_stream(resp, target, body["model"])
+                content, result["loop_guard"] = self._relay_stream(resp, target, body["model"], result, t0)
                 result["answer"] = content
             else:
                 result["answer"] = self._relay_body(resp)
@@ -234,10 +239,20 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()  # bei Client-Abbruch/Schleife auch die Verbindung zum Modell schließen → Generierung stoppt
         return result
 
-    def _relay_stream(self, resp, target: str, model: str) -> tuple[str, bool]:
+    def _relay_stream(self, resp, target: str, model: str, timing: dict | None = None,
+                      t0: float = 0.0) -> tuple[str, bool]:
         content, checked_at = "", 0
+        timing = timing if timing is not None else {}
         for raw in resp:
             self.wfile.write(raw)
+            if timing.get("answer_s") is None:
+                kind = first_token_kind(raw.decode("utf-8", "replace"))
+                if kind:
+                    now = round(time.time() - t0, 2)
+                    if timing.get("ttft_s") is None:
+                        timing["ttft_s"] = now
+                    if kind == "answer":
+                        timing["answer_s"] = now
             content += content_delta(raw.decode("utf-8", "replace"))
             if raw in (b"\n", b"\r\n"):  # Ende eines SSE-Events → flushen und prüfen
                 self.wfile.flush()

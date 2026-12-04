@@ -45,6 +45,23 @@ def closing_events(content_so_far: str, model: str, note: str) -> bytes:
     return b"".join(f"data: {json.dumps(e, ensure_ascii=False)}\n\n".encode() for e in events) + b"data: [DONE]\n\n"
 
 
+def first_token_kind(sse_line: str) -> str | None:
+    """"answer", "thinking" oder None — welche Art Token dieses SSE-Event trägt (für die Zeit bis zum ersten Wort).
+    Tool-Aufrufe zählen als Antwort: Auch sie sind das, worauf Open WebUI wartet."""
+    line = sse_line.strip()
+    if not line.startswith("data:") or line[5:].strip() in ("", "[DONE]"):
+        return None
+    try:
+        delta = (json.loads(line[5:]).get("choices") or [{}])[0].get("delta") or {}
+    except (ValueError, AttributeError, IndexError):
+        return None
+    if delta.get("content") or delta.get("tool_calls"):
+        return "answer"
+    if delta.get("reasoning") or delta.get("reasoning_content"):
+        return "thinking"
+    return None
+
+
 def content_delta(sse_line: str) -> str:
     """Text-Inhalt eines SSE-'data:'-Events ('' für alles andere)."""
     line = sse_line.strip()

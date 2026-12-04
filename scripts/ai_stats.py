@@ -12,6 +12,34 @@ from qwen.config import STATS_FILE as FILE  # noqa: E402
 BOLD, DIM, RESET, CYAN, GREEN, YELLOW = "\033[1m", "\033[2m", "\033[0m", "\033[36m", "\033[32m", "\033[33m"
 
 
+def pct(values, q):
+    """q-Quantil (0–1) ohne numpy; bei wenigen Werten der nächstliegende Wert."""
+    v = sorted(values)
+    return v[min(len(v) - 1, int(round(q * (len(v) - 1))))]
+
+
+def print_first_token(reqs):
+    """Zeit bis zum ersten Wort — nur deine gestreamten Chats (Hintergrundaufgaben ausgenommen), ab Eingang im Router.
+    Vorbereitung = Gedächtnis-Suche + ggf. Modellstart; Denken = erstes Token bis erstes Antwort-Token."""
+    rs = [r for r in reqs if r.get("ttft_s") is not None and r.get("how") != "aufgabe"]
+    if not rs:
+        print(f"\n{BOLD}Zeit bis zum ersten Wort{RESET}: {DIM}noch keine Messwerte (werden seit dem 04.12.2026 erfasst){RESET}")
+        return
+    print(f"\n{BOLD}Zeit bis zum ersten Wort{RESET} {DIM}(deine Chats, Median / 90 % schneller als){RESET}")
+    print(f"{'Modell':8} {'Chats':>6} {'Vorbereitung':>14} {'erstes Zeichen':>16} {'erste Antwort':>15} {'davon Denken':>14}")
+    by = defaultdict(list)
+    for r in rs:
+        by[r.get("target", "?")].append(r)
+    for tgt, group in sorted(by.items()):
+        def col(vals):
+            return f"{statistics.median(vals):5.1f}s / {pct(vals, 0.9):4.1f}s" if vals else f"{'–':>13}"
+        prep = [r["prep_s"] for r in group if r.get("prep_s") is not None]
+        first = [r["ttft_s"] for r in group]
+        ans = [r["answer_s"] for r in group if r.get("answer_s") is not None]
+        think = [r["answer_s"] - r["ttft_s"] for r in group if r.get("answer_s") is not None]
+        print(f"{tgt:8} {len(group):6} {col(prep):>14} {col(first):>16} {col(ans):>15} {col(think):>14}")
+
+
 def main():
     p = argparse.ArgumentParser(prog="ai-stats", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--days", type=float, default=7)
@@ -46,6 +74,8 @@ def main():
         color = CYAN if tgt == "daily" else YELLOW if tgt == "vision" else GREEN
         print(f"{color}{tgt:8}{RESET} {len(rs):8} {statistics.mean(secs):8.1f}s {statistics.median(secs):7.1f}s "
               f"{max(secs):7.1f}s {statistics.mean(chars):10.0f}")
+
+    print_first_token(reqs)
 
     how = Counter(r.get("how") for r in reqs)
     models = Counter(r.get("model") for r in reqs)
