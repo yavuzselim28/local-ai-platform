@@ -595,6 +595,21 @@ class TestOCR(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.run_ocr({"file": base64.b64encode(b"%PDF").decode(), "fileType": 0}, pages, vision_ok=False)
 
+    def test_parallel_pages_keep_order(self):
+        import base64, time
+        from qwen.ocr import layout_parsing
+        pages = [{"page": i, "image": str(i)} if i % 2 else {"page": i, "text": f"T{i}"} for i in range(1, 9)]
+        def slow_read(img, mime):          # spätere Seiten werden früher fertig
+            time.sleep(0.02 * (9 - int(img)))
+            return f"S{img}"
+        t0 = time.time()
+        answer, info = layout_parsing({"file": base64.b64encode(b"%PDF").decode()}, lambda: True,
+                                      split_pdf=lambda d: pages, read_image=slow_read)
+        texts = [r["markdown"]["text"] for r in answer["result"]["layoutParsingResults"]]
+        self.assertEqual(texts, ["S1", "T2", "S3", "T4", "S5", "T6", "S7", "T8"])
+        self.assertEqual(info, {"pages": 8, "ocr_pages": 4})
+        self.assertLess(time.time() - t0, 0.3)   # nacheinander wären es 0,32 s
+
     def test_empty_file_rejected(self):
         with self.assertRaises(ValueError):
             self.run_ocr({"file": "", "fileType": 0})

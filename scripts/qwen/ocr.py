@@ -17,6 +17,7 @@ import http.client
 import json
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 from .config import MODEL_HOST, VISION
@@ -24,7 +25,11 @@ from .config import MODEL_HOST, VISION
 VLM_PYTHON = os.path.expanduser("~/.local/pipx/venvs/mlx-vlm/bin/python")
 PDF_HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pdf_pages.py")
 MAX_PAGES = 50
-PAGE_TIMEOUT_S = 300
+PAGE_TIMEOUT_S = 600
+# Seiten gleichzeitig abschreiben: Das Schreiben (Token für Token) ist durch die Speicherbandbreite begrenzt, nicht
+# durch Rechenleistung — mlx-vlm bündelt parallele Anfragen. Gemessen 04.12.2026, dichte Vertragsseite:
+# 1 Seite 37 s, 4 parallel 16 s pro Seite, gleiche Genauigkeit.
+PARALLEL_PAGES = 4
 PROMPT = ("Transkribiere den gesamten Text auf diesem Bild exakt und vollständig als Markdown — gedruckt und "
           "handschriftlich, in der Originalsprache. Überschriften, Listen und Tabellen als Markdown, Unterschriften "
           "und Stempel als [Unterschrift] bzw. [Stempel: Text], Datumsangaben genau übernehmen. Nichts zusammenfassen, "
@@ -77,15 +82,12 @@ def layout_parsing(payload: dict, ensure_vision: Callable[[], bool],
         pages = [{"page": 1, "image": base64.b64encode(data).decode(), "mime": mime_of(data)}]
     else:
         pages = split_pdf(data)
-    results, ocr_pages = [], 0
-    for p in pages:
-        if "text" in p:
-            text = p["text"]
-        else:
-            if not ensure_vision():
-                raise RuntimeError("Bild-Modell startet nicht — Log: ~/Library/Logs/mlxvlm-vision.log")
-            text = read_image(p["image"], p.get("mime", "image/png"))
-            ocr_pages += 1
-        results.append({"markdown": {"text": text}})
+    scans = [p for p in pages if "text" not in p]
+    if scans and not ensure_vision():
+        raise RuntimeError("Bild-Modell startet nicht — Log: ~/Library/Logs/mlxvlm-vision.log")
+    with ThreadPoolExecutor(max_workers=PARALLEL_PAGES) as pool:   # map() hält die Seitenreihenfolge ein
+        read = list(pool.map(lambda p: read_image(p["image"], p.get("mime", "image/png")), scans))
+    texts = iter(read)
+    results = [{"markdown": {"text": p["text"] if "text" in p else next(texts)}} for p in pages]
     return ({"errorCode": 0, "result": {"layoutParsingResults": results}},
-            {"pages": len(pages), "ocr_pages": ocr_pages})
+            {"pages": len(pages), "ocr_pages": len(scans)})

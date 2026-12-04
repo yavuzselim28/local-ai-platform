@@ -14,7 +14,8 @@ import sys
 import pypdfium2 as pdfium
 
 MIN_TEXT_CHARS = 40          # weniger Zeichen in der Textschicht → Seite gilt als Scan
-RENDER_DPI = 200             # A4 bei 200 dpi ≈ 1650×2340 (3,9 MP) — passt unter das 4-MP-Limit des Bild-Servers
+RENDER_DPI = 150             # A4 ≈ 1240×1750 (2,2 MP). Gemessen 04.12.2026: gleiche Genauigkeit wie 200 dpi,
+                             # aber halb so lange zum "Ansehen" (6 statt 13 s pro dichter Vertragsseite)
 MAX_PIXELS = 4 * 1024 * 1024
 
 
