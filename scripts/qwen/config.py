@@ -54,6 +54,9 @@ PUBLIC_MODELS: dict[str, tuple[str | None, str]] = {
     "qwen-fast": ("daily", "Qwen3.8-27B ohne Nachdenken — schnelle Antworten auf einfache Fragen"),
 }
 NO_THINKING_MODELS = frozenset({"qwen-fast"})
+# Nicht in der Auswahl von Open WebUI, aber weiter nutzbar (Ops-Agenten, alte Chats, Tests): qwen-auto übernimmt
+# Bilder (→ Vision) und denkt bei Bedarf selbst (Triage) — seit 04.12.2026
+HIDDEN_MODELS = frozenset({"qwen-daily", "qwen-vision"})
 
 # Netzwerk: Modelle nur lokal; Router lokal + Loopback-Alias (darüber kommt Open WebUI aus dem Cluster).
 # Bewusst NICHT 0.0.0.0 — der Router hat keine Authentifizierung.
@@ -79,6 +82,11 @@ MEMORY_URL = os.environ.get("QWEN_MEMORY_URL", "http://127.0.0.1:8765")
 
 
 # Laufzeit-Schalter (zur Aufrufzeit gelesen, damit Tests sie setzen können)
+def auto_triage() -> bool:
+    """QWEN_AUTO_TRIAGE=0 schaltet die Selbsteinschätzung von qwen-auto ab (dann denkt es immer)."""
+    return os.environ.get("QWEN_AUTO_TRIAGE", "1") != "0"
+
+
 def think_budget_s() -> float:
     """Denk-Budget für gestreamte Chats (QWEN_THINK_BUDGET_S, Standard 60 s, 0 = aus): Denkt das Modell länger,
     bricht der Router das Denken ab und lässt es mit den bisherigen Überlegungen direkt antworten."""

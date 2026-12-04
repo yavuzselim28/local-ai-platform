@@ -38,6 +38,10 @@ def print_first_token(reqs):
         ans = [r["answer_s"] for r in group if r.get("answer_s") is not None]
         think = [r["answer_s"] - r["ttft_s"] for r in group if r.get("answer_s") is not None]
         print(f"{tgt:8} {len(group):6} {col(prep):>14} {col(first):>16} {col(ans):>15} {col(think):>14}")
+    tri = Counter(r["triage"] for r in reqs if r.get("triage"))
+    if tri:
+        print(f"{DIM}qwen-auto Selbsteinschätzung: {tri.get('direkt', 0)}× direkt geantwortet, "
+              f"{tri.get('denken', 0)}× nachgedacht{RESET}")
     capped = [r for r in reqs if r.get("think_capped")]
     if capped:
         print(f"{DIM}Denk-Budget gegriffen: {len(capped)}× (Denken abgebrochen, direkt geantwortet){RESET}")

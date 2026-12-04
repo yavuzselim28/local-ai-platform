@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import http.client
+import itertools
 import json
 import logging
 import os
@@ -31,7 +32,7 @@ from .guard import (CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detec
                     reasoning_delta)
 from .memory import MemoryClient, memory_wanted, with_memories
 from .ocr import layout_parsing
-from .policies import after_think_cut, prepare_request
+from .policies import TRIAGE_MARKER, TRIAGE_PEEK_CHARS, after_think_cut, prepare_request, triage_request
 from .priority import PrefillGate
 from .routing import choose_target
 from .stats import StatsWriter
@@ -79,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
             now = int(time.time())
             self.send_json(200, {"object": "list", "data": [
                 {"id": mid, "object": "model", "created": now, "owned_by": "local", "meta": {"description": desc}}
-                for mid, (_, desc) in config.PUBLIC_MODELS.items()]})
+                for mid, (_, desc) in config.PUBLIC_MODELS.items() if mid not in config.HIDDEN_MODELS]})
         elif path in ("/health", ""):
             coder, vision, memory = self.app.coder, self.app.vision, self.app.memory
             self.send_json(200, {"daily": is_up(config.DAILY.port), "coder": is_up(config.CODER.port),
@@ -128,6 +129,9 @@ class Handler(BaseHTTPRequestHandler):
                      len(prepared.body.get("messages") or []), len(prepared.body.get("tools") or []),
                      f", {prepared.tools_stripped} tools entfernt" if prepared.tools_stripped else "",
                      f", {len(memories)} Erinnerungen" if memories else "")
+            # Selbsteinschätzung (nur qwen-auto → Daily, gestreamt): erst ohne Denken fragen, ob Denken nötig ist
+            triage = (triage_request(prepared.body) if how == "auto" and target == "daily" and stream and thinking
+                      and config.auto_triage() else None)
             prep_s = round(time.time() - t0, 2)   # Gedächtnis-Suche + ggf. Modellstart, bevor das Modell rechnet
             waited = None
             if how == "aufgabe":
@@ -143,7 +147,8 @@ class Handler(BaseHTTPRequestHandler):
                         gate_open[0] = False
                         self.app.gate.leave()
                 try:
-                    result = self._forward(target, prepared.body, stream, "on" if memory else "off", t0, first_token)
+                    result = self._forward(target, prepared.body, stream, "on" if memory else "off", t0, first_token,
+                                           triage)
                 finally:
                     first_token()
             answer = result.pop("answer")
@@ -214,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _forward(self, target: str, body: dict, stream: bool, memory_state: str = "off",
-                 t0: float | None = None, on_first_token=None) -> dict:
+                 t0: float | None = None, on_first_token=None, triage_body: dict | None = None) -> dict:
         """Leitet weiter und gibt Statistikfelder plus den Antworttext ("answer") zurück. Fehler nach Beginn der
         Antwort beenden den Stream sauber (statt eine zweite HTTP-Antwort mitten in den Stream zu schreiben)."""
         # ttft_s: erstes sichtbares Token (auch Denktext), answer_s: erstes Antwort-Token — beide ab Eingang im Router
@@ -226,17 +231,35 @@ class Handler(BaseHTTPRequestHandler):
         conn = http.client.HTTPConnection(config.MODEL_HOST, config.TARGETS[target].port,
                                           timeout=config.UPSTREAM_TIMEOUT_S)
         try:
-            conn.request("POST", "/v1/chat/completions", body=json.dumps(body),
-                         headers={"Content-Type": "application/json", "Authorization": "Bearer local"})
-            resp = conn.getresponse()
-            result["status"] = resp.status
-            self.send_response(resp.status)
-            self.send_header("Content-Type", resp.getheader("Content-Type", "application/json"))
+            resp = content_type = None
+            if triage_body is not None:   # erst ohne Denken: antwortet direkt oder meldet "[DENKEN]"
+                tconn = http.client.HTTPConnection(config.MODEL_HOST, config.TARGETS[target].port,
+                                                   timeout=config.UPSTREAM_TIMEOUT_S)
+                tconn.request("POST", "/v1/chat/completions", body=json.dumps(triage_body),
+                              headers={"Content-Type": "application/json", "Authorization": "Bearer local"})
+                tresp = tconn.getresponse()
+                decision, buffered = self._triage_peek(tresp) if tresp.status == 200 else ("denken", [])
+                result["triage"] = decision
+                log.info("🧭 Triage: %s", "direkt (ohne Denken)" if decision == "direkt" else "denkt nach")
+                if decision == "direkt":
+                    conn.close()
+                    conn, resp, content_type = tconn, itertools.chain(buffered, tresp), tresp.getheader("Content-Type")
+                    result["status"] = 200
+                else:
+                    tconn.close()   # Generierung stoppen; gleiche Frage mit Denken
+            if resp is None:
+                conn.request("POST", "/v1/chat/completions", body=json.dumps(body),
+                             headers={"Content-Type": "application/json", "Authorization": "Bearer local"})
+                resp = conn.getresponse()
+                result["status"] = resp.status
+                content_type = resp.getheader("Content-Type", "application/json")
+            self.send_response(result["status"])
+            self.send_header("Content-Type", content_type or "text/event-stream")
             self.send_header("X-Qwen-Route", target)
             self.send_header("X-Qwen-Memory", memory_state)   # zeigt, ob Gedächtnis für diese Anfrage aktiv war
             self.end_headers()
             headers_sent = True
-            if stream and resp.status == 200:
+            if stream and result["status"] == 200:
                 content, result["loop_guard"] = self._relay_stream(resp, target, body["model"], result, t0,
                                                                    on_first_token, config.think_budget_s())
                 if result.pop("think_cut", False):   # Denk-Budget erschöpft → ohne Denken direkt antworten lassen
@@ -316,6 +339,21 @@ class Handler(BaseHTTPRequestHandler):
                         return content, True
         self.wfile.flush()
         return content, False
+
+    @staticmethod
+    def _triage_peek(resp) -> tuple[str, list[bytes]]:
+        """Liest den Anfang der Antwort ohne Denken, bis feststeht: direkte Antwort (auch Tool-Aufruf) oder "[DENKEN]".
+        Gibt die Entscheidung und die schon gelesenen Zeilen zurück (werden bei "direkt" unverändert weitergereicht)."""
+        buffered, text = [], ""
+        for raw in resp:
+            buffered.append(raw)
+            line = raw.decode("utf-8", "replace")
+            if first_token_kind(line) == "answer" and '"tool_calls"' in line:
+                return "direkt", buffered
+            text += content_delta(line)
+            if len(text.strip()) >= TRIAGE_PEEK_CHARS:
+                break
+        return ("denken" if text.lstrip().startswith(TRIAGE_MARKER) else "direkt"), buffered
 
     def _relay_body(self, resp) -> str:
         chunks = []

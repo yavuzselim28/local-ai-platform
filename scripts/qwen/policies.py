@@ -47,6 +47,23 @@ THINK_CUT_HINT = ("Deine Denkzeit ist abgelaufen. Das sind deine bisherigen Übe
 THINK_CUT_CHARS = 8000   # nur das Ende der Überlegungen (dort steht meist der aktuelle Stand)
 
 
+# Selbsteinschätzung für qwen-auto (Versuch 04.12.2026, 30 Fragen, 0 Fehlentscheidungen): leichte Fragen 4–18 s
+# schneller, schwere in neuen Chats ~5 s langsamer (zweite Anfrage liest den Prompt neu — Cache greift nicht).
+# Die Anweisung steht NUR in der Anfrage ohne Denken: in der Denk-Anfrage antwortete das Modell sonst "[DENKEN]".
+TRIAGE_MARKER = "[DENKEN"
+TRIAGE_PEEK_CHARS = 8
+TRIAGE_HINT = ("Wenn du die Frage sicher und vollständig direkt beantworten kannst, antworte direkt. Wenn sie "
+               "Nachdenken braucht — Rechnung mit mehreren Schritten, Logik, Fangfrage, Analyse eines Textes oder "
+               "Dokuments, Abwägung, Code — antworte ausschließlich mit [DENKEN] und nichts sonst.")
+
+
+def triage_request(body: dict) -> dict:
+    """Anfrage ohne Denken mit Triage-Anweisung (das Original bleibt unverändert)."""
+    out = {**body, "chat_template_kwargs": {**(body.get("chat_template_kwargs") or {}), "enable_thinking": False}}
+    out["messages"] = with_system_hint(body.get("messages") or [], TRIAGE_HINT)
+    return out
+
+
 def after_think_cut(body: dict, reasoning: str) -> dict:
     """Zweite Anfrage nach abgebrochenem Denken: gleiche Frage, ohne Denken, Überlegungen als System-Hinweis."""
     out = {**body, "chat_template_kwargs": {**(body.get("chat_template_kwargs") or {}), "enable_thinking": False}}

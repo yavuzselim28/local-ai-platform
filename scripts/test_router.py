@@ -479,6 +479,12 @@ class FakeThinker:
                 ev = lambda d: ("data: " + json.dumps({"choices": [{"delta": d}]}) + "\n\n").encode()
                 try:
                     if (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False:
+                        system = body["messages"][0]["content"] if body["messages"][0]["role"] == "system" else ""
+                        hard = "schwer" in body["messages"][-1]["content"]
+                        if "[DENKEN]" in system and hard:            # Triage: braucht Nachdenken
+                            self.wfile.write(ev({"content": "[DEN"})); self.wfile.flush()
+                            self.wfile.write(ev({"content": "KEN]"}) + b"data: [DONE]\n\n")
+                            return
                         self.wfile.write(ev({"content": "Antwort"}) + b"data: [DONE]\n\n")
                         return
                     for i in range(200):
@@ -503,7 +509,7 @@ class TestThinkBudget(unittest.TestCase):
         self.fake = FakeThinker()
         self.tmp = tempfile.TemporaryDirectory()
         patches = [mock.patch.dict(config.TARGETS, {"daily": dataclasses.replace(config.DAILY, port=self.fake.port)}),
-                   mock.patch.dict(os.environ, {"QWEN_THINK_BUDGET_S": "0.2"})]
+                   mock.patch.dict(os.environ, {"QWEN_THINK_BUDGET_S": "0.2", "QWEN_AUTO_TRIAGE": "0"})]
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         self.stats = os.path.join(self.tmp.name, "s.jsonl")
@@ -513,11 +519,11 @@ class TestThinkBudget(unittest.TestCase):
     def tearDown(self):
         self.router.shutdown(); self.router.server_close(); self.fake.close(); self.tmp.cleanup()
 
-    def chat(self, model):
+    def chat(self, model, question="Eine Frage zum Nachdenken?"):
         import urllib.request
         req = urllib.request.Request(f"http://127.0.0.1:{self.router.server_address[1]}/v1/chat/completions",
                                      json.dumps({"model": model, "stream": True, "messages": [
-                                         {"role": "user", "content": "Eine Frage zum Nachdenken?"}]}).encode(),
+                                         {"role": "user", "content": question}]}).encode(),
                                      {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
         t0 = time.time()
         text = urllib.request.urlopen(req, timeout=10).read().decode()
@@ -539,6 +545,25 @@ class TestThinkBudget(unittest.TestCase):
         self.assertNotIn("reasoning", row)                       # Denktext landet nicht in der Statistik
         self.assertIsNotNone(row["answer_s"])
 
+    def test_triage_easy_question_answers_without_thinking(self):
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"
+        text, took, row = self.chat("qwen-auto", "Hauptstadt von Australien?")
+        self.assertEqual(len(self.fake.bodies), 1)                # nur die Anfrage ohne Denken
+        self.assertIn('"content": "Antwort"', text)
+        self.assertEqual(row["triage"], "direkt")
+        self.assertLess(took, 1.0)
+
+    def test_triage_hard_question_thinks_without_hint(self):
+        from qwen.policies import TRIAGE_HINT
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"
+        text, took, row = self.chat("qwen-auto", "Eine schwere Rechnung?")
+        self.assertEqual(row["triage"], "denken")
+        self.assertNotIn("DENKEN", text)                          # die Markierung erreicht den Chat nie
+        self.assertIn("Gedanke 0", text)                          # zweite Anfrage denkt (hier mit Budget-Abbruch)
+        second = self.fake.bodies[1]
+        self.assertNotIn("chat_template_kwargs", {k: v for k, v in second.items() if k != "chat_template_kwargs"})
+        self.assertNotIn(TRIAGE_HINT, json.dumps(second, ensure_ascii=False))   # Anweisung nur in der Triage
+
     def test_qwen_fast_never_thinks(self):
         text, took, row = self.chat("qwen-fast")
         self.assertEqual(len(self.fake.bodies), 1)
@@ -546,6 +571,9 @@ class TestThinkBudget(unittest.TestCase):
         self.assertIn('"content": "Antwort"', text)
         self.assertNotIn("think_capped", row)
         self.assertIn("qwen-fast", config.PUBLIC_MODELS)
+        import urllib.request
+        listed = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.router.server_address[1]}/v1/models"))
+        self.assertEqual([m["id"] for m in listed["data"]], ["qwen-auto", "qwen-coder", "qwen-fast"])
 
 
 # ── Gedächtnis (MemPalace) ─────────────────────────────────────
