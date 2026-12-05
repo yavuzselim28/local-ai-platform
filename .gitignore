@@ -24,3 +24,7 @@ __pycache__/
 # Ops-Agenten: Laufzeitdaten
 ops/state/
 ops/reports/
+
+# Persönliche Kontextdateien für KI-Assistenten — nur lokal (Kopie: ~/mac-setup-private)
+SYSTEM_CONTEXT.md
+MLX_CONTEXT.md
