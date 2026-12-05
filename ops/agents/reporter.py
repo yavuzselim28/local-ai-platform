@@ -47,6 +47,7 @@ def ai_summary(results: list[Result]) -> str | None:
     prompt = ("Du bist der Ops-Reporter für ein lokales Mac-Setup (Kubernetes in Docker Desktop, lokale "
               "KI-Modelle). Fasse die folgenden Messergebnisse in 2–4 kurzen deutschen Sätzen zusammen: "
               "Was ist wichtig, was sollte der Nutzer tun? Erfinde nichts, nenne nur, was in den Daten steht. "
+              "\"actions\" hat der Agent bereits ausgeführt — nenne sie als erledigt, nie als Aufgabe für den Nutzer. "
               "Wenn nichts Auffälliges dabei ist, sag das in einem Satz.\n\nDaten (nur Auffälligkeiten):\n" + facts)
     resp = http_json(f"{ROUTER}/v1/chat/completions", timeout=180, headers=NO_MEMORY, data={
         "model": "qwen-daily", "max_tokens": 2000, "messages": [{"role": "user", "content": prompt}]})

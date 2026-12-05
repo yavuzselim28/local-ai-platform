@@ -18,6 +18,22 @@ SWAP_WARN_GB = 4
 BAD_REASONS = {"CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "CreateContainerConfigError", "OOMKilled"}
 
 
+
+def last_exit(statuses: list[dict]) -> str:
+    """Reason and age of the last container exit, e.g. " (OOMKilled, vor 34 h)" — a restart counted now may be old."""
+    from datetime import datetime, timezone
+    for c in statuses:
+        t = (c.get("lastState") or {}).get("terminated") or {}
+        if t.get("finishedAt"):
+            try:
+                age = datetime.now(timezone.utc) - datetime.fromisoformat(t["finishedAt"].replace("Z", "+00:00"))
+            except ValueError:
+                return f" ({t.get('reason') or 'beendet'})"
+            h = age.total_seconds() / 3600
+            when = f"vor {h:.0f} h" if h >= 1 else f"vor {age.total_seconds() / 60:.0f} min"
+            return f" ({t.get('reason') or 'beendet'}, {when})"
+    return ""
+
 def check_docker_k8s(r: Result) -> bool:
     rc, out = run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=10)
     if rc != 0:
@@ -58,7 +74,7 @@ def check_pods(r: Result) -> None:
         elif not_ready:
             problems.append(f"{key}: Container nicht bereit ({', '.join(not_ready)})")
         if key in prev and restarts > prev[key]:
-            new_restarts.append(f"{key} +{restarts - prev[key]}")
+            new_restarts.append(f"{key} +{restarts - prev[key]}{last_exit(statuses)}")
     save_state("restarts", now)
     if problems:
         r.add("Kubernetes", "Pods", FAIL, "; ".join(problems))
@@ -157,8 +173,11 @@ def check_remote(r: Result) -> None:
     elif auth:
         r.add("KI-Stack", "Anmeldung", OK, "Open WebUI mit Anmeldung")
     st = ai_remote.status()
-    if not ai_remote.serving(st):
-        r.add("KI-Stack", "Handy-Zugriff", INFO, "aus (ai-remote on)")
+    on = ai_remote.serving(st)
+    if on is None:
+        r.add("KI-Stack", "Handy-Zugriff", INFO, "Zustand unklar — Tailscale antwortete nicht (z. B. direkt nach dem Aufwachen)")
+    elif not on:
+        r.add("KI-Stack", "Handy-Zugriff", INFO, "ausgeschaltet — einschalten mit dem Befehl ai-remote on")
     elif st.get("BackendState") != "Running":
         r.add("KI-Stack", "Handy-Zugriff", WARN, f"Freigabe an, aber Tailscale {st.get('BackendState') or 'aus'}")
     else:

@@ -59,11 +59,11 @@ def url(st: dict) -> str:
     return f"https://{hostname(st)}:{PORT}"
 
 
-def serving(st: dict) -> bool:
-    """True if a serve share points to Open WebUI."""
+def serving(st: dict) -> bool | None:
+    """True if a serve share points to Open WebUI, None if Tailscale doesn't answer (e.g. right after wake-up)."""
     rc, out = ts("serve", "status", "--json")
     if rc != 0 or not out.startswith("{"):
-        return False
+        return None
     return f":{PORT}" in out and (TARGET in out or "127.0.0.1:3000" in out)
 
 
@@ -112,13 +112,14 @@ def show() -> int:
     host = hostname(st)
     print(f"{BOLD}Handy-Zugriff (Tailscale){RESET}")
     print(f"  Tailscale:  {st.get('BackendState') or 'nicht erreichbar'}" + (f"  {DIM}({host}){RESET}" if host else ""))
-    print(f"  Freigabe:   {GREEN + 'an' if on else DIM + 'aus'}{RESET}")
+    state = GREEN + 'an' if on else (YELLOW + 'unklar (Tailscale antwortet nicht)' if on is None else DIM + 'aus')
+    print(f"  Freigabe:   {state}{RESET}")
     if on and host:
         print(f"  Adresse:    {BOLD}{url(st)}{RESET}")
     issues = problems(st)
     for p in issues:
         print(f"  {YELLOW}!{RESET} {p}")
-    if not on and not issues:
+    if on is False and not issues:
         print(f"  {DIM}bereit — einschalten mit: ai-remote on{RESET}")
     return 0
 
