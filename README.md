@@ -1,7 +1,7 @@
-# Local Kubernetes Platform
+# Self-hosted AI Platform on Apple Silicon
 
-> Platform engineering lab on a MacBook Pro M5 Pro (64GB RAM): Docker Desktop Kubernetes with
-> Open WebUI, local LLMs on Apple Silicon (MLX) behind a routing proxy, and automated ops agents.
+> A local, private AI platform on a MacBook Pro M5 Pro (64GB RAM): LLMs on Apple Silicon (MLX) behind an AI gateway,
+> long-term memory, Open WebUI on Docker Desktop Kubernetes (GitOps with ArgoCD) and automated ops agents.
 
 ---
 
@@ -10,12 +10,12 @@
 ```
 Host (macOS, Apple Silicon)
 ├── MLX model servers   → Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082) + Qwen3.8-27B with vision (:8084)
-├── Router (:8083)      → OpenAI-compatible LLM gateway: qwen-auto / qwen-fast / qwen-coder
-├── MemPalace (:8765)   → long-term memory: past chats recalled and filed by the router
+├── AI gateway (:8083)  → one OpenAI-compatible endpoint: routing, policies, guardrails, model lifecycle, memory, OCR
+├── MemPalace (:8765)   → long-term memory: past chats recalled and filed by the gateway
 └── Ops agents          → launchd: health checks, patching with rollback, release scout, reports
 
 Cluster (docker-desktop)
-├── phoenix             → Open WebUI (custom Helm chart, login on) — talks to the router on the host
+├── phoenix             → Open WebUI (custom Helm chart, login on) — talks to the gateway on the host
 ├── search              → SearXNG: private web search for Open WebUI (no API key)
 ├── ingress-nginx       → NGINX Ingress Controller (ollama.local, argocd.local)
 └── argocd              → ArgoCD
@@ -41,7 +41,7 @@ Cluster (docker-desktop)
 | ArgoCD | GitOps tool, kept patched by the ops agents |
 | MLX (mlx_lm.server, mlx_vlm.server, vllm-swift) | Local LLM inference on Apple Silicon (text + images) |
 | MemPalace | Local long-term memory (ChromaDB + multilingual EmbeddingGemma), MCP over HTTP |
-| Open WebUI | Chat UI in the cluster, connected to the host models via the router |
+| Open WebUI | Chat UI in the cluster, connected to the host models via the gateway |
 | launchd | Schedules for the ops agents; keeps MemPalace and the Open WebUI port-forward running |
 
 ---
@@ -57,8 +57,8 @@ mac-setup/
 ├── scripts/
 │   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI port-forward, both models
 │   ├── ai_remote.py         # ai-remote: Open WebUI on the phone via Tailscale serve
-│   ├── ai-qwen.sh           # Daily (:8081, supervised: restarted if it crashes or hangs) + router (:8083)
-│   ├── qwen/                # Router package: one responsibility per module
+│   ├── ai-qwen.sh           # Daily (:8081, supervised: restarted if it crashes or hangs) + gateway (:8083)
+│   ├── gateway/             # AI gateway package: one responsibility per module
 │   │   ├── config.py        #   single source of truth: models, ports, sampling, server commands, switches
 │   │   ├── routing.py       #   daily vs. coder vs. vision rules, background-task detection (pure functions)
 │   │   ├── policies.py      #   request rewriting: sampling, tools, thinking on/off, triage, safety net
@@ -71,10 +71,10 @@ mac-setup/
 │   │   ├── stats.py         #   JSONL request statistics with rotation
 │   │   ├── upstream.py      #   model server health checks
 │   │   ├── memory.py        #   memory via MemPalace: recall before, file after each answer
-│   │   └── server.py        #   HTTP router (orchestration only)
-│   ├── qwen_router.py       # Entry point for the router
-│   ├── test_router.py       # Tests for routing rules and router (--live against the running stack)
-│   ├── ai_stats.py          # Request statistics from the router
+│   │   └── server.py        #   HTTP gateway server (orchestration only)
+│   ├── ai_gateway.py        # Entry point for the gateway
+│   ├── test_gateway.py      # Tests for routing rules and gateway (--live against the running stack)
+│   ├── ai_stats.py          # Request statistics from the gateway
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
 │   ├── port-forward.sh      # Open WebUI → localhost:3000 (LaunchAgent)
 │   ├── start.sh             # Open WebUI + ingress port-forward (ollama-start)
@@ -127,18 +127,18 @@ Models run natively on the host via MLX (Apple Silicon GPU, unified memory) — 
 | Vision | Qwen3.8-27B (same checkpoint) on mlx_vlm.server | 8084 | ~16GB | Images: photos, screenshots, handwriting |
 | Alternative | Qwen3.8-27B on vllm-swift | 8000 | ~16GB | TurboQuant KV cache, batching (`ai-qwen-vllm`) |
 
-The router starts the coder on the first coding request and unloads it after 15 minutes idle, and the
+The gateway starts the coder on the first coding request and unloads it after 15 minutes idle, and the
 vision server on the first request with an image (unloaded after 10 minutes idle), so most of the time only
 the daily model (~17GB) is resident. mlx_lm.server is text-only (it drops the vision weights); images go to
 mlx_vlm.server, which serves the same Qwen3.8 checkpoint with its vision encoder. Images are scaled to at most
 4 megapixels (12 MP phone photo: 12 s instead of 54 s, same result).
 
 Files: Open WebUI extracts text from uploaded PDFs itself, without OCR, so a scanned PDF came out empty. It now uses
-the router as its OCR engine for PDFs and images (`POST /layout-parsing`, the PaddleOCR-VL interface): pages with a
+the gateway as its OCR engine for PDFs and images (`POST /layout-parsing`, the PaddleOCR-VL interface): pages with a
 text layer are taken as they are, scanned pages are rendered and transcribed by the vision model (handwriting too).
 Word, Excel and other files still use Open WebUI's built-in loaders.
 
-### Router (:8083) — a small local LLM gateway
+### AI gateway (:8083)
 
 Open WebUI talks to one OpenAI-compatible endpoint that offers three models:
 
@@ -155,18 +155,18 @@ Every request with an image goes to vision, whatever model was picked.
 file names, error names, language/tool names, "write a … function") send a message to the coder.
 Inside a coding conversation one weak signal is enough to stay there; short follow-ups stay with the previous model.
 
-**Adaptive thinking (triage).** Like frontier models, `qwen-auto` only thinks when a question needs it. The router
+**Adaptive thinking (triage).** Like frontier models, `qwen-auto` only thinks when a question needs it. The gateway
 first asks Daily *without* thinking (temperature 0) to either answer directly, call a tool (e.g. web search), or reply
 `[DENKEN]`; in the last case it re-asks *with* thinking. A safety net catches what the model misjudges: questions about
 the current state ("still", "today", prices, …) or with two or more numbers never get a direct answer from memory —
 unless search results are already in the conversation. Measured: easy questions 0.4–2 s instead of 5–20 s.
 
 **Guards around the model:**
-- *Thinking budget* — if the model thinks longer than 60 s, the router cuts the thinking and lets it answer
+- *Thinking budget* — if the model thinks longer than 60 s, the gateway cuts the thinking and lets it answer
   directly with the reasoning so far.
 - *Priority* — Open WebUI's background tasks (titles, tags, follow-ups) run without thinking and wait while a chat is
   being prefilled (new chats: first token after ~5 s instead of ~11 s).
-- *Watchdog* — if mlx_lm's generation thread dies (the process stays up but every request fails), the router answers
+- *Watchdog* — if mlx_lm's generation thread dies (the process stays up but every request fails), the gateway answers
   with a clear 503 and stops the process; `ai-qwen.sh` restarts it (at most 5× in 10 minutes).
 - *Loop guard* — stops answers that repeat themselves.
 
@@ -178,12 +178,12 @@ Statistics per request (routing, time to first token, thinking, triage decisions
 The local AI remembers earlier chats. [MemPalace](https://github.com/MemPalace/mempalace) runs as a
 LaunchAgent on loopback only and stores every exchange verbatim (wing `chats`, room `daily`/`coder`).
 
-- **Recall:** before each answer the router searches the palace with the latest user message and adds up to
+- **Recall:** before each answer the gateway searches the palace with the latest user message and adds up to
   three close matches (cosine distance ≤ 0.45) to the system prompt. Works across German, Turkish and English
   (EmbeddingGemma).
-- **Filing:** after each answer the router files question + answer in the background. Open WebUI's background
+- **Filing:** after each answer the gateway files question + answer in the background. Open WebUI's background
   tasks (titles, tags, follow-ups) and one-word messages are skipped.
-- **Why the router and not MCP tools in Open WebUI:** local models call tools unreliably, and 47 tool
+- **Why the gateway and not MCP tools in Open WebUI:** local models call tools unreliably, and 47 tool
   schemas would bloat every prompt.
 - If MemPalace is down, chats simply run without memory. Off switch: `QWEN_MEMORY=0`; per request the header
   `X-Qwen-Memory: off` (used by the live tests and the ops agents, so their traffic never lands in memory).
@@ -232,7 +232,7 @@ Details: [ops/README.md](ops/README.md)
 
 ## Quality
 
-- `scripts/test_router.py`: 90 tests in ~3 s without models (fake upstream servers for triage, thinking budget,
+- `scripts/test_gateway.py`: 90 tests in ~3 s without models (fake upstream servers for triage, thinking budget,
   priority, watchdog, OCR, memory); `--live` runs against the running stack.
 - `ops/test_ops.py`: ops agents without cluster, network or models (incl. commit/push/revert in a throwaway repo).
 - `ruff` (rules in `ruff.toml`); a pre-push hook (`scripts/git-hooks/pre-push`) runs tests and lint and blocks the
@@ -255,7 +255,7 @@ Details: [ops/README.md](ops/README.md)
 - Kubernetes — Helm deployments with probes, PVCs and resource limits; NGINX Ingress
 - Local LLM — MLX inference on Apple Silicon behind a custom LLM gateway: model routing, adaptive thinking with
   a safety net, thinking budget, on-demand model loading, self-healing watchdog, OCR via a vision model and
-  router-side long-term memory (MemPalace)
+  gateway-side long-term memory (MemPalace)
 - Ops automation — scheduled health checks and patching with backup, tests and automatic rollback
 
 ---

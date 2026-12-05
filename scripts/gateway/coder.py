@@ -1,7 +1,7 @@
 """On-demand model (Coder, Vision): starts the server on the first matching request, unloads it when idle.
 
 Locking rules: only state is read/changed under the lock — waiting (start, stop) always happens outside,
-so parallel requests never block. A server the router did not start itself (running externally) is used
+so parallel requests never block. A server the gateway did not start itself (running externally) is used
 but never stopped.
 
 Dependencies (process start, reachability, clock) are injected → testable without real models.
@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Callable, Protocol
 
-log = logging.getLogger("qwen.coder")
+log = logging.getLogger("gateway.coder")
 
 
 class Process(Protocol):
@@ -48,7 +48,7 @@ class OnDemandModel:
     def state(self) -> str:
         with self._lock:
             if self._owned_running():
-                return "geladen (vom Router gestartet)"
+                return "geladen (vom Gateway gestartet)"
         return "läuft extern" if self._is_up() else "nicht geladen (startet bei Bedarf)"
 
     # ── Usage ───────────────────────────────────────────────────

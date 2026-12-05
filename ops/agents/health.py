@@ -103,21 +103,21 @@ def check_memory_disk(r: Result) -> None:
 def daily_probe() -> tuple[bool, str]:
     import sys
     sys.path.insert(0, str(Path.home() / "mac-setup" / "scripts"))
-    from qwen import config
-    from qwen.watchdog import probe
+    from gateway import config
+    from gateway.watchdog import probe
     return probe(config.MODEL_HOST, config.DAILY.port, config.DAILY.hf_id)
 
 
 def check_ai_stack(r: Result) -> None:
     h = http_json("http://localhost:8083/health", timeout=5)
     if h is None:
-        r.add("KI-Stack", "Router", INFO, "läuft nicht (ai-start bei Bedarf)")
+        r.add("KI-Stack", "Gateway", INFO, "läuft nicht (ai-start bei Bedarf)")
     else:
         daily_ok, daily_msg = bool(h.get("daily")), "bereit" if h.get("daily") else "NICHT erreichbar"
         if daily_ok:   # /v1/models alone doesn't detect a hung Daily → real mini request (1 token)
             daily_ok, why = daily_probe()
-            daily_msg = "bereit" if daily_ok else f"antwortet nicht ({why}) — der Router startet ihn bei der nächsten Anfrage neu, sonst ai-start"
-        r.add("KI-Stack", "Router", OK if daily_ok else WARN, f"Daily {daily_msg}, Coder: {h.get('coder_state', '?')}")
+            daily_msg = "bereit" if daily_ok else f"antwortet nicht ({why}) — das Gateway startet ihn bei der nächsten Anfrage neu, sonst ai-start"
+        r.add("KI-Stack", "Gateway", OK if daily_ok else WARN, f"Daily {daily_msg}, Coder: {h.get('coder_state', '?')}")
     st = http_json(f"{MEMPALACE_URL}/statusz", timeout=5)
     if not st:
         r.add("KI-Stack", "Gedächtnis", FAIL, "MemPalace läuft nicht (launchctl kickstart -k gui/$UID/com.yavuz.mempalace)")

@@ -1,4 +1,5 @@
-"""Local Qwen stack: configuration, routing, router server and on-demand model management.
+"""AI gateway: one OpenAI-compatible endpoint in front of the local models: routing, request policies,
+guardrails, scheduling, on-demand model lifecycle, memory and OCR.
 
 Modules:
   config    — the ONE place for models, ports, sampling, start parameters, paths
@@ -12,5 +13,5 @@ Modules:
   ocr       — text recognition for Open WebUI (scanned PDFs, images) via the vision model
   priority  — chats take priority over background tasks
   watchdog  — restart a hung Daily server
-  server    — HTTP router (orchestration only)
+  server    — HTTP gateway server (orchestration only)
 """

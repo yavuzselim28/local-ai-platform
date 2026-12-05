@@ -1,7 +1,7 @@
 """Text recognition for Open WebUI: scanned PDFs and images → Markdown, read by the local vision model.
 
 Open WebUI reads PDFs without OCR (scan → empty text). It can, however, talk to a "PaddleOCR-vl" engine, and only
-for PDFs and images — Word, Excel & co. stay with the built-in loaders. The router emulates that interface:
+for PDFs and images — Word, Excel & co. stay with the built-in loaders. The gateway emulates that interface:
 
   POST /layout-parsing  {"file": <base64>, "fileType": 0 (PDF) | 1 (image)}
   → {"result": {"layoutParsingResults": [{"markdown": {"text": "…"}}, …]}}   (one page per entry)

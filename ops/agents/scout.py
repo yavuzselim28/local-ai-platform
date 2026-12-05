@@ -18,7 +18,7 @@ import re
 
 from lib import INFO, NO_MEMORY, WARN, Result, Update, http_json, load_state, parse_version, run, save_state
 
-ROUTER = "http://localhost:8083"
+GATEWAY = "http://localhost:8083"
 # component → (GitHub repo, tag prefix)
 SOURCES = {
     "Open WebUI": ("open-webui/open-webui", "v"),
@@ -74,7 +74,7 @@ def heuristic(notes: str, kind: str = "patch") -> dict:
 
 
 def model_ready() -> bool:
-    return bool((http_json(f"{ROUTER}/health", timeout=5) or {}).get("daily"))
+    return bool((http_json(f"{GATEWAY}/health", timeout=5) or {}).get("daily"))
 
 
 def _keys(ns: str, cm: str) -> list[str]:
@@ -128,7 +128,7 @@ def ai_assessment(component: str, update: Update, notes: str, setup: str = "") -
               "manuelle Migration nötig) ODER wenn du es aus den Notes nicht sicher ausschließen kannst. "
               "Erfinde nichts.\n\nSetup:\n" + (setup or "Lokaler Einzelnutzer-Mac.") +
               "\n\nRelease Notes:\n" + notes)
-    resp = http_json(f"{ROUTER}/v1/chat/completions", timeout=300, headers=NO_MEMORY, data={
+    resp = http_json(f"{GATEWAY}/v1/chat/completions", timeout=300, headers=NO_MEMORY, data={
         "model": "qwen-daily", "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]})
     try:
         text = resp["choices"][0]["message"]["content"].split("</think>")[-1]

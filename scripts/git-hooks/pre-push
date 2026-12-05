@@ -6,7 +6,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 fail=0
 step() { printf "▸ %-28s" "$1"; shift; if out=$("$@" 2>&1); then echo "✓"; else echo "✗"; echo "$out" | tail -25; fail=1; fi; }
 
-step "Router-Tests" python3 scripts/test_router.py
+step "Gateway-Tests" python3 scripts/test_gateway.py
 step "Ops-Tests" bash -c "cd ops && python3 test_ops.py"
 if command -v ruff >/dev/null; then step "Code-Prüfung (ruff)" ruff check ops scripts
 elif command -v pipx >/dev/null; then step "Code-Prüfung (ruff)" pipx run ruff check ops scripts

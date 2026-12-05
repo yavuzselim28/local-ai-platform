@@ -2,10 +2,10 @@
 
 Found 2026-12-05: after ~11 minutes of continuous thinking mlx_lm's generation thread died
 ([metal::malloc] Resource limit (499000) exceeded). The process kept running and /v1/models answered normally —
-but every chat request only got {"error": "generation thread died"}. Neither the router nor the ops report
+but every chat request only got {"error": "generation thread died"}. Neither the gateway nor the ops report
 noticed; all chats were broken until a manual restart.
 
-Flow: the router sees the error in a response → stops the process on the Daily port →
+Flow: the gateway sees the error in a response → stops the process on the Daily port →
 ai-qwen.sh restarts Daily automatically (loop there). At most one restart per MIN_GAP_S.
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 
-log = logging.getLogger("qwen-router")
+log = logging.getLogger("gateway.watchdog")
 
 DEAD_MARKERS = (b"generation thread died",)
 MIN_GAP_S = 120.0

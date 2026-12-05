@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ai-stats — Auswertung der Router-Statistik (~/Library/Logs/qwen-router-stats.jsonl).
+"""ai-stats — Auswertung der Gateway-Statistik (~/Library/Logs/ai-gateway-stats.jsonl).
 
   ai-stats            letzte 7 Tage
   ai-stats --days 1   nur heute/letzte 24h
@@ -8,7 +8,7 @@ import argparse, json, os, statistics, sys, time
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from qwen.config import STATS_FILE as FILE  # noqa: E402
+from gateway.config import STATS_FILE as FILE  # noqa: E402
 BOLD, DIM, RESET, CYAN, GREEN, YELLOW = "\033[1m", "\033[2m", "\033[0m", "\033[36m", "\033[32m", "\033[33m"
 
 
@@ -19,7 +19,7 @@ def pct(values, q):
 
 
 def print_first_token(reqs):
-    """Time to first token — only your streamed chats (background tasks excluded), from arrival at the router.
+    """Time to first token — only your streamed chats (background tasks excluded), from arrival at the gateway.
     Preparation = memory recall + model start if needed; thinking = first token to first answer token."""
     rs = [r for r in reqs if r.get("ttft_s") is not None and r.get("how") != "aufgabe"]
     if not rs:
@@ -58,7 +58,7 @@ def main():
     a = p.parse_args()
     since = time.time() - a.days * 86400
     if not os.path.exists(FILE):
-        print(f"Noch keine Statistik ({FILE}). Sie entsteht, sobald der Router Anfragen bekommt.")
+        print(f"Noch keine Statistik ({FILE}). Sie entsteht, sobald das Gateway Anfragen bekommt.")
         return
     rows = []
     with open(FILE) as f:

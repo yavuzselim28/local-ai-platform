@@ -1,7 +1,7 @@
 """Central configuration of the local Qwen stack — the ONLY place for models, ports and parameters.
 
-Used by the router, ai-chat, ai-stats and (via CLI) by ai-qwen.sh:
-  python3 scripts/qwen/config.py cmd daily    → start command for the Daily server
+Used by the gateway, ai-chat, ai-stats and (via CLI) by ai-qwen.sh:
+  python3 scripts/gateway/config.py cmd daily    → start command for the Daily server
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ class ModelConfig:
     port: int
     max_tokens: int              # server default; Open WebUI sends no limit (mlx_lm's default 512 cuts answers off)
     server_sampling: dict = field(default_factory=dict)   # CLI defaults of mlx_lm.server
-    request_sampling: dict = field(default_factory=dict)  # set by the router if the client sends nothing
+    request_sampling: dict = field(default_factory=dict)  # set by the gateway if the client sends nothing
 
 
 DAILY = ModelConfig(
@@ -45,7 +45,7 @@ VISION = ModelConfig(
 VISION_MAX_PIXELS = 4 * 1024 * 1024
 TARGETS: dict[str, ModelConfig] = {"daily": DAILY, "coder": CODER, "vision": VISION}
 
-# Public model IDs of the router → (fixed target or None = auto routing, description)
+# Public model IDs of the gateway → (fixed target or None = auto routing, description)
 PUBLIC_MODELS: dict[str, tuple[str | None, str]] = {
     "qwen-auto": (None, "Auto-Routing: Qwen3.8-27B (Daily) / Qwen3-Coder-30B (Coder)"),
     "qwen-daily": ("daily", "Qwen3.8-27B — Fragen, Reasoning, Texte"),
@@ -58,12 +58,12 @@ NO_THINKING_MODELS = frozenset({"qwen-fast"})
 # images (→ vision) and decides itself whether to think (triage) — since 2026-12-04
 HIDDEN_MODELS = frozenset({"qwen-daily", "qwen-vision"})
 
-# Network: models local only; router on loopback + loopback alias (Open WebUI in the cluster comes in through it).
-# Deliberately NOT 0.0.0.0 — the router has no authentication.
+# Network: models local only; gateway on loopback + loopback alias (Open WebUI in the cluster comes in through it).
+# Deliberately NOT 0.0.0.0 — the gateway has no authentication.
 MODEL_HOST = "127.0.0.1"
-ROUTER_PORT = 8083
-ROUTER_BIND_HOSTS = ("127.0.0.1", "10.254.254.254")
-ROUTER_URL = f"http://localhost:{ROUTER_PORT}"
+GATEWAY_PORT = 8083
+GATEWAY_BIND_HOSTS = ("127.0.0.1", "10.254.254.254")
+GATEWAY_URL = f"http://localhost:{GATEWAY_PORT}"
 MAX_BODY_BYTES = 32_000_000          # Open WebUI sends images as base64 → generous, but bounded
 MAX_OCR_BODY_BYTES = 150_000_000     # scanned PDFs (base64) for text recognition
 UPSTREAM_TIMEOUT_S = 600
@@ -74,7 +74,7 @@ PROMPT_CACHE_BYTES = "2GB"
 LOG_DIR = os.path.expanduser("~/Library/Logs")
 CODER_LOG = os.path.join(LOG_DIR, "mlxlm-coder.log")
 VISION_LOG = os.path.join(LOG_DIR, "mlxvlm-vision.log")
-STATS_FILE = os.path.expanduser(os.environ.get("QWEN_STATS_FILE", os.path.join(LOG_DIR, "qwen-router-stats.jsonl")))
+STATS_FILE = os.path.expanduser(os.environ.get("QWEN_STATS_FILE", os.path.join(LOG_DIR, "ai-gateway-stats.jsonl")))
 STATS_MAX_BYTES = 10_000_000          # then rotated to *.1
 
 # Memory: MemPalace as a local service (launchd: com.yavuz.mempalace), loopback only, no token
@@ -90,7 +90,7 @@ def auto_triage() -> bool:
 
 def think_budget_s() -> float:
     """Thinking budget for streamed chats (QWEN_THINK_BUDGET_S, default 60 s, 0 = off): if the model thinks longer,
-    the router cuts the thinking and lets it answer directly using the reasoning so far."""
+    the gateway cuts the thinking and lets it answer directly using the reasoning so far."""
     try:
         return float(os.environ.get("QWEN_THINK_BUDGET_S", "60"))
     except ValueError:

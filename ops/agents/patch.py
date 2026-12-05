@@ -71,7 +71,7 @@ def newer_version(current: str, tags: list[str]) -> tuple[str, str] | None:
 
 @contextmanager
 def ai_stack(log_name: str = "ai-qwen-test.log"):
-    """Daily model + router for the duration of the block — only starts them if not already running."""
+    """Daily model + gateway for the duration of the block — only starts them if not already running."""
     if model_ready():
         yield True
         return
@@ -350,7 +350,7 @@ class PatchAgent:
         with ai_stack() as up:
             if not up:
                 return False, "Stack startete nicht (Log: ops/state/ai-qwen-test.log)"
-            rc, out = run(["python3", str(REPO_DIR / "scripts/test_router.py"), "--live"], timeout=900, cwd=REPO_DIR)
+            rc, out = run(["python3", str(REPO_DIR / "scripts/test_gateway.py"), "--live"], timeout=900, cwd=REPO_DIR)
             return rc == 0, out[-300:]
 
     # ── Kubernetes components (ArgoCD, ingress-nginx) ──────────

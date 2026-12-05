@@ -4,9 +4,9 @@
   with_memories(msgs, …)  → message list with the memories in the system message (pure function)
   remember(messages, a)   → file the exchange (question + answer) verbatim, in the background
 
-The router does recall and filing itself instead of giving the models 47 MemPalace tools: local models
+The gateway does recall and filing itself instead of giving the models 47 MemPalace tools: local models
 call tools unreliably, and the tool descriptions would lengthen every prompt.
-If MemPalace is down, the router keeps working (short timeout, errors are only logged).
+If MemPalace is down, the gateway keeps working (short timeout, errors are only logged).
 Standard library only.
 """
 from __future__ import annotations
@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from .routing import is_background_task, text_of
 
-log = logging.getLogger("qwen.memory")
+log = logging.getLogger("gateway.memory")
 
 WING = "chats"                 # all chats of the local AI; room = target (daily/coder)
 MAX_DISTANCE = 0.45            # cosine distance; measured 2026-12-02: relevant 0.22–0.31, irrelevant ≥ 0.55
@@ -150,7 +150,7 @@ class MemoryClient:
             room, content = self._queue.get()
             try:
                 self.call("mempalace_add_drawer", {"wing": WING, "room": room, "content": content,
-                                                   "added_by": "qwen-router"}, self.write_timeout)
+                                                   "added_by": "ai-gateway"}, self.write_timeout)
             except (OSError, ValueError, KeyError, RuntimeError) as e:
                 log.warning("Gedächtnis-Ablage fehlgeschlagen: %s", e)
             finally:

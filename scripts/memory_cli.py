@@ -3,7 +3,7 @@
 
   ai-memory                      Überblick + die neuesten Erinnerungen
   ai-memory list [--all]         Erinnerungen auflisten (neueste zuerst; ohne --all die letzten 20)
-  ai-memory search "Frage"       inhaltlich suchen (wie der Router)
+  ai-memory search "Frage"       inhaltlich suchen (wie das Gateway)
   ai-memory show ID              eine Erinnerung vollständig anzeigen
   ai-memory delete ID [ID …]     gezielt löschen
   ai-memory forget "Thema"       Passendes zum Thema finden, Auswahl löschen (Nummern oder alle)
@@ -25,14 +25,14 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from qwen.config import MEMORY_URL  # noqa: E402
-from qwen.memory import WING, MemoryClient  # noqa: E402
+from gateway.config import MEMORY_URL  # noqa: E402
+from gateway.memory import WING, MemoryClient  # noqa: E402
 
 PALACE_DB = Path.home() / ".mempalace/palace/chroma.sqlite3"
 LABEL = "com.yavuz.mempalace"
 BACKUP_DIR = Path.home() / "Backups"
 BOLD, DIM, RESET, YELLOW, RED = "\033[1m", "\033[2m", "\033[0m", "\033[33m", "\033[31m"
-FORGET_MAX_DISTANCE = 0.35     # tighter than the router (0.45): measured 2026-12-03 on topic 0.20–0.27, unrelated 0.48
+FORGET_MAX_DISTANCE = 0.35     # tighter than the gateway (0.45): measured 2026-12-03 on topic 0.20–0.27, unrelated 0.48
 TIMEOUT = 60
 
 mem = MemoryClient(MEMORY_URL)

@@ -10,7 +10,7 @@ from datetime import datetime
 
 from lib import FAIL, ICON, LEVEL_ORDER, NO_MEMORY, OK, REPORT_DIR, WARN, Result, http_json, notify
 
-ROUTER = "http://localhost:8083"
+GATEWAY = "http://localhost:8083"
 KIND_LABEL = {"patch": "Patch", "minor": "Nebenversion", "major": "Hauptversion", "unknown": "?"}
 
 
@@ -38,7 +38,7 @@ def to_markdown(results: list[Result], summary: str | None) -> str:
 
 
 def ai_summary(results: list[Result]) -> str | None:
-    health = http_json(f"{ROUTER}/health", timeout=5)
+    health = http_json(f"{GATEWAY}/health", timeout=5)
     if not health or not health.get("daily"):
         return None
     facts = json.dumps([{"checks": [c.__dict__ for c in r.checks if c.level != OK],
@@ -49,7 +49,7 @@ def ai_summary(results: list[Result]) -> str | None:
               "Was ist wichtig, was sollte der Nutzer tun? Erfinde nichts, nenne nur, was in den Daten steht. "
               "\"actions\" hat der Agent bereits ausgeführt — nenne sie als erledigt, nie als Aufgabe für den Nutzer. "
               "Wenn nichts Auffälliges dabei ist, sag das in einem Satz.\n\nDaten (nur Auffälligkeiten):\n" + facts)
-    resp = http_json(f"{ROUTER}/v1/chat/completions", timeout=180, headers=NO_MEMORY, data={
+    resp = http_json(f"{GATEWAY}/v1/chat/completions", timeout=180, headers=NO_MEMORY, data={
         "model": "qwen-daily", "max_tokens": 2000, "messages": [{"role": "user", "content": prompt}]})
     try:
         text = (resp["choices"][0]["message"]["content"] or "").strip()   # empty if the model only "thinks"

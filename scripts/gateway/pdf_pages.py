@@ -1,6 +1,6 @@
 """PDF → pages: text from the text layer, otherwise the page as PNG (for text recognition by the vision model).
 
-Does NOT run in the router process (which uses the standard library only) but in the mlx-vlm venv, which has
+Does NOT run in the gateway process (which uses the standard library only) but in the mlx-vlm venv, which has
 pypdfium2 and Pillow:  ~/.local/pipx/venvs/mlx-vlm/bin/python pdf_pages.py < file.pdf
 Output (stdout): JSON list [{"page": 1, "text": "…"} | {"page": 2, "image": "<base64-PNG>"}, …]
 """

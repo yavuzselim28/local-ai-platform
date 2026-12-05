@@ -7,7 +7,7 @@ import os
 import threading
 import time
 
-log = logging.getLogger("qwen.stats")
+log = logging.getLogger("gateway.stats")
 
 
 class StatsWriter:
@@ -24,5 +24,5 @@ class StatsWriter:
                     os.replace(self.path, self.path + ".1")   # keep one generation
                 with open(self.path, "a") as f:
                     f.write(line)
-        except OSError as e:  # statistics must never disturb the router
+        except OSError as e:  # statistics must never disturb the gateway
             log.debug("Statistik nicht geschrieben: %s", e)

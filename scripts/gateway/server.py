@@ -1,4 +1,4 @@
-"""Qwen router: OpenAI-compatible endpoint in front of the local models (orchestration only).
+"""AI gateway: OpenAI-compatible endpoint in front of the local models (orchestration only).
 
   GET  /v1/models            → qwen-auto, qwen-fast, qwen-coder (qwen-daily, qwen-vision hidden but usable)
   GET  /health               → reachability of Daily/Coder/Vision/memory, state of the on-demand models
@@ -40,7 +40,7 @@ from .stats import StatsWriter
 from .upstream import is_up, target_up
 from .watchdog import FRIENDLY, DailyWatchdog, is_dead_reply
 
-log = logging.getLogger("qwen.router")
+log = logging.getLogger("gateway.server")
 
 
 @dataclass
@@ -59,7 +59,7 @@ class App:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"  # close the connection after every response → streaming without Content-Length
-    server: "RouterServer"
+    server: "GatewayServer"
 
     def log_message(self, *args) -> None:  # own logging instead of the access log
         pass
@@ -233,7 +233,7 @@ class Handler(BaseHTTPRequestHandler):
         """Forwards and returns statistics fields plus the answer text ("answer"). Flow:
         triage (optional) → request to the model → watchdog on a hung Daily → headers → stream with thinking budget.
         Errors after the answer has started end the stream cleanly (instead of writing a second HTTP response)."""
-        # ttft_s: first visible token (reasoning included), answer_s: first answer token — both from arrival at the router
+        # ttft_s: first visible token (reasoning included), answer_s: first answer token — both from arrival at the gateway
         result = {"chars": 0, "loop_guard": False, "status": None, "error": None, "answer": "",
                   "ttft_s": None, "answer_s": None}
         t0 = t0 or time.time()
@@ -424,7 +424,7 @@ class _Replay:
         return self._buf.read(n)
 
 
-class RouterServer(ThreadingHTTPServer):
+class GatewayServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, app: App):
@@ -460,33 +460,33 @@ def serve(host: str, port: int, app: App, retries: int = 60, retry_delay: float 
     """Binds and serves one address. The loopback alias may not exist yet (ai-start sets it up in parallel)."""
     for attempt in range(retries):
         try:
-            srv = RouterServer((host, port), app)
+            srv = GatewayServer((host, port), app)
             break
         except OSError as e:
             if attempt == 0:
                 log.warning("⏳ %s:%d noch nicht verfügbar (%s) — versuche erneut", host, port, e.strerror)
             time.sleep(retry_delay)
     else:
-        log.error("❌ %s:%d nicht verfügbar — Router dort nicht erreichbar", host, port)
+        log.error("❌ %s:%d nicht verfügbar — Gateway dort nicht erreichbar", host, port)
         return
     log.info("lauscht auf http://%s:%d/v1", host, port)
     srv.serve_forever()
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Qwen-Router")
-    p.add_argument("--port", type=int, default=config.ROUTER_PORT)
-    p.add_argument("--host", action="append", help=f"Bind-Adresse (mehrfach); Default: {', '.join(config.ROUTER_BIND_HOSTS)}")
+    p = argparse.ArgumentParser(description="AI-Gateway")
+    p.add_argument("--port", type=int, default=config.GATEWAY_PORT)
+    p.add_argument("--host", action="append", help=f"Bind-Adresse (mehrfach); Default: {', '.join(config.GATEWAY_BIND_HOSTS)}")
     a = p.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="[qwen-router %(asctime)s] %(message)s", datefmt="%H:%M:%S",
+    logging.basicConfig(level=logging.INFO, format="[ai-gateway %(asctime)s] %(message)s", datefmt="%H:%M:%S",
                         stream=sys.stdout)
 
     app = build_app()
-    hosts = a.host or list(config.ROUTER_BIND_HOSTS)
+    hosts = a.host or list(config.GATEWAY_BIND_HOSTS)
 
     def shutdown(*_):
         raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, shutdown)  # ai-qwen.sh stops the router with SIGTERM → take the coder down too
+    signal.signal(signal.SIGTERM, shutdown)  # ai-qwen.sh stops the gateway with SIGTERM → take the coder down too
 
     for h in hosts[1:]:
         threading.Thread(target=serve, args=(h, a.port, app), name=f"serve-{h}", daemon=True).start()
@@ -503,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
         if app.memory:
             app.memory.flush()
         if app.coder:
-            app.coder.stop("Router beendet")
+            app.coder.stop("Gateway beendet")
         if app.vision:
-            app.vision.stop("Router beendet")
+            app.vision.stop("Gateway beendet")
     return 0

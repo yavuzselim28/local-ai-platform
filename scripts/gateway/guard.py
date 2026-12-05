@@ -39,7 +39,7 @@ def detect_loop(text: str) -> str | None:
 def closing_events(content_so_far: str, model: str, note: str) -> bytes:
     """SSE events that end a stream cleanly: close an open code block, note, finish, [DONE]."""
     text = ("\n```" if content_so_far.count("```") % 2 else "") + note
-    base = {"id": "qwen-router", "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
+    base = {"id": "ai-gateway", "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
     events = [{**base, "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]},
               {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
     return b"".join(f"data: {json.dumps(e, ensure_ascii=False)}\n\n".encode() for e in events) + b"data: [DONE]\n\n"

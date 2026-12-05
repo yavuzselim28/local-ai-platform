@@ -25,7 +25,7 @@ MEMPALACE_PYTHON = "/opt/homebrew/opt/python@3.13/bin/python3.13"   # 3.15 doesn
 MEMPALACE_URL = "http://127.0.0.1:8765"
 MEMPALACE_LABEL = "com.yavuz.mempalace"
 MEMPALACE_HOME = Path.home() / ".mempalace"
-NO_MEMORY = {"X-Qwen-Memory": "off"}   # keep the agents' router requests out of the AI's memory
+NO_MEMORY = {"X-Qwen-Memory": "off"}   # keep the agents' gateway requests out of the AI's memory
 
 OK, INFO, WARN, FAIL = "ok", "info", "warn", "fail"
 LEVEL_ORDER = {OK: 0, INFO: 1, WARN: 2, FAIL: 3}

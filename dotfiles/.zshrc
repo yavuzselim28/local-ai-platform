@@ -21,15 +21,15 @@ alias ai-memory="python3 ~/mac-setup/scripts/memory_cli.py"       # Gedächtnis 
 #   ai-memory forget "Thema"        zu einem Thema suchen, per Nummer auswählen und löschen
 #   ai-memory clear                 alles löschen (mit Backup)
 #   ai-memory purge                 Reste gelöschter Erinnerungen endgültig von der Platte
-alias ai-stats="python3 ~/mac-setup/scripts/ai_stats.py"          # Router-Statistik: Dauer, Routing, Gedächtnis, Coder, Bilder
+alias ai-stats="python3 ~/mac-setup/scripts/ai_stats.py"          # Gateway-Statistik: Dauer, Routing, Gedächtnis, Coder, Bilder
 #   ai-stats --days 1               nur die letzten 24 Stunden
-alias ai-test="python3 ~/mac-setup/scripts/test_router.py"        # Router-Tests
+alias ai-test="python3 ~/mac-setup/scripts/test_gateway.py"       # Gateway-Tests
 #   ai-test                         schnelle Tests ohne Modelle (<1 s)
-#   ai-test --live                  gegen den laufenden Stack (~1–2 min, nach Router-Änderungen)
+#   ai-test --live                  gegen den laufenden Stack (~1–2 min, nach Gateway-Änderungen)
 alias ai-remote="python3 ~/mac-setup/scripts/ai_remote.py"       # Open WebUI vom Handy (Tailscale, nur eigene Geräte)
 #   ai-remote                       Zustand, Adresse fürs Handy, Sicherheitsprüfung
 #   ai-remote on | off              Freigabe ein-/ausschalten
-alias ai-qwen-mlx="~/mac-setup/scripts/ai-qwen.sh"                # nur Modelle + Router starten (ohne Cluster)
+alias ai-qwen-mlx="~/mac-setup/scripts/ai-qwen.sh"                # nur Modelle + Gateway starten (ohne Cluster)
 alias ai-qwen-vllm="~/mac-setup/scripts/ai-qwen-vllm.sh"          # Alternative: Qwen3.8 auf vllm-swift (Port 8000)
 
 # ── Plattform / Kubernetes ───────────────────────────────────

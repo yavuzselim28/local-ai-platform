@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
-"""Tests für Routing-Regeln und Qwen-Router.
+"""Tests für Routing-Regeln und AI-Gateway.
 
-  python3 scripts/test_router.py          # schnelle Tests ohne Modelle (<1s)
-  python3 scripts/test_router.py --live   # zusätzlich gegen den laufenden Stack (ai-qwen-mlx), ~1–2 min
+  python3 scripts/test_gateway.py          # schnelle Tests ohne Modelle (<1s)
+  python3 scripts/test_gateway.py --live   # zusätzlich gegen den laufenden Stack (ai-qwen-mlx), ~1–2 min
 
-Nach jeder Änderung am Paket scripts/qwen/ oder einem `pipx upgrade mlx-lm` ausführen (Alias: ai-test).
+Nach jeder Änderung am Paket scripts/gateway/ oder einem `pipx upgrade mlx-lm` ausführen (Alias: ai-test).
 Nur Standardbibliothek (unittest).
 """
 import json, os, socket, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from qwen import config                                         # noqa: E402
-from qwen.coder import CoderManager                             # noqa: E402
-from qwen.guard import closing_events, content_delta, detect_loop  # noqa: E402
-from qwen.memory import (MAX_DISTANCE, MEMORY_HEADER, OFF_HEADER, WING, Memory, MemoryClient,  # noqa: E402
+from gateway import config                                         # noqa: E402
+from gateway.coder import CoderManager                             # noqa: E402
+from gateway.guard import closing_events, content_delta, detect_loop  # noqa: E402
+from gateway.memory import (MAX_DISTANCE, MEMORY_HEADER, OFF_HEADER, WING, Memory, MemoryClient,  # noqa: E402
                          is_background_task, memory_wanted, with_memories)
-from qwen.policies import LANG_HINT, prepare_request, with_system_hint  # noqa: E402
-from qwen.routing import FORCED, choose_target, has_images, pick_target, route  # noqa: E402
-from qwen.stats import StatsWriter                              # noqa: E402
+from gateway.policies import LANG_HINT, prepare_request, with_system_hint  # noqa: E402
+from gateway.routing import FORCED, choose_target, has_images, pick_target, route  # noqa: E402
+from gateway.stats import StatsWriter                              # noqa: E402
 
 LIVE = "--live" in sys.argv
-ROUTER = "http://localhost:8083/v1"
+GATEWAY = "http://localhost:8083/v1"
 
 
 # ── Routing rules ─────────────────────────────────────────────
@@ -318,7 +318,7 @@ class TestCoderManager(unittest.TestCase):
         self.assertTrue(m.ensure_up())
         self.assertTrue(m.ensure_up())
         self.assertEqual(len(self.procs), 1)
-        self.assertEqual(m.state(), "geladen (vom Router gestartet)")
+        self.assertEqual(m.state(), "geladen (vom Gateway gestartet)")
         self.assertEqual(self.events, ["coder_start"])
 
     def test_unloads_after_idle(self):
@@ -397,7 +397,7 @@ class TestFirstToken(unittest.TestCase):
         return ("data: " + json.dumps({"choices": [{"delta": delta}]}) + "\n").encode()
 
     def test_kinds(self):
-        from qwen.guard import first_token_kind
+        from gateway.guard import first_token_kind
         self.assertEqual(first_token_kind(self.sse({"reasoning": "hm"}).decode()), "thinking")
         self.assertEqual(first_token_kind(self.sse({"content": "Hallo"}).decode()), "answer")
         self.assertEqual(first_token_kind(self.sse({"tool_calls": [{"index": 0}]}).decode()), "answer")
@@ -406,7 +406,7 @@ class TestFirstToken(unittest.TestCase):
 
     def test_relay_records_thinking_then_answer(self):
         import io, time, types
-        from qwen.server import Handler
+        from gateway.server import Handler
         t0 = time.time()
         class Slow:                          # model stream: role → (0.1 s) thinking → (0.1 s) answer
             def __iter__(self_):
@@ -425,7 +425,7 @@ class TestFirstToken(unittest.TestCase):
 # ── Chats take priority over background tasks ──────────────────
 class TestPrefillGate(unittest.TestCase):
     def test_task_waits_until_chat_has_first_token(self):
-        from qwen.priority import PrefillGate
+        from gateway.priority import PrefillGate
         g = PrefillGate(grace_s=0.05, max_wait_s=2)
         g.enter()
         threading.Timer(0.3, g.leave).start()        # chat delivers its first token after 0.3 s
@@ -434,19 +434,19 @@ class TestPrefillGate(unittest.TestCase):
         self.assertLess(waited, 1.0)
 
     def test_task_waits_only_grace_when_idle(self):
-        from qwen.priority import PrefillGate
+        from gateway.priority import PrefillGate
         g = PrefillGate(grace_s=0.05, max_wait_s=2)
         self.assertLess(g.wait_turn(), 0.2)
 
     def test_chat_arriving_during_grace_gets_priority(self):
-        from qwen.priority import PrefillGate
+        from gateway.priority import PrefillGate
         g = PrefillGate(grace_s=0.1, max_wait_s=2)   # Open WebUI often sends the task shortly BEFORE the chat
         threading.Timer(0.02, g.enter).start()
         threading.Timer(0.4, g.leave).start()
         self.assertGreaterEqual(g.wait_turn(), 0.38)
 
     def test_never_waits_longer_than_max(self):
-        from qwen.priority import PrefillGate
+        from gateway.priority import PrefillGate
         g = PrefillGate(grace_s=0.01, max_wait_s=0.2)
         g.enter()                                     # chat hangs → title comes anyway
         self.assertLess(g.wait_turn(), 0.4)
@@ -505,7 +505,7 @@ class TestThinkBudget(unittest.TestCase):
     def setUp(self):
         import dataclasses
         from unittest import mock
-        from qwen.server import App, RouterServer
+        from gateway.server import App, GatewayServer
         self.fake = FakeThinker()
         self.tmp = tempfile.TemporaryDirectory()
         patches = [mock.patch.dict(config.TARGETS, {"daily": dataclasses.replace(config.DAILY, port=self.fake.port)}),
@@ -513,15 +513,15 @@ class TestThinkBudget(unittest.TestCase):
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         self.stats = os.path.join(self.tmp.name, "s.jsonl")
-        self.router = RouterServer(("127.0.0.1", 0), App(stats=StatsWriter(self.stats, max_bytes=1_000_000)))
-        threading.Thread(target=self.router.serve_forever, args=(0.02,), daemon=True).start()
+        self.gateway = GatewayServer(("127.0.0.1", 0), App(stats=StatsWriter(self.stats, max_bytes=1_000_000)))
+        threading.Thread(target=self.gateway.serve_forever, args=(0.02,), daemon=True).start()
 
     def tearDown(self):
-        self.router.shutdown(); self.router.server_close(); self.fake.close(); self.tmp.cleanup()
+        self.gateway.shutdown(); self.gateway.server_close(); self.fake.close(); self.tmp.cleanup()
 
     def chat(self, model, question="Eine Frage zum Nachdenken?"):
         import urllib.request
-        req = urllib.request.Request(f"http://127.0.0.1:{self.router.server_address[1]}/v1/chat/completions",
+        req = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/chat/completions",
                                      json.dumps({"model": model, "stream": True, "messages": [
                                          {"role": "user", "content": question}]}).encode(),
                                      {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
@@ -531,7 +531,7 @@ class TestThinkBudget(unittest.TestCase):
             return text, time.time() - t0, json.loads(f.readlines()[-1])
 
     def test_long_thinking_is_cut_and_answered_directly(self):
-        from qwen.policies import THINK_CUT_HINT
+        from gateway.policies import THINK_CUT_HINT
         text, took, row = self.chat("qwen-auto")
         self.assertLess(took, 2.0)                                # instead of 4 s of endless thinking
         self.assertIn("Gedanke 0", text)                          # reasoning reached the client live
@@ -554,7 +554,7 @@ class TestThinkBudget(unittest.TestCase):
         self.assertLess(took, 1.0)
 
     def test_triage_hard_question_thinks_without_hint(self):
-        from qwen.policies import TRIAGE_HINT
+        from gateway.policies import TRIAGE_HINT
         os.environ["QWEN_AUTO_TRIAGE"] = "1"
         text, took, row = self.chat("qwen-auto", "Eine schwere Rechnung?")
         self.assertEqual(row["triage"], "denken")
@@ -569,7 +569,7 @@ class TestThinkBudget(unittest.TestCase):
         self.assertTrue(config.auto_triage())
 
     def test_safety_net_rules(self):
-        from qwen.policies import needs_care, triage_request
+        from gateway.policies import needs_care, triage_request
         for q in ("Ist Warren Buffett noch am Leben?", "Wie steht der DAX heute?", "Was kostet der Ball, wenn beide 1,10 € "
                   "kosten und der Schläger 1 € mehr?", "Wer ist aktuell Bundeskanzler?", "Wetter in Ingolstadt?"):
             self.assertTrue(needs_care(q), q)
@@ -585,7 +585,7 @@ class TestThinkBudget(unittest.TestCase):
                 {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function",
                  "function": {"name": "search_web", "arguments": "{}"}}]},
                 {"role": "tool", "tool_call_id": "1", "content": "DAX 24.100 Punkte"}]
-        req = urllib.request.Request(f"http://127.0.0.1:{self.router.server_address[1]}/v1/chat/completions",
+        req = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/chat/completions",
                                      json.dumps({"model": "qwen-auto", "stream": True, "messages": msgs}).encode(),
                                      {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
         urllib.request.urlopen(req, timeout=10).read()
@@ -609,7 +609,7 @@ class TestThinkBudget(unittest.TestCase):
         self.assertNotIn("think_capped", row)
         self.assertIn("qwen-fast", config.PUBLIC_MODELS)
         import urllib.request
-        listed = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.router.server_address[1]}/v1/models"))
+        listed = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/models"))
         self.assertEqual([m["id"] for m in listed["data"]], ["qwen-auto", "qwen-coder", "qwen-fast"])
 
 
@@ -706,7 +706,7 @@ class TestMemory(unittest.TestCase):
     def test_palace_down_means_no_memories_fast(self):
         self.palace.close()
         t0 = time.time()
-        with self.assertLogs("qwen.memory", "WARNING"):
+        with self.assertLogs("gateway.memory", "WARNING"):
             self.assertEqual(self.mem.recall([{"role": "user", "content": "Hallo zusammen"}]), [])
         self.assertLess(time.time() - t0, 3)
         self.assertFalse(self.mem.healthy())
@@ -773,7 +773,7 @@ class TestVision(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
 
     def test_build_app_wires_coder_and_vision(self):
-        from qwen import server
+        from gateway import server
         with tempfile.TemporaryDirectory() as d:
             saved = config.STATS_FILE
             config.STATS_FILE = os.path.join(d, "stats.jsonl")
@@ -807,10 +807,10 @@ class TestPdfText(unittest.TestCase):
     """Broken text layers (fonts without a Unicode mapping) must count as scans — runs in the mlx-vlm venv."""
     def test_broken_text_layer_is_not_text(self):
         import subprocess
-        from qwen.ocr import VLM_PYTHON
+        from gateway.ocr import VLM_PYTHON
         if not os.path.exists(VLM_PYTHON):
             self.skipTest("mlx-vlm-venv fehlt")
-        code = ("import sys; sys.path.insert(0, 'qwen'); from pdf_pages import usable_text as u; "
+        code = ("import sys; sys.path.insert(0, 'gateway'); from pdf_pages import usable_text as u; "
                 "print(u('Mietvertrag zwischen Herrn Max Mustermann und Frau Erika Beispiel, Miete 850 Euro.'), "
                 "u(''.join(chr(i % 30 + 1) for i in range(300))), u('kurz'))")
         out = subprocess.run([VLM_PYTHON, "-c", code], capture_output=True, text=True,
@@ -818,31 +818,31 @@ class TestPdfText(unittest.TestCase):
         self.assertEqual(out, ["True", "False", "False"])
 
     def test_markdown_fence_is_removed(self):
-        from qwen.ocr import strip_fence
+        from gateway.ocr import strip_fence
         self.assertEqual(strip_fence("```markdown\n# Titel\nText\n```"), "# Titel\nText")
         self.assertEqual(strip_fence("# Titel ohne Block"), "# Titel ohne Block")
 
 
 class TestWatchdog(unittest.TestCase):
     def test_dead_reply_detection(self):
-        from qwen.watchdog import is_dead_reply
+        from gateway.watchdog import is_dead_reply
         self.assertTrue(is_dead_reply(404, b'{"error": "generation thread died"}'))
         self.assertFalse(is_dead_reply(200, b'generation thread died'))
         self.assertFalse(is_dead_reply(500, b'{"error": "other"}'))
 
     def test_restart_is_rate_limited(self):
-        from qwen.watchdog import DailyWatchdog
+        from gateway.watchdog import DailyWatchdog
         kills = []
         w = DailyWatchdog(1, kill=lambda: kills.append(1), min_gap_s=60)
         self.assertTrue(w.report_dead())
         self.assertFalse(w.report_dead())
         self.assertEqual(len(kills), 1)
 
-    def test_router_answers_friendly_and_restarts(self):
+    def test_gateway_answers_friendly_and_restarts(self):
         import http.server, urllib.request, urllib.error
         import dataclasses
-        from qwen.server import App, RouterServer
-        from qwen.watchdog import DailyWatchdog
+        from gateway.server import App, GatewayServer
+        from gateway.watchdog import DailyWatchdog
 
         class Dead(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
@@ -860,13 +860,13 @@ class TestWatchdog(unittest.TestCase):
         kills = []
         stats = os.path.join(tempfile.mkdtemp(), "s.jsonl")
         app = App(stats=StatsWriter(stats, max_bytes=1_000_000), watchdog=DailyWatchdog(0, kill=lambda: kills.append(1)))
-        router = RouterServer(("127.0.0.1", 0), app)
-        threading.Thread(target=router.serve_forever, daemon=True).start()
+        gateway = GatewayServer(("127.0.0.1", 0), app)
+        threading.Thread(target=gateway.serve_forever, daemon=True).start()
         old = config.TARGETS["daily"]
         config.TARGETS["daily"] = dataclasses.replace(old, port=up.server_address[1])
         os.environ["QWEN_AUTO_TRIAGE"] = "0"
         try:
-            req = urllib.request.Request(f"http://127.0.0.1:{router.server_address[1]}/v1/chat/completions",
+            req = urllib.request.Request(f"http://127.0.0.1:{gateway.server_address[1]}/v1/chat/completions",
                                          json.dumps({"model": "qwen-daily", "messages": [{"role": "user", "content": "hi"}]}).encode(),
                                          {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
             with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -877,13 +877,13 @@ class TestWatchdog(unittest.TestCase):
         finally:
             config.TARGETS["daily"] = old
             os.environ.pop("QWEN_AUTO_TRIAGE", None)
-            router.shutdown(); up.shutdown()
+            gateway.shutdown(); up.shutdown()
 
 
 class TestOCR(unittest.TestCase):
     def run_ocr(self, payload, pages=None, vision_ok=True):
         import base64
-        from qwen.ocr import layout_parsing
+        from gateway.ocr import layout_parsing
         self.calls = []
         def read(img, mime):
             self.calls.append(mime)
@@ -914,7 +914,7 @@ class TestOCR(unittest.TestCase):
 
     def test_parallel_pages_keep_order(self):
         import base64, time
-        from qwen.ocr import layout_parsing
+        from gateway.ocr import layout_parsing
         pages = [{"page": i, "image": str(i)} if i % 2 else {"page": i, "text": f"T{i}"} for i in range(1, 9)]
         def slow_read(img, mime):          # later pages finish earlier
             time.sleep(0.02 * (9 - int(img)))
@@ -939,11 +939,11 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
         self.assertEqual(cmd[cmd.index("--max-tokens") + 1], str(config.CODER.max_tokens))
 
-    def test_router_not_bound_to_all_interfaces(self):
-        self.assertNotIn("0.0.0.0", config.ROUTER_BIND_HOSTS)
+    def test_gateway_not_bound_to_all_interfaces(self):
+        self.assertNotIn("0.0.0.0", config.GATEWAY_BIND_HOSTS)
 
     def test_cli_prints_daily_command(self):
-        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "qwen", "config.py"),
+        out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gateway", "config.py"),
                               "cmd", "daily"], capture_output=True, text=True, check=True).stdout
         self.assertIn(config.DAILY.hf_id, out)
 
@@ -952,12 +952,12 @@ class TestConfig(unittest.TestCase):
 def chat(model, text, stream=True, extra=None, timeout=300):
     body = {"model": model, "stream": stream, "max_tokens": 400,
             "messages": [{"role": "user", "content": text}], **(extra or {})}
-    req = urllib.request.Request(f"{ROUTER}/chat/completions", data=json.dumps(body).encode(),
+    req = urllib.request.Request(f"{GATEWAY}/chat/completions", data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json", OFF_HEADER: "off"})  # not into memory
     r = urllib.request.urlopen(req, timeout=timeout)
     route_hdr = r.headers.get("X-Qwen-Route")
-    if r.headers.get(OFF_HEADER) != "off":   # an old router ignores the header → test questions end up in memory
-        raise AssertionError("Router legt Testanfragen im Gedächtnis ab — läuft noch alter Code? ai-qwen-mlx neu starten")
+    if r.headers.get(OFF_HEADER) != "off":   # an old gateway ignores the header → test questions end up in memory
+        raise AssertionError("Gateway legt Testanfragen im Gedächtnis ab — läuft noch alter Code? ai-qwen-mlx neu starten")
     if not stream:
         m = json.load(r)["choices"][0]
         return route_hdr, m["message"].get("content") or "", m.get("finish_reason"), True
@@ -978,7 +978,7 @@ def chat(model, text, stream=True, extra=None, timeout=300):
 @unittest.skipUnless(LIVE, "nur mit --live (braucht laufendes ai-qwen-mlx)")
 class TestLive(unittest.TestCase):
     def test_models_list(self):
-        ids = [m["id"] for m in json.load(urllib.request.urlopen(f"{ROUTER}/models", timeout=10))["data"]]
+        ids = [m["id"] for m in json.load(urllib.request.urlopen(f"{GATEWAY}/models", timeout=10))["data"]]
         self.assertEqual(ids, ["qwen-auto", "qwen-daily", "qwen-coder"])
 
     def test_auto_routes_and_streams(self):
@@ -1023,12 +1023,12 @@ class TestLive(unittest.TestCase):
         if not lan_ip:
             self.skipTest("keine WLAN-IP")
         with self.assertRaises(OSError):
-            socket.create_connection((lan_ip, config.ROUTER_PORT), timeout=2).close()
+            socket.create_connection((lan_ip, config.GATEWAY_PORT), timeout=2).close()
 
     def test_rejects_oversized_body(self):
-        # send only the headers with a huge Content-Length: the router must refuse without reading the body
+        # send only the headers with a huge Content-Length: the gateway must refuse without reading the body
         import http.client
-        conn = http.client.HTTPConnection("127.0.0.1", config.ROUTER_PORT, timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", config.GATEWAY_PORT, timeout=10)
         conn.putrequest("POST", "/v1/chat/completions")
         conn.putheader("Content-Type", "application/json")
         conn.putheader("Content-Length", str(config.MAX_BODY_BYTES + 1))
@@ -1037,7 +1037,7 @@ class TestLive(unittest.TestCase):
         conn.close()
 
     def test_health_reports_coder_state(self):
-        h = json.load(urllib.request.urlopen(ROUTER.replace("/v1", "") + "/health", timeout=10))
+        h = json.load(urllib.request.urlopen(GATEWAY.replace("/v1", "") + "/health", timeout=10))
         self.assertTrue(h["daily"])
         self.assertIn("coder_state", h)
         self.assertTrue(h["memory"], "MemPalace nicht erreichbar (launchd: com.yavuz.mempalace)")

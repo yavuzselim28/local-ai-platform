@@ -6,6 +6,6 @@ select = ["E", "F", "W", "B"]   # style errors, real errors (unused, undefined),
 
 [lint.per-file-ignores]
 # Older scripts and tests: only real errors (F) and common bugs (B), no style rules.
-# The router (scripts/qwen/) is checked in full.
+# The gateway (scripts/gateway/) is checked in full.
 "ops/**" = ["E"]
 "scripts/*.py" = ["E"]

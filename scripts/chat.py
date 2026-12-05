@@ -2,9 +2,9 @@
 """Terminal chat with automatic routing between two local models.
 
   daily → Qwen3.8-27B          general questions, reasoning, writing
-  coder → Qwen3-Coder-30B-A3B  code, errors, scripts, configs (started on demand by the router)
+  coder → Qwen3-Coder-30B-A3B  code, errors, scripts, configs (started on demand by the gateway)
 
-All requests go through the router (:8083) with fixed model ids (qwen-daily / qwen-coder), so the coder
+All requests go through the gateway (:8083) with fixed model ids (qwen-daily / qwen-coder), so the coder
 is loaded on demand and the loop guard applies.
 
 Routing is a fast keyword/pattern check (no extra model call). Follow-ups stay
@@ -26,20 +26,20 @@ except ImportError:
 
 DIM, RESET, BOLD, CYAN, GREEN, YELLOW = "\033[2m", "\033[0m", "\033[1m", "\033[36m", "\033[32m", "\033[33m"
 
-from qwen.config import ROUTER_URL as ROUTER  # noqa: E402
-MODELS = {  # sampling is set by the router (vendor recommendations + loop protection)
+from gateway.config import GATEWAY_URL as GATEWAY  # noqa: E402
+MODELS = {  # sampling is set by the gateway (vendor recommendations + loop protection)
     "daily": {"model": "qwen-daily", "color": CYAN},
     "coder": {"model": "qwen-coder", "color": GREEN},
 }
 
-# ── Router rules (qwen/routing.py, shared with the router) ──
-from qwen.routing import route  # noqa: E402
+# ── Routing rules (gateway/routing.py, shared with the gateway) ──
+from gateway.routing import route  # noqa: E402
 
 
 # ── Server calls ──────────────────────────────────────────────
-def router_health():
+def gateway_health():
     try:
-        with urllib.request.urlopen(f"{ROUTER}/health", timeout=3) as r:
+        with urllib.request.urlopen(f"{GATEWAY}/health", timeout=3) as r:
             return json.load(r)
     except (OSError, ValueError):
         return None
@@ -49,7 +49,7 @@ def stream(model_id, messages, show_think):
     """Streams an answer. mlx_lm.server delivers reasoning separately in the `reasoning` field
     (grey with --show-think//think, hidden otherwise), the answer in `content`."""
     req = urllib.request.Request(
-        f"{ROUTER}/v1/chat/completions",
+        f"{GATEWAY}/v1/chat/completions",
         data=json.dumps({"model": model_id, "messages": messages, "stream": True}).encode(),
         headers={"Content-Type": "application/json"},
     )
@@ -91,9 +91,9 @@ def main():
     p.add_argument("--system", default=None)
     a = p.parse_args()
 
-    health = router_health()
+    health = gateway_health()
     if not health:
-        sys.exit("Router (:8083) läuft nicht — starte mit: ai-start (oder ai-qwen-mlx)")
+        sys.exit("Gateway (:8083) läuft nicht — starte mit: ai-start (oder ai-qwen-mlx)")
     online = {name: m["model"] for name, m in MODELS.items()}
 
     sys_msg = [{"role": "system", "content": a.system}] if a.system else []
@@ -146,7 +146,7 @@ def main():
         print(f"{m['color']}[{target}]{RESET} ", end="", flush=True)
         messages.append({"role": "user", "content": user})
         try:
-            if target == "coder" and not (router_health() or {}).get("coder"):
+            if target == "coder" and not (gateway_health() or {}).get("coder"):
                 print(f"{DIM}(Coder wird geladen — erste Antwort dauert etwas länger …){RESET} ", end="", flush=True)
             answer = stream(online[target], messages, show_think)
         except KeyboardInterrupt:
