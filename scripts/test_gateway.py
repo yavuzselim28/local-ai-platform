@@ -979,7 +979,7 @@ def chat(model, text, stream=True, extra=None, timeout=300):
 class TestLive(unittest.TestCase):
     def test_models_list(self):
         ids = [m["id"] for m in json.load(urllib.request.urlopen(f"{GATEWAY}/models", timeout=10))["data"]]
-        self.assertEqual(ids, ["qwen-auto", "qwen-daily", "qwen-coder"])
+        self.assertEqual(ids, [m for m in config.PUBLIC_MODELS if m not in config.HIDDEN_MODELS])
 
     def test_auto_routes_and_streams(self):
         for text, want in [("Wie heißt die Hauptstadt von Kanada? Ein Wort.", "daily"),
