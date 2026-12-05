@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ .Release.Name }}-webui-pvc
+  name: {{ .Release.Name }}-data
   namespace: {{ .Release.Namespace }}
 spec:
   accessModes:

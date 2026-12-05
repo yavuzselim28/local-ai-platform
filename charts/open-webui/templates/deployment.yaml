@@ -1,17 +1,17 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ .Release.Name }}-open-webui
+  name: {{ .Release.Name }}
   namespace: {{ .Release.Namespace }}
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: {{ .Release.Name }}-open-webui
+      app: {{ .Release.Name }}
   template:
     metadata:
       labels:
-        app: {{ .Release.Name }}-open-webui
+        app: {{ .Release.Name }}
     spec:
       containers:
         - name: open-webui
@@ -39,4 +39,4 @@ spec:
       volumes:
         - name: webui-storage
           persistentVolumeClaim:
-            claimName: {{ .Release.Name }}-webui-pvc
+            claimName: {{ .Release.Name }}-data

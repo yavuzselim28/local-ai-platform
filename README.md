@@ -15,9 +15,9 @@ Host (macOS, Apple Silicon)
 └── Ops agents          → launchd: health checks, patching with rollback, release scout, reports
 
 Cluster (docker-desktop)
-├── phoenix             → Open WebUI (custom Helm chart, login on) — talks to the gateway on the host
+├── ai                  → Open WebUI (custom Helm chart, login on) — talks to the gateway on the host
 ├── search              → SearXNG: private web search for Open WebUI (no API key)
-├── ingress-nginx       → NGINX Ingress Controller (ollama.local, argocd.local)
+├── ingress-nginx       → NGINX Ingress Controller (chat.local, argocd.local)
 └── argocd              → ArgoCD
 ```
 
@@ -26,7 +26,7 @@ Cluster (docker-desktop)
 | URL | Service |
 |-----|---------|
 | http://localhost:3000 | Open WebUI (LoadBalancer service, bound on the Mac by Docker Desktop) |
-| http://ollama.local | Open WebUI via Ingress (`ollama-start`) |
+| http://chat.local | Open WebUI via Ingress (`chat-local`) |
 | http://argocd.local | ArgoCD |
 
 ---
@@ -50,9 +50,9 @@ Cluster (docker-desktop)
 
 ```
 mac-setup/
-├── charts/ollama/values.yaml   # Helm values for Open WebUI
+├── charts/open-webui/values.yaml   # Helm values for Open WebUI
 ├── k8s/
-│   ├── ollama-ingress-phoenix.yaml   # Ingress ollama.local → Open WebUI
+│   ├── open-webui-ingress.yaml   # Ingress chat.local → Open WebUI
 │   └── searxng.yaml                  # SearXNG web search (namespace search)
 ├── scripts/
 │   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI, both models
@@ -76,7 +76,7 @@ mac-setup/
 │   ├── test_gateway.py      # Tests for routing rules and gateway (--live against the running stack)
 │   ├── ai_stats.py          # Request statistics from the gateway
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
-│   ├── start.sh             # Open WebUI + ingress port-forward (ollama-start)
+│   ├── start.sh             # Open WebUI + ingress port-forward (chat-local)
 │   ├── update-openwebui.sh  # Update Open WebUI (GitOps: commit + push → ArgoCD)
 │   └── git-hooks/pre-push   # tests + lint before every push
 ├── memory/                  # MemPalace: install.sh + LaunchAgent
@@ -96,18 +96,18 @@ ai-help            # list of all commands; ai-help NAME shows a command's help (
 ./memory/install.sh  # long-term memory (MemPalace) as a LaunchAgent
 ai-start           # cluster, Open WebUI, both Qwen models
 ai-chat            # terminal chat (second tab)
-ollama-start       # optional: Open WebUI via http://ollama.local
+chat-local         # optional: Open WebUI via http://chat.local
 ```
 
 Update Open WebUI:
 
 ```bash
-update-openwebui   # sets the version in charts/ollama/values.yaml, commits + pushes → ArgoCD rolls it out
+update-openwebui   # sets the version in charts/open-webui/values.yaml, commits + pushes → ArgoCD rolls it out
 ```
 
 ### GitOps: GitHub → ArgoCD → cluster
 Everything in the cluster that belongs to the platform comes from this repo: ArgoCD (`argocd/root.yaml`, app of
-apps) deploys `charts/ollama` (Open WebUI) and `k8s/` (ingresses, SearXNG) from `main`, with self-heal. A change is
+apps) deploys `charts/open-webui` (Open WebUI) and `k8s/` (ingresses, SearXNG) from `main`, with self-heal. A change is
 a commit + push; a rollback is `git revert` + push. Bootstrap once: `kubectl apply -f argocd/root.yaml`.
 ingress-nginx and ArgoCD itself are upstream manifests, kept up to date by the patch agent.
 
@@ -246,7 +246,7 @@ Details: [ops/README.md](ops/README.md)
 
 | Component | PVC | Size | Contents |
 |-----------|-----|------|----------|
-| Open WebUI | ollama-app-webui-pvc | 2Gi | Chats, settings, uploads |
+| Open WebUI | open-webui-data (namespace ai) | 2Gi | Chats, settings, uploads |
 | MemPalace (host) | `~/.mempalace` | — | Long-term memory of the local AI |
 
 ---

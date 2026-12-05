@@ -1,0 +1,23 @@
+# Open WebUI (Helm chart charts/open-webui). To change the version: openWebui.image in charts/open-webui/values.yaml + git push.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: open-webui
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/yavuzselim28/mac-setup.git
+    targetRevision: main
+    path: charts/open-webui
+    helm:
+      releaseName: open-webui
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: ai
+  syncPolicy:
+    automated:
+      prune: false     # never delete automatically (the PVC holds the Open WebUI database!)
+      selfHeal: true   # changes made to the cluster outside git are reverted
+    syncOptions:
+      - CreateNamespace=true

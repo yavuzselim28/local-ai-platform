@@ -104,9 +104,9 @@ def problems(st: dict, en: bool = False) -> list[str]:
         out.append("Open WebUI not reachable (localhost:3000) — ai-start" if en else
                    "Open WebUI nicht erreichbar (localhost:3000) — ai-start")
     elif not auth:
-        out.append("Open WebUI runs without login — set auth: \"True\" in charts/ollama/values.yaml, then git commit + push"
+        out.append("Open WebUI runs without login — set auth: \"True\" in charts/open-webui/values.yaml, then git commit + push"
                    if en else
-                   "Open WebUI läuft ohne Anmeldung — in charts/ollama/values.yaml auth: \"True\", dann git commit + push (ArgoCD rollt aus)")
+                   "Open WebUI läuft ohne Anmeldung — in charts/open-webui/values.yaml auth: \"True\", dann git commit + push (ArgoCD rollt aus)")
     elif default_password_works():
         out.append("Open WebUI still has the initial password (admin@localhost / admin) — change it at http://localhost:3000"
                    if en else

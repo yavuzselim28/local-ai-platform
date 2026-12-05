@@ -39,12 +39,12 @@ bring_up_cluster() {
   fi
   say "${G}✓${N} Docker + Kubernetes ready"
 
-  # Open WebUI (LoadBalancer service ollama-app-open-webui-host → localhost:3000; the pod may still be starting)
+  # Open WebUI (LoadBalancer service open-webui-host → localhost:3000; the pod may still be starting)
   for _ in $(seq 1 40); do curl -s -m 3 -o /dev/null http://localhost:3000 && break; sleep 3; done
   if curl -s -m 3 -o /dev/null http://localhost:3000; then
     say "${G}✓${N} Open WebUI → http://localhost:3000"
   else
-    say "${Y}!${N} Open WebUI not reachable yet — kubectl -n phoenix get pods,svc"
+    say "${Y}!${N} Open WebUI not reachable yet — kubectl -n ai get pods,svc"
   fi
 
   # web search (SearXNG in the cluster, namespace search) — create it if missing

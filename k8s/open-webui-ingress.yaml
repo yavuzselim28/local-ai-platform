@@ -1,8 +1,10 @@
+# Open WebUI at http://chat.local through the nginx ingress (optional, see scripts/start.sh).
+# Normal access is http://localhost:3000 (LoadBalancer service open-webui-host).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: ollama-ingress
-  namespace: phoenix
+  name: open-webui
+  namespace: ai
   annotations:
     nginx.ingress.kubernetes.io/rewrite-target: /
     nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
@@ -10,12 +12,12 @@ metadata:
 spec:
   ingressClassName: nginx
   rules:
-  - host: ollama.local
+  - host: chat.local
     http:
       paths:
       - backend:
           service:
-            name: ollama-app-open-webui
+            name: open-webui
             port:
               number: 8080
         path: /

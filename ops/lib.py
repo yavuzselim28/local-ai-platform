@@ -140,8 +140,10 @@ def save_state(name: str, data: dict) -> None:
 
 
 # ── GitOps: GitHub → ArgoCD → Cluster ────────────────────────
-WEBUI_VALUES = REPO_DIR / "charts/ollama/values.yaml"
-ARGO_APPS = ("root", "ollama-app", "platform")
+WEBUI_VALUES = REPO_DIR / "charts/open-webui/values.yaml"
+WEBUI_NS = "ai"                 # namespace, ArgoCD app, deployment and pod label of Open WebUI
+WEBUI_APP = "open-webui"
+ARGO_APPS = ("root", WEBUI_APP, "platform")
 
 
 def git(*args: str, timeout: float = 120) -> tuple[int, str]:

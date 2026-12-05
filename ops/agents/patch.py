@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from lib import (ENV, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
+from lib import (WEBUI_APP, WEBUI_NS, ENV, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
                  WARN, REPO_DIR, STATE_DIR, WEBUI_VALUES, Result, Update, argo_app, argo_refresh, gitops_push,
                  gitops_revert, http_json, http_status, load_state, log_change, run, save_state, version_kind)
 from agents.health import _gh_releases, _image_tag
@@ -165,16 +165,16 @@ class PatchAgent:
 
     # ── Open WebUI ────────────────────────────────────────────
     def backup_webui_db(self) -> Path | None:
-        rc, pod = run(["kubectl", "get", "pod", "-n", "phoenix", "-l", "app=ollama-app-open-webui", "-o",
+        rc, pod = run(["kubectl", "get", "pod", "-n", WEBUI_NS, "-l", f"app={WEBUI_APP}", "-o",
                        "jsonpath={.items[0].metadata.name}"], timeout=20)
         if rc != 0 or not pod:
-            rc, out = run("kubectl get pods -n phoenix -o name | grep webui | head -1 | cut -d/ -f2", timeout=20)
+            rc, out = run(f"kubectl get pods -n {WEBUI_NS} -o name | grep webui | head -1 | cut -d/ -f2", timeout=20)
             pod = out.strip()
         if not pod:
             return None
         BACKUP_DIR.mkdir(exist_ok=True)
         dest = BACKUP_DIR / f"webui-{datetime.now():%Y-%m-%d_%H%M}.db"
-        rc, out = run(["kubectl", "cp", f"phoenix/{pod}:/app/backend/data/webui.db", str(dest)], timeout=120)
+        rc, out = run(["kubectl", "cp", f"{WEBUI_NS}/{pod}:/app/backend/data/webui.db", str(dest)], timeout=120)
         try:
             ok = rc == 0 and sqlite3.connect(dest).execute("pragma integrity_check").fetchone()[0] == "ok"
         except sqlite3.Error:
@@ -186,7 +186,7 @@ class PatchAgent:
         return dest
 
     def openwebui(self) -> None:
-        current = _image_tag("phoenix", "ollama-app-open-webui")
+        current = _image_tag(WEBUI_NS, WEBUI_APP)
         tags = _gh_releases("open-webui/open-webui", 5)
         latest = tags[0].lstrip("v") if tags else ""
         if not current or not latest:
@@ -208,8 +208,8 @@ class PatchAgent:
 
         def healthy() -> bool:
             v = http_json("http://localhost:3000/api/version", timeout=5)
-            return argo_deployed("ollama-app", commit) and bool(v) and v.get("version") == latest
-        argo_refresh("ollama-app")
+            return argo_deployed(WEBUI_APP, commit) and bool(v) and v.get("version") == latest
+        argo_refresh(WEBUI_APP)
         if wait_until(healthy, 600, 10):
             self.r.add("Open WebUI", "Update", OK, f"{current} → {latest} über ArgoCD (Commit {commit[:7]}, "
                        f"Backup: {backup.name})")
@@ -219,8 +219,8 @@ class PatchAgent:
         ok, rev = gitops_revert(commit, f"revert: Open WebUI {latest} nicht gesund → zurück auf {current} (Ops-Agent)")
         back = False
         if ok:
-            argo_refresh("ollama-app")
-            back = wait_until(lambda: argo_deployed("ollama-app", rev) and
+            argo_refresh(WEBUI_APP)
+            back = wait_until(lambda: argo_deployed(WEBUI_APP, rev) and
                               (http_json("http://localhost:3000/api/version", timeout=5) or {}).get("version")
                               == current, 600, 10)
         detail = (f"{latest} nicht gesund → git revert ({rev[:7]}), ArgoCD zurück auf {current}" if back else

@@ -4,7 +4,7 @@ openWebui:
   # Docker Desktop exposes LoadBalancer services on the Mac (all interfaces) → http://localhost:3000.
   # Replaces kubectl port-forward, which died on every broken connection ("Load failed" in the browser).
   hostPort: 3000
-  auth: "True"          # Anmeldung an (Pflicht für Handy-Zugriff über Tailscale, ai-remote)
+  auth: "True"          # login on (required for phone access via Tailscale, ai-remote)
   storage: 2Gi
   resources:
     requests:
@@ -19,11 +19,11 @@ openWebui:
     # Connections: 8000 = vllm-swift (ai-qwen-vllm), 8081 = Qwen3.8 Daily, 8082 = Qwen3-Coder, 8083 = qwen-auto AI-Gateway (alle via ai-qwen-mlx)
     OPENAI_API_BASE_URLS: "http://10.254.254.254:8000/v1;http://10.254.254.254:8081/v1;http://10.254.254.254:8082/v1;http://10.254.254.254:8083/v1"
     OPENAI_API_KEYS: "dummy;dummy;dummy;dummy"
-  # Weitere Umgebungsvariablen für Open WebUI (Name: Wert)
+  # More environment variables for Open WebUI (name: value)
   extraEnv:
-    # Texterkennung für gescannte PDFs und Bilder: Open WebUI liest PDFs sonst ohne OCR (Scan → leer).
-    # "paddleocr_vl" gilt NUR für PDFs und Bilder; Word/Excel/… bleiben bei den eingebauten Loadern.
-    # Das AI-Gateway bildet die Schnittstelle nach (POST /layout-parsing) und lässt das lokale Bild-Modell lesen.
+    # Text recognition for scanned PDFs and images: otherwise Open WebUI reads PDFs without OCR (scan → empty).
+    # "paddleocr_vl" applies ONLY to PDFs and images; Word/Excel/… keep the built-in loaders.
+    # The AI gateway emulates the API (POST /layout-parsing) and lets the local vision model read.
     # ⚠️ Open WebUI speichert diese Einstellungen in seiner DB (Tabelle config, rag.*) — ein dort gespeicherter Wert
     # gewinnt gegen die Variable. Hier wirken sie nur bei frischer DB; sonst Admin → Einstellungen → Dokumente.
     CONTENT_EXTRACTION_ENGINE: "paddleocr_vl"

@@ -1,11 +1,11 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ .Release.Name }}-open-webui
+  name: {{ .Release.Name }}
   namespace: {{ .Release.Namespace }}
 spec:
   selector:
-    app: {{ .Release.Name }}-open-webui
+    app: {{ .Release.Name }}
   ports:
     - port: {{ .Values.openWebui.port }}
       targetPort: {{ .Values.openWebui.port }}

@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 import shutil
 
-from lib import (ARGO_APPS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, OK, WARN, REPO_DIR, Result, Update, argo_app, http_json,
+from lib import (ARGO_APPS, WEBUI_APP, WEBUI_NS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, OK, WARN, REPO_DIR, Result, Update, argo_app, http_json,
                  http_status, load_state, run, save_state, version_kind)
 
 DISK_WARN_GB, DISK_FAIL_GB = 50, 15
@@ -129,7 +129,7 @@ def check_ai_stack(r: Result) -> None:
     if code == 200:
         r.add("KI-Stack", "Open WebUI", OK, "erreichbar (localhost:3000)")
     else:
-        r.add("KI-Stack", "Open WebUI", WARN, "nicht erreichbar (Pod/Service prüfen: kubectl -n phoenix get pods,svc)")
+        r.add("KI-Stack", "Open WebUI", WARN, "nicht erreichbar (Pod/Service prüfen: kubectl -n ai get pods,svc)")
         return
     check_remote(r)
 
@@ -145,7 +145,7 @@ def check_gitops(r: Result) -> None:
     bad += [f"{n}: fehlt" for n in missing]
     if bad:
         return r.add("GitOps", "ArgoCD", WARN, "nicht synchron/gesund: " + ", ".join(bad) + " (argocd.local)")
-    rev = apps["ollama-app"].get("revision", "")[:7]
+    rev = apps[WEBUI_APP].get("revision", "")[:7]
     r.add("GitOps", "ArgoCD", OK, f"{len(apps)} Apps synchron mit GitHub main ({rev})")
 
 
@@ -167,7 +167,7 @@ def check_remote(r: Result) -> None:
     import ai_remote
     auth = ai_remote.webui_auth()
     if auth is False:
-        r.add("KI-Stack", "Anmeldung", WARN, "Open WebUI läuft ohne Anmeldung (charts/ollama/values.yaml auth)")
+        r.add("KI-Stack", "Anmeldung", WARN, "Open WebUI läuft ohne Anmeldung (charts/open-webui/values.yaml auth)")
     elif auth and ai_remote.default_password_works():
         r.add("KI-Stack", "Anmeldung", WARN, "Open WebUI hat noch das Startpasswort admin@localhost/admin — ändern")
     elif auth:
@@ -238,7 +238,7 @@ def check_updates(r: Result, k8s_ok: bool) -> None:
         _add_update(r, "MemPalace (Gedächtnis)", cur, pypi["info"]["version"])
     if not k8s_ok:
         return
-    webui = _image_tag("phoenix", "ollama-app-open-webui")
+    webui = _image_tag(WEBUI_NS, WEBUI_APP)
     tags = _gh_releases("open-webui/open-webui", 5)
     if webui and tags:
         _add_update(r, "Open WebUI", webui, tags[0].lstrip("v"))

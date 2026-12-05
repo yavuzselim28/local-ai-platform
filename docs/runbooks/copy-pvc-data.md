@@ -2,7 +2,7 @@
 
 ## Problem
 When a Helm release name changes, a new empty PVC is created.
-The old PVC still contains the data (e.g. Ollama models) but the new Pod uses the new empty PVC.
+The old PVC still contains the data (e.g. app data) but the new Pod uses the new empty PVC.
 
 ## When do I need this?
 - After renaming a Helm release
@@ -25,7 +25,7 @@ cat > /tmp/copy-pod.yaml << 'YAML'
 apiVersion: v1
 kind: Pod
 metadata:
-  name: ollama-copy
+  name: pvc-copy
   namespace: <namespace>
 spec:
   containers:
@@ -52,13 +52,13 @@ kubectl apply -f /tmp/copy-pod.yaml
 
 ### 3. Watch the logs
 ```bash
-kubectl logs -n <namespace> ollama-copy -f
+kubectl logs -n <namespace> pvc-copy -f
 ```
 Wait for `DONE` at the end.
 
 ### 4. Cleanup
 ```bash
-kubectl delete pod ollama-copy -n <namespace>
+kubectl delete pod pvc-copy -n <namespace>
 ```
 
 ### 5. Restart the Deployment

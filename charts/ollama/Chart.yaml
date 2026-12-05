@@ -1,8 +1,0 @@
-# Open WebUI für das lokale KI-Setup. Deployt von ArgoCD (argocd/apps/ollama-app.yaml) — nicht mehr per helm upgrade.
-# Die Version steht in values.yaml (openWebui.image); ändern + git push genügt.
-apiVersion: v2
-name: ollama-chart
-description: Open WebUI (Deployment, Service, PVC) für das lokale KI-Setup
-type: application
-version: 0.1.0
-appVersion: "1.16.0"

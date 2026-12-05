@@ -1,4 +1,4 @@
-# Plattform-Manifeste aus k8s/: Ingresses (ollama.local, argocd.local) und SearXNG.
+# Platform manifests from k8s/: ingresses (chat.local, argocd.local) and SearXNG.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
