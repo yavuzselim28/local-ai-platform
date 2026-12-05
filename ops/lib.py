@@ -258,7 +258,7 @@ class Lock:
         try:
             fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SystemExit("Ein anderer Ops-Lauf ist noch aktiv — abgebrochen.")
+            raise SystemExit("Ein anderer Ops-Lauf ist noch aktiv — abgebrochen.") from None
         return self
 
     def __exit__(self, *exc):

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Läuft vor jedem "git push" (eingerichtet mit: git config core.hooksPath scripts/git-hooks).
+# Schlägt etwas fehl, wird NICHT gepusht. Im Notfall überspringen: git push --no-verify
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 1
+fail=0
+step() { printf "▸ %-28s" "$1"; shift; if out=$("$@" 2>&1); then echo "✓"; else echo "✗"; echo "$out" | tail -25; fail=1; fi; }
+
+step "Router-Tests" python3 scripts/test_router.py
+step "Ops-Tests" bash -c "cd ops && python3 test_ops.py"
+if command -v ruff >/dev/null; then step "Code-Prüfung (ruff)" ruff check ops scripts
+elif command -v pipx >/dev/null; then step "Code-Prüfung (ruff)" pipx run ruff check ops scripts
+else echo "▸ Code-Prüfung übersprungen (weder ruff noch pipx gefunden)"; fi
+
+if [ "$fail" = 1 ]; then echo "✗ Push abgebrochen — erst die Fehler oben beheben."; exit 1; fi
+echo "✓ Alles grün — Push läuft."

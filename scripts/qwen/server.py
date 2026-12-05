@@ -34,9 +34,8 @@ from .memory import MemoryClient, memory_wanted, with_memories
 from .ocr import layout_parsing
 from .policies import (TRIAGE_MARKER, TRIAGE_PEEK_CHARS, after_think_cut, needs_care, prepare_request,
                        triage_request)
-from .routing import text_of
 from .priority import PrefillGate
-from .routing import choose_target
+from .routing import choose_target, text_of
 from .stats import StatsWriter
 from .upstream import is_up, target_up
 from .watchdog import FRIENDLY, DailyWatchdog, is_dead_reply
@@ -231,73 +230,31 @@ class Handler(BaseHTTPRequestHandler):
     def _forward(self, target: str, body: dict, stream: bool, memory_state: str = "off",
                  t0: float | None = None, on_first_token=None, triage_body: dict | None = None,
                  careful: bool = False) -> dict:
-        """Leitet weiter und gibt Statistikfelder plus den Antworttext ("answer") zurück. Fehler nach Beginn der
-        Antwort beenden den Stream sauber (statt eine zweite HTTP-Antwort mitten in den Stream zu schreiben)."""
+        """Leitet weiter und gibt Statistikfelder plus den Antworttext ("answer") zurück. Ablauf:
+        Triage (optional) → Anfrage ans Modell → Wächter bei hängendem Daily → Kopfzeilen → Stream mit Denk-Budget.
+        Fehler nach Beginn der Antwort beenden den Stream sauber (statt eine zweite HTTP-Antwort zu schreiben)."""
         # ttft_s: erstes sichtbares Token (auch Denktext), answer_s: erstes Antwort-Token — beide ab Eingang im Router
         result = {"chars": 0, "loop_guard": False, "status": None, "error": None, "answer": "",
                   "ttft_s": None, "answer_s": None}
         t0 = t0 or time.time()
-        headers_sent = False
-        content = ""
-        conn = http.client.HTTPConnection(config.MODEL_HOST, config.TARGETS[target].port,
-                                          timeout=config.UPSTREAM_TIMEOUT_S)
+        conn, headers_sent, content = None, False, ""
         try:
-            resp = content_type = None
-            if triage_body is not None:   # erst ohne Denken: antwortet direkt oder meldet "[DENKEN]"
-                tconn = http.client.HTTPConnection(config.MODEL_HOST, config.TARGETS[target].port,
-                                                   timeout=config.UPSTREAM_TIMEOUT_S)
-                tconn.request("POST", "/v1/chat/completions", body=json.dumps(triage_body),
-                              headers={"Content-Type": "application/json", "Authorization": "Bearer local"})
-                tresp = tconn.getresponse()
-                decision, buffered = self._triage_peek(tresp) if tresp.status == 200 else ("denken", [])
-                if decision == "direkt" and careful:   # Sicherheitsnetz: aktueller Stand / Zahlen → gründlich
-                    decision = "netz"
-                result["triage"] = decision
-                log.info("🧭 Triage: %s", {"direkt": "direkt (ohne Denken)", "werkzeug": "sucht/nutzt Werkzeug (ohne Denken)",
-                                           "netz": "Sicherheitsnetz → denkt nach", "denken": "denkt nach"}[decision])
-                if decision in ("direkt", "werkzeug"):
-                    conn.close()
-                    conn, resp, content_type = tconn, itertools.chain(buffered, tresp), tresp.getheader("Content-Type")
-                    result["status"] = 200
-                else:
-                    tconn.close()   # Generierung stoppen; gleiche Frage mit Denken
-            if resp is None:
-                conn.request("POST", "/v1/chat/completions", body=json.dumps(body),
-                             headers={"Content-Type": "application/json", "Authorization": "Bearer local"})
-                resp = conn.getresponse()
+            picked = self._triage(target, triage_body, careful, result) if triage_body is not None else None
+            if picked:
+                conn, resp, content_type = picked
+            else:
+                conn, resp = _post(target, body)
                 result["status"] = resp.status
                 content_type = resp.getheader("Content-Type", "application/json")
                 if resp.status != 200:
                     raw = resp.read()
-                    if target == "daily" and is_dead_reply(resp.status, raw):
-                        result["error"] = "daily_dead"
-                        if self.app.watchdog:
-                            self.app.watchdog.report_dead()
-                        self.send_json(503, {"error": {"message": FRIENDLY, "type": "daily_restarting"}})
+                    if self._daily_dead(target, resp.status, raw, result):
                         return result
                     resp = _Replay(raw)
-            self.send_response(result["status"])
-            self.send_header("Content-Type", content_type or "text/event-stream")
-            self.send_header("X-Qwen-Route", target)
-            self.send_header("X-Qwen-Memory", memory_state)   # zeigt, ob Gedächtnis für diese Anfrage aktiv war
-            self.end_headers()
+            self._send_headers(result["status"], content_type, target, memory_state)
             headers_sent = True
             if stream and result["status"] == 200:
-                content, result["loop_guard"] = self._relay_stream(resp, target, body["model"], result, t0,
-                                                                   on_first_token, config.think_budget_s())
-                if result.pop("think_cut", False):   # Denk-Budget erschöpft → ohne Denken direkt antworten lassen
-                    reasoning = result.pop("reasoning", "")
-                    log.warning("⏱  Denk-Budget (%.0f s) erschöpft bei %s → antwortet jetzt direkt (%d Zeichen Überlegungen)",
-                                config.think_budget_s(), target, len(reasoning))
-                    result["think_capped"] = True
-                    conn.close()   # erste Generierung stoppen
-                    conn = http.client.HTTPConnection(config.MODEL_HOST, config.TARGETS[target].port,
-                                                      timeout=config.UPSTREAM_TIMEOUT_S)
-                    conn.request("POST", "/v1/chat/completions", body=json.dumps(after_think_cut(body, reasoning)),
-                                 headers={"Content-Type": "application/json", "Authorization": "Bearer local"})
-                    more, result["loop_guard"] = self._relay_stream(conn.getresponse(), target, body["model"], result, t0)
-                    content += more
-                result.pop("reasoning", None)
+                conn, content = self._stream_with_budget(conn, resp, target, body, result, t0, on_first_token)
                 result["answer"] = content
             else:
                 result["answer"] = self._relay_body(resp)
@@ -306,19 +263,74 @@ class Handler(BaseHTTPRequestHandler):
             log.info("Client hat die Verbindung geschlossen")
             result["error"] = "client_closed"
         except OSError as e:
-            log.error("Fehler bei %s: %s", target, e)
-            result["error"] = str(e)[:120]
-            try:
-                if not headers_sent:
-                    self.send_json(502, {"error": {"message": f"{target}: {e}"}})
-                elif stream:
-                    self.wfile.write(closing_events(content, body["model"], f"\n\n> ⚠️ *Verbindung zu {target} abgebrochen: {e}*"))
-                    self.wfile.flush()
-            except OSError:
-                pass
+            self._fail(target, e, result, headers_sent, stream, content, body["model"])
         finally:
-            conn.close()  # bei Client-Abbruch/Schleife auch die Verbindung zum Modell schließen → Generierung stoppt
+            if conn:
+                conn.close()  # bei Client-Abbruch/Schleife auch die Verbindung zum Modell schließen → Generierung stoppt
         return result
+
+    def _triage(self, target: str, triage_body: dict, careful: bool, result: dict):
+        """Erst ohne Denken fragen. Antwortet das Modell direkt oder ruft ein Werkzeug → (conn, resp, content_type)
+        zum Weiterreichen; braucht es Denken (oder greift das Sicherheitsnetz) → None."""
+        tconn, tresp = _post(target, triage_body)
+        decision, buffered = self._triage_peek(tresp) if tresp.status == 200 else ("denken", [])
+        if decision == "direkt" and careful:   # Sicherheitsnetz: aktueller Stand / Zahlen → gründlich
+            decision = "netz"
+        result["triage"] = decision
+        log.info("🧭 Triage: %s", TRIAGE_LOG[decision])
+        if decision in ("direkt", "werkzeug"):
+            result["status"] = 200
+            return tconn, itertools.chain(buffered, tresp), tresp.getheader("Content-Type")
+        tconn.close()   # Generierung stoppen; gleiche Frage mit Denken
+        return None
+
+    def _daily_dead(self, target: str, status: int, raw: bytes, result: dict) -> bool:
+        """Hängt Daily (generation thread died)? Dann Wächter auslösen und verständliche 503 senden."""
+        if target != "daily" or not is_dead_reply(status, raw):
+            return False
+        result["error"] = "daily_dead"
+        if self.app.watchdog:
+            self.app.watchdog.report_dead()
+        self.send_json(503, {"error": {"message": FRIENDLY, "type": "daily_restarting"}})
+        return True
+
+    def _send_headers(self, status: int, content_type: str | None, target: str, memory_state: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type or "text/event-stream")
+        self.send_header("X-Qwen-Route", target)
+        self.send_header("X-Qwen-Memory", memory_state)   # zeigt, ob Gedächtnis für diese Anfrage aktiv war
+        self.end_headers()
+
+    def _stream_with_budget(self, conn, resp, target: str, body: dict, result: dict, t0: float, on_first_token):
+        """Stream durchreichen; ist das Denk-Budget erschöpft, ohne Denken direkt antworten lassen.
+        Gibt die (ggf. neue) Verbindung und den Antworttext zurück."""
+        content, result["loop_guard"] = self._relay_stream(resp, target, body["model"], result, t0,
+                                                           on_first_token, config.think_budget_s())
+        if result.pop("think_cut", False):
+            reasoning = result.pop("reasoning", "")
+            log.warning("⏱  Denk-Budget (%.0f s) erschöpft bei %s → antwortet jetzt direkt (%d Zeichen Überlegungen)",
+                        config.think_budget_s(), target, len(reasoning))
+            result["think_capped"] = True
+            conn.close()   # erste Generierung stoppen
+            conn, resp = _post(target, after_think_cut(body, reasoning))
+            more, result["loop_guard"] = self._relay_stream(resp, target, body["model"], result, t0)
+            content += more
+        result.pop("reasoning", None)
+        return conn, content
+
+    def _fail(self, target: str, e: OSError, result: dict, headers_sent: bool, stream: bool, content: str,
+              model: str) -> None:
+        log.error("Fehler bei %s: %s", target, e)
+        result["error"] = str(e)[:120]
+        try:
+            if not headers_sent:
+                self.send_json(502, {"error": {"message": f"{target}: {e}"}})
+            elif stream:
+                note = f"\n\n> ⚠️ *Verbindung zu {target} abgebrochen: {e}*"
+                self.wfile.write(closing_events(content, model, note))
+                self.wfile.flush()
+        except OSError:
+            pass
 
     def _relay_stream(self, resp, target: str, model: str, timing: dict | None = None,
                       t0: float = 0.0, on_first_token=None, think_budget_s: float = 0.0) -> tuple[str, bool]:
@@ -388,6 +400,18 @@ class Handler(BaseHTTPRequestHandler):
             return json.loads(b"".join(chunks))["choices"][0]["message"].get("content") or ""
         except (ValueError, KeyError, IndexError, TypeError):
             return ""
+
+
+TRIAGE_LOG = {"direkt": "direkt (ohne Denken)", "werkzeug": "sucht/nutzt Werkzeug (ohne Denken)",
+              "netz": "Sicherheitsnetz → denkt nach", "denken": "denkt nach"}
+
+
+def _post(target: str, body: dict) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+    """Chat-Anfrage an ein Modell; gibt Verbindung (zum späteren Schließen = Generierung stoppen) und Antwort zurück."""
+    conn = http.client.HTTPConnection(config.MODEL_HOST, config.TARGETS[target].port, timeout=config.UPSTREAM_TIMEOUT_S)
+    conn.request("POST", "/v1/chat/completions", body=json.dumps(body),
+                 headers={"Content-Type": "application/json", "Authorization": "Bearer local"})
+    return conn, conn.getresponse()
 
 
 class _Replay:

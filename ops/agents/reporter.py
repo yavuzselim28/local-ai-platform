@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from lib import FAIL, ICON, INFO, LEVEL_ORDER, NO_MEMORY, OK, REPORT_DIR, WARN, Result, http_json, notify
+from lib import FAIL, ICON, LEVEL_ORDER, NO_MEMORY, OK, REPORT_DIR, WARN, Result, http_json, notify
 
 ROUTER = "http://localhost:8083"
 KIND_LABEL = {"patch": "Patch", "minor": "Nebenversion", "major": "Hauptversion", "unknown": "?"}

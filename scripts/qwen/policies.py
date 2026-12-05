@@ -3,7 +3,8 @@
   - echte Modell-ID setzen (mlx_lm.server würde sonst ein fremdes Modell zusätzlich laden)
   - Sampling-Defaults des Ziels, nur wenn der Client nichts mitschickt
   - Vision: keine Tools (mlx_vlm.server)
-  - ohne Denken: Hintergrundaufgaben von Open WebUI (Titel, Tags, Folgefragen) und das Modell qwen-fast. Gemessen 04.12.2026: Titel mit
+  - ohne Denken: Hintergrundaufgaben von Open WebUI (Titel, Tags, Folgefragen) und das Modell qwen-fast.
+    Gemessen 04.12.2026: Titel mit
     Denken 22,9 s / 376 Tokens, ohne 1,4 s / 17 Tokens, gleiches Ergebnis — mit Denken bremsten sie parallele Chats
   - Coder: Sprachhinweis (antwortet sonst oft Englisch) und nur Recherche-Tools durchlassen: Open WebUI schickt
     ~39 eingebaute Tools, der Coder rief daraus übereifrig z.B. create_tool auf (29.11.2026)

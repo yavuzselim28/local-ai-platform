@@ -53,8 +53,16 @@ FOLLOWUP_WORDS = set(
 )
 # "das" als Pronomen ("Wie funktioniert das?"), nicht als Artikel vor einem Nomen ("das Wetter")
 DAS_PRONOUN = r"\b[Dd]as\b(?!\s+[A-ZÄÖÜ])"
-CODE_VERBS = r"\b(write|fix|refactor|optimi[sz]e|convert|implement|debug|review|explain this) (a |the |my |this )?(code|function|script|query|class|regex|test|bug|error|program)"
-CODE_VERBS_DE = r"\b(schreib|erstell|bau|implementier|programmier|refaktorier|debugg|optimier)\w*\b.{0,40}\b(funktion|methode|klasse|skript|script|programm|code|regex|test|algorithmus)"
+CODE_VERBS = (r"\b(write|fix|refactor|optimi[sz]e|convert|implement|debug|review|explain this) (a |the |my |this )?"
+              r"(code|function|script|query|class|regex|test|bug|error|program)")
+CODE_VERBS_DE = (r"\b(schreib|erstell|bau|implementier|programmier|refaktorier|debugg|optimier)\w*\b.{0,40}"
+                 r"\b(funktion|methode|klasse|skript|script|programm|code|regex|test|algorithmus)")
+
+
+def word_score(w: str) -> int:
+    if w in TECH_WORDS:
+        return 2
+    return 1 if w in CODE_WORDS or (w.startswith(CODE_STEMS) and not w.startswith(STEM_EXCEPTIONS)) else 0
 
 
 def route(text: str, last: str | None = None) -> str:
@@ -62,7 +70,7 @@ def route(text: str, last: str | None = None) -> str:
     words = re.findall(r"[\w+/#.-]+", text.lower())
     # Bindestrich-Komposita ("Python-Funktion", "Java-Klasse") zusätzlich in Teile zerlegen
     words += [part for w in words if "-" in w for part in w.split("-") if part]
-    score += sum(2 if w in TECH_WORDS else 1 if w in CODE_WORDS or (w.startswith(CODE_STEMS) and not w.startswith(STEM_EXCEPTIONS)) else 0 for w in words)
+    score += sum(word_score(w) for w in words)
     if re.search(CODE_VERBS, text, re.I) or re.search(CODE_VERBS_DE, text, re.I):
         score += 2
     if score >= 2:

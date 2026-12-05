@@ -588,7 +588,7 @@ class TestThinkBudget(unittest.TestCase):
         req = urllib.request.Request(f"http://127.0.0.1:{self.router.server_address[1]}/v1/chat/completions",
                                      json.dumps({"model": "qwen-auto", "stream": True, "messages": msgs}).encode(),
                                      {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
-        text = urllib.request.urlopen(req, timeout=10).read().decode()
+        urllib.request.urlopen(req, timeout=10).read()
         with open(self.stats) as f:
             row = json.loads(f.readlines()[-1])
         self.assertEqual(row["triage"], "direkt")               # Zusammenfassung der Suche: kein Umweg übers Denken

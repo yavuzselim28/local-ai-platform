@@ -17,7 +17,7 @@ Commands:
   /think        toggle showing the daily model's reasoning
   /reset        clear history          /exit or Ctrl-D   quit
 """
-import argparse, json, re, sys, urllib.request
+import argparse, json, sys, urllib.request
 
 try:
     import readline  # noqa: F401  (arrow keys / history in input())
