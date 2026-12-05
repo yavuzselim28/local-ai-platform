@@ -1,0 +1,26 @@
+# Same checks as the local pre-push hook (scripts/git-hooks/pre-push), plus a Helm lint of the Open WebUI chart.
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-latest          # the platform targets macOS on Apple Silicon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Gateway tests
+        run: python3 scripts/test_gateway.py
+      - name: Ops tests
+        working-directory: ops
+        run: python3 test_ops.py
+      - name: Lint (ruff)
+        run: pipx run ruff check ops scripts
+      - name: Helm lint
+        run: |
+          brew install helm
+          helm lint charts/open-webui

@@ -7,7 +7,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://github.com/yavuzselim28/mac-setup.git
+    repoURL: https://github.com/yavuzselim28/local-ai-platform.git
     targetRevision: main
     path: charts/open-webui
     helm:
