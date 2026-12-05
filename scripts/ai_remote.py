@@ -7,7 +7,7 @@
 
 Nur deine eigenen Tailscale-Geräte erreichen die Adresse ("tailscale serve"), nicht das Internet
 ("tailscale funnel" wird bewusst nicht benutzt). Die Freigabe bleibt über Neustarts bestehen; sie
-funktioniert, solange der Mac wach ist und ai-start lief (Port-Forward auf localhost:3000).
+funktioniert, solange der Mac wach ist und ai-start lief (Open WebUI auf localhost:3000).
 Voraussetzungen: Tailscale-App angemeldet, HTTPS-Zertifikate im Tailnet erlaubt, Open-WebUI-Anmeldung an.
 Auf dem iPhone: Tailscale-App (gleiches Konto) → Adresse in Safari öffnen → Teilen → "Zum Home-Bildschirm".
 """

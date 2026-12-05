@@ -1,0 +1,14 @@
+# Open WebUI on the Mac at localhost:{{ .Values.openWebui.hostPort }} (Docker Desktop binds LoadBalancer ports on
+# the host). The ClusterIP service stays for in-cluster users such as the ollama.local ingress.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-open-webui-host
+  namespace: {{ .Release.Namespace }}
+spec:
+  type: LoadBalancer
+  selector:
+    app: {{ .Release.Name }}-open-webui
+  ports:
+    - port: {{ .Values.openWebui.hostPort }}
+      targetPort: {{ .Values.openWebui.port }}

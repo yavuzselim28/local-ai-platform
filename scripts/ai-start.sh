@@ -3,14 +3,13 @@
 #   1. Daily model (:8081) + AI gateway (:8083) — load right away, in parallel to everything else (coder/vision on demand)
 #   2. Docker Desktop + Kubernetes (starts Docker if needed)
 #   3. Loopback alias 10.254.254.254 (so Open WebUI in the cluster reaches the models)
-#   4. Open WebUI port-forward → http://localhost:3000
+#   4. Open WebUI → http://localhost:3000 (LoadBalancer service from the Helm chart, Docker Desktop binds it)
 #   5. Memory (MemPalace, LaunchAgent com.yavuz.mempalace) is running
 #   6. Web search (SearXNG in the cluster) is running; phone access (ai-remote) is only reported
 #   7. Finally one status line: operational (green) or degraded (yellow, listing what is down)
-# Ctrl-C stops the models. Docker/K8s/port-forward keep running.
+# Ctrl-C stops the models. Docker/K8s keep running.
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 SCRIPTS="$HOME/mac-setup/scripts"
-PF_AGENT="gui/$(id -u)/com.yavuz.port-forward"
 MEM_AGENT="gui/$(id -u)/com.yavuz.mempalace"
 G="\033[32m"; Y="\033[33m"; R="\033[31m"; N="\033[0m"
 say() { echo -e "[ai-start] $*"; }
@@ -40,15 +39,12 @@ bring_up_cluster() {
   fi
   say "${G}✓${N} Docker + Kubernetes ready"
 
-  # Open WebUI port-forward (LaunchAgent com.yavuz.port-forward keeps it alive)
-  if ! curl -s -m 3 -o /dev/null http://localhost:3000; then
-    launchctl kickstart -k "$PF_AGENT" 2>/dev/null
-    for _ in $(seq 1 40); do curl -s -m 3 -o /dev/null http://localhost:3000 && break; sleep 3; done
-  fi
+  # Open WebUI (LoadBalancer service ollama-app-open-webui-host → localhost:3000; the pod may still be starting)
+  for _ in $(seq 1 40); do curl -s -m 3 -o /dev/null http://localhost:3000 && break; sleep 3; done
   if curl -s -m 3 -o /dev/null http://localhost:3000; then
     say "${G}✓${N} Open WebUI → http://localhost:3000"
   else
-    say "${Y}!${N} Open WebUI not reachable yet — log: ~/Library/Logs/port-forward.log"
+    say "${Y}!${N} Open WebUI not reachable yet — kubectl -n phoenix get pods,svc"
   fi
 
   # web search (SearXNG in the cluster, namespace search) — create it if missing

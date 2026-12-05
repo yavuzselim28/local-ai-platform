@@ -1,6 +1,9 @@
 openWebui:
   image: ghcr.io/open-webui/open-webui:0.13.5
   port: 8080
+  # Docker Desktop exposes LoadBalancer services on the Mac (all interfaces) → http://localhost:3000.
+  # Replaces kubectl port-forward, which died on every broken connection ("Load failed" in the browser).
+  hostPort: 3000
   auth: "True"          # Anmeldung an (Pflicht für Handy-Zugriff über Tailscale, ai-remote)
   storage: 2Gi
   resources:

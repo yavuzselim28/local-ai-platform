@@ -25,7 +25,7 @@ Cluster (docker-desktop)
 
 | URL | Service |
 |-----|---------|
-| http://localhost:3000 | Open WebUI (port-forward, started by `ai-start`) |
+| http://localhost:3000 | Open WebUI (LoadBalancer service, bound on the Mac by Docker Desktop) |
 | http://ollama.local | Open WebUI via Ingress (`ollama-start`) |
 | http://argocd.local | ArgoCD |
 
@@ -42,7 +42,7 @@ Cluster (docker-desktop)
 | MLX (mlx_lm.server, mlx_vlm.server, vllm-swift) | Local LLM inference on Apple Silicon (text + images) |
 | MemPalace | Local long-term memory (ChromaDB + multilingual EmbeddingGemma), MCP over HTTP |
 | Open WebUI | Chat UI in the cluster, connected to the host models via the gateway |
-| launchd | Schedules for the ops agents; keeps MemPalace and the Open WebUI port-forward running |
+| launchd | Schedules for the ops agents; keeps MemPalace running |
 
 ---
 
@@ -55,7 +55,7 @@ mac-setup/
 │   ├── ollama-ingress-phoenix.yaml   # Ingress ollama.local → Open WebUI
 │   └── searxng.yaml                  # SearXNG web search (namespace search)
 ├── scripts/
-│   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI port-forward, both models
+│   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI, both models
 │   ├── ai_remote.py         # ai-remote: Open WebUI on the phone via Tailscale serve
 │   ├── ai-qwen.sh           # Daily (:8081, supervised: restarted if it crashes or hangs) + gateway (:8083)
 │   ├── gateway/             # AI gateway package: one responsibility per module
@@ -76,7 +76,6 @@ mac-setup/
 │   ├── test_gateway.py      # Tests for routing rules and gateway (--live against the running stack)
 │   ├── ai_stats.py          # Request statistics from the gateway
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
-│   ├── port-forward.sh      # Open WebUI → localhost:3000 (LaunchAgent)
 │   ├── start.sh             # Open WebUI + ingress port-forward (ollama-start)
 │   ├── update-openwebui.sh  # Update Open WebUI (GitOps: commit + push → ArgoCD)
 │   └── git-hooks/pre-push   # tests + lint before every push
@@ -95,7 +94,7 @@ mac-setup/
 ./setup-mac.sh     # Homebrew, CLI tools, Docker Desktop, VS Code, aliases
 ai-help            # list of all commands; ai-help NAME shows a command's help (starts nothing)
 ./memory/install.sh  # long-term memory (MemPalace) as a LaunchAgent
-ai-start           # cluster, Open WebUI port-forward, both Qwen models
+ai-start           # cluster, Open WebUI, both Qwen models
 ai-chat            # terminal chat (second tab)
 ollama-start       # optional: Open WebUI via http://ollama.local
 ```

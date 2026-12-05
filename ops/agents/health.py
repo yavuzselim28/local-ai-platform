@@ -129,7 +129,7 @@ def check_ai_stack(r: Result) -> None:
     if code == 200:
         r.add("KI-Stack", "Open WebUI", OK, "erreichbar (localhost:3000)")
     else:
-        r.add("KI-Stack", "Open WebUI", WARN, "nicht erreichbar (Port-Forward/Pod prüfen)")
+        r.add("KI-Stack", "Open WebUI", WARN, "nicht erreichbar (Pod/Service prüfen: kubectl -n phoenix get pods,svc)")
         return
     check_remote(r)
 
