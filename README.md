@@ -1,5 +1,7 @@
 # Self-hosted AI Platform on Apple Silicon
 
+[![CI](https://github.com/yavuzselim28/local-ai-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/yavuzselim28/local-ai-platform/actions/workflows/ci.yml)
+
 > A local, private AI platform on a MacBook Pro M5 Pro (64GB RAM): LLMs on Apple Silicon (MLX) behind an AI gateway,
 > long-term memory, Open WebUI on Docker Desktop Kubernetes (GitOps with ArgoCD) and automated ops agents.
 
@@ -46,10 +48,21 @@ Cluster (docker-desktop)
 
 ---
 
+## Getting Started
+
+The scripts expect the repository at `~/mac-setup`:
+
+```bash
+git clone https://github.com/yavuzselim28/local-ai-platform.git ~/mac-setup
+cd ~/mac-setup && ./setup-mac.sh
+```
+
+---
+
 ## Repository Structure
 
 ```
-mac-setup/
+local-ai-platform/          # cloned to ~/mac-setup
 ├── charts/open-webui/values.yaml   # Helm values for Open WebUI
 ├── k8s/
 │   ├── open-webui-ingress.yaml   # Ingress chat.local → Open WebUI
