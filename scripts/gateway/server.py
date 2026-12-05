@@ -6,7 +6,7 @@
   POST /layout-parsing       → text recognition for Open WebUI (scanned PDFs, images) via the vision model (ocr.py)
 
 Flow of a request: pick target (routing) → start on-demand model if needed (coder) → fallback if target offline →
-recall memories (memory) → rewrite request (policies) → triage / forward, streams with loop guard and thinking
+rewrite request (policies) → memory blocks (memory) → triage / forward, streams with loop guard and thinking
 budget (guard) → file the exchange (memory, background) → statistics (stats).
 Standard library only; deliberately no framework for a local single-user service.
 """
@@ -30,7 +30,7 @@ from . import config
 from .coder import OnDemandModel
 from .guard import (CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop, first_token_kind,
                     reasoning_delta)
-from .memory import MemoryClient, memory_wanted, with_memories
+from .memory import BlockStore, MemoryClient, memory_wanted
 from .ocr import layout_parsing
 from .policies import (TRIAGE_MARKER, TRIAGE_PEEK_CHARS, after_think_cut, needs_care, prepare_request,
                        triage_request)
@@ -122,16 +122,16 @@ class Handler(BaseHTTPRequestHandler):
                 held.end()
                 held = None
             memory = self.app.memory if memory_wanted(self.headers) else None
-            memories = memory.recall(body.get("messages") or []) if memory else []
             thinking = how != "aufgabe" and requested not in config.NO_THINKING_MODELS
             prepared = prepare_request(body, target, config.coder_tools_enabled(), thinking=thinking)
-            if memories:
-                prepared.body["messages"] = with_memories(prepared.body.get("messages") or [], memories)
+            new_hits = 0
+            if memory:   # after prepare: blocks go to the user messages as the model sees them
+                prepared.body["messages"], new_hits = memory.enrich(prepared.body.get("messages") or [])
             stream = bool(prepared.body.get("stream"))
             log.info("%s → %s (%s, stream=%s, msgs=%d, tools=%d%s%s)", requested, target, how, stream,
                      len(prepared.body.get("messages") or []), len(prepared.body.get("tools") or []),
                      f", {prepared.tools_stripped} tools entfernt" if prepared.tools_stripped else "",
-                     f", {len(memories)} Erinnerungen" if memories else "")
+                     f", {new_hits} Erinnerungen" if new_hits else "")
             # Self-assessment (qwen-auto → Daily, streamed only): first ask without thinking whether thinking is needed
             triage = (triage_request(prepared.body) if how == "auto" and target == "daily" and stream and thinking
                       and config.auto_triage() else None)
@@ -165,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
                          and memory.remember(body.get("messages") or [], answer, target))
             self.app.stats.write(event="request", model=requested, target=target, how=how, stream=stream,
                                  msgs=len(body.get("messages") or []), tools_stripped=bool(prepared.tools_stripped),
-                                 memory="on" if memory else "off", memory_hits=len(memories), memory_saved=saved,
+                                 memory="on" if memory else "off", memory_hits=new_hits, memory_saved=saved,
                                  seconds=round(time.time() - t0, 2), prep_s=prep_s,
                                  **({"deferred_s": waited} if waited is not None else {}), **result)
         finally:
@@ -435,7 +435,8 @@ class GatewayServer(ThreadingHTTPServer):
 # ── Start ─────────────────────────────────────────────────────
 def build_app() -> App:
     stats = StatsWriter(config.STATS_FILE, config.STATS_MAX_BYTES)
-    app = App(stats=stats, memory=MemoryClient(config.MEMORY_URL) if config.memory_enabled() else None,
+    app = App(stats=stats, memory=MemoryClient(config.MEMORY_URL, blocks=BlockStore(config.MEMORY_BLOCKS_FILE))
+                                    if config.memory_enabled() else None,
               watchdog=DailyWatchdog(config.DAILY.port))
     if config.coder_on_demand():
         def start_coder():

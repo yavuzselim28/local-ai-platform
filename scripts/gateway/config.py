@@ -79,6 +79,9 @@ STATS_MAX_BYTES = 10_000_000          # then rotated to *.1
 
 # Memory: MemPalace as a local service (launchd: com.yavuz.mempalace), loopback only, no token
 MEMORY_URL = os.environ.get("QWEN_MEMORY_URL", "http://127.0.0.1:8765")
+# Memory blocks per user message, re-sent byte-identical in later turns (keeps mlx_lm's prompt cache valid)
+MEMORY_BLOCKS_FILE = os.path.expanduser(os.environ.get(
+    "QWEN_MEMORY_BLOCKS_FILE", "~/Library/Application Support/ai-gateway/memory-blocks.json"))
 
 
 # Runtime switches (read at call time so tests can set them)
