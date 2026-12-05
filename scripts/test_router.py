@@ -823,6 +823,63 @@ class TestPdfText(unittest.TestCase):
         self.assertEqual(strip_fence("# Titel ohne Block"), "# Titel ohne Block")
 
 
+class TestWatchdog(unittest.TestCase):
+    def test_dead_reply_detection(self):
+        from qwen.watchdog import is_dead_reply
+        self.assertTrue(is_dead_reply(404, b'{"error": "generation thread died"}'))
+        self.assertFalse(is_dead_reply(200, b'generation thread died'))
+        self.assertFalse(is_dead_reply(500, b'{"error": "other"}'))
+
+    def test_restart_is_rate_limited(self):
+        from qwen.watchdog import DailyWatchdog
+        kills = []
+        w = DailyWatchdog(1, kill=lambda: kills.append(1), min_gap_s=60)
+        self.assertTrue(w.report_dead())
+        self.assertFalse(w.report_dead())
+        self.assertEqual(len(kills), 1)
+
+    def test_router_answers_friendly_and_restarts(self):
+        import http.server, urllib.request, urllib.error
+        import dataclasses
+        from qwen.server import App, RouterServer
+        from qwen.watchdog import DailyWatchdog
+
+        class Dead(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                body = b'{"error": "generation thread died"}'
+                self.send_response(404); self.send_header("Content-Length", str(len(body))); self.end_headers()
+                self.wfile.write(body)
+            def do_GET(self):   # /v1/models antwortet normal — genau wie beim echten hängenden Daily
+                body = b'{"data": []}'
+                self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *a): pass
+        up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Dead)
+        threading.Thread(target=up.serve_forever, daemon=True).start()
+        kills = []
+        stats = os.path.join(tempfile.mkdtemp(), "s.jsonl")
+        app = App(stats=StatsWriter(stats, max_bytes=1_000_000), watchdog=DailyWatchdog(0, kill=lambda: kills.append(1)))
+        router = RouterServer(("127.0.0.1", 0), app)
+        threading.Thread(target=router.serve_forever, daemon=True).start()
+        old = config.TARGETS["daily"]
+        config.TARGETS["daily"] = dataclasses.replace(old, port=up.server_address[1])
+        os.environ["QWEN_AUTO_TRIAGE"] = "0"
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{router.server_address[1]}/v1/chat/completions",
+                                         json.dumps({"model": "qwen-daily", "messages": [{"role": "user", "content": "hi"}]}).encode(),
+                                         {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                urllib.request.urlopen(req, timeout=10)
+            self.assertEqual(ctx.exception.code, 503)
+            self.assertIn("neu gestartet", ctx.exception.read().decode())
+            self.assertEqual(kills, [1])
+        finally:
+            config.TARGETS["daily"] = old
+            os.environ.pop("QWEN_AUTO_TRIAGE", None)
+            router.shutdown(); up.shutdown()
+
+
 class TestOCR(unittest.TestCase):
     def run_ocr(self, payload, pages=None, vision_ok=True):
         import base64

@@ -26,9 +26,11 @@ echo "[ai-qwen] Daily → :8081 (dieses Fenster): ${DAILY_CMD[*]:2:1}"
 
 # Daily im Hintergrund + wait: so reagiert bash sofort auf Ctrl-C/SIGTERM (bei einem Vordergrund-Befehl würde
 # der Trap erst nach dessen Ende laufen). Der Router beendet beim SIGTERM auch einen von ihm gestarteten Coder.
-"${DAILY_CMD[@]}" &
-DAILY_PID=$!
+# Daily läuft in einer Schleife: Stürzt er ab oder beendet ihn der Wächter im Router (Generierung hängt, siehe
+# scripts/qwen/watchdog.py), startet er hier neu — höchstens 5× in 10 Minuten, danach Abbruch statt Endlosschleife.
+STOPPING=0
 cleanup() {
+  STOPPING=1
   trap - INT TERM EXIT
   kill "$ROUTER_PID" "$DAILY_PID" 2>/dev/null
   wait "$ROUTER_PID" "$DAILY_PID" 2>/dev/null
@@ -36,4 +38,18 @@ cleanup() {
 }
 trap 'cleanup; exit 0' INT TERM
 trap cleanup EXIT
-wait "$DAILY_PID"
+RESTARTS=()
+while :; do
+  "${DAILY_CMD[@]}" &
+  DAILY_PID=$!
+  wait "$DAILY_PID"
+  [ "$STOPPING" = 1 ] && break
+  now=$(date +%s)
+  RESTARTS=($(for t in "${RESTARTS[@]}"; do [ $((now - t)) -lt 600 ] && echo "$t"; done) "$now")
+  if [ "${#RESTARTS[@]}" -gt 5 ]; then
+    echo "[ai-qwen] Daily ist 5× in 10 Minuten ausgefallen — gebe auf. Log oben prüfen, dann ai-start neu."
+    break
+  fi
+  echo "[ai-qwen] ⚠️  Daily beendet/abgestürzt — starte neu ($(date +%H:%M:%S))"
+  sleep 2
+done

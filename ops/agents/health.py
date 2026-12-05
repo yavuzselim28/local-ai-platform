@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 import shutil
 
 from lib import (ARGO_APPS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, OK, WARN, REPO_DIR, Result, Update, argo_app, http_json,
@@ -83,13 +84,24 @@ def check_memory_disk(r: Result) -> None:
         r.add("Speicher", "RAM", WARN if free < 15 else OK, f"{free}% frei")
 
 
+def daily_probe() -> tuple[bool, str]:
+    import sys
+    sys.path.insert(0, str(Path.home() / "mac-setup" / "scripts"))
+    from qwen import config
+    from qwen.watchdog import probe
+    return probe(config.MODEL_HOST, config.DAILY.port, config.DAILY.hf_id)
+
+
 def check_ai_stack(r: Result) -> None:
     h = http_json("http://localhost:8083/health", timeout=5)
     if h is None:
         r.add("KI-Stack", "Router", INFO, "läuft nicht (ai-start bei Bedarf)")
     else:
-        r.add("KI-Stack", "Router", OK if h.get("daily") else WARN,
-              f"Daily {'bereit' if h.get('daily') else 'NICHT erreichbar'}, Coder: {h.get('coder_state', '?')}")
+        daily_ok, daily_msg = bool(h.get("daily")), "bereit" if h.get("daily") else "NICHT erreichbar"
+        if daily_ok:   # /v1/models allein erkennt einen hängenden Daily nicht → echte Mini-Anfrage (1 Token)
+            daily_ok, why = daily_probe()
+            daily_msg = "bereit" if daily_ok else f"antwortet nicht ({why}) — der Router startet ihn bei der nächsten Anfrage neu, sonst ai-start"
+        r.add("KI-Stack", "Router", OK if daily_ok else WARN, f"Daily {daily_msg}, Coder: {h.get('coder_state', '?')}")
     st = http_json(f"{MEMPALACE_URL}/statusz", timeout=5)
     if not st:
         r.add("KI-Stack", "Gedächtnis", FAIL, "MemPalace läuft nicht (launchctl kickstart -k gui/$UID/com.yavuz.mempalace)")

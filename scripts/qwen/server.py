@@ -39,6 +39,7 @@ from .priority import PrefillGate
 from .routing import choose_target
 from .stats import StatsWriter
 from .upstream import is_up, target_up
+from .watchdog import FRIENDLY, DailyWatchdog, is_dead_reply
 
 log = logging.getLogger("qwen.router")
 
@@ -54,6 +55,7 @@ class App:
     memory: MemoryClient | None = None
     started: float = field(default_factory=time.time)
     gate: PrefillGate = field(default_factory=PrefillGate)   # Vorrang für Chats vor Hintergrundaufgaben
+    watchdog: DailyWatchdog | None = None                   # startet einen hängenden Daily neu (nur im Betrieb)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -265,6 +267,15 @@ class Handler(BaseHTTPRequestHandler):
                 resp = conn.getresponse()
                 result["status"] = resp.status
                 content_type = resp.getheader("Content-Type", "application/json")
+                if resp.status != 200:
+                    raw = resp.read()
+                    if target == "daily" and is_dead_reply(resp.status, raw):
+                        result["error"] = "daily_dead"
+                        if self.app.watchdog:
+                            self.app.watchdog.report_dead()
+                        self.send_json(503, {"error": {"message": FRIENDLY, "type": "daily_restarting"}})
+                        return result
+                    resp = _Replay(raw)
             self.send_response(result["status"])
             self.send_header("Content-Type", content_type or "text/event-stream")
             self.send_header("X-Qwen-Route", target)
@@ -379,6 +390,16 @@ class Handler(BaseHTTPRequestHandler):
             return ""
 
 
+class _Replay:
+    """Bereits gelesene Fehlerantwort erneut durchreichen (für _relay_body)."""
+    def __init__(self, raw: bytes):
+        import io
+        self._buf = io.BytesIO(raw)
+
+    def read1(self, n: int) -> bytes:
+        return self._buf.read(n)
+
+
 class RouterServer(ThreadingHTTPServer):
     daemon_threads = True
 
@@ -390,7 +411,8 @@ class RouterServer(ThreadingHTTPServer):
 # ── Start ─────────────────────────────────────────────────────
 def build_app() -> App:
     stats = StatsWriter(config.STATS_FILE, config.STATS_MAX_BYTES)
-    app = App(stats=stats, memory=MemoryClient(config.MEMORY_URL) if config.memory_enabled() else None)
+    app = App(stats=stats, memory=MemoryClient(config.MEMORY_URL) if config.memory_enabled() else None,
+              watchdog=DailyWatchdog(config.DAILY.port))
     if config.coder_on_demand():
         def start_coder():
             return subprocess.Popen(config.server_cmd(config.CODER), stdout=open(config.CODER_LOG, "a"),
