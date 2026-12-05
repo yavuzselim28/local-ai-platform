@@ -16,7 +16,7 @@ from gateway.guard import closing_events, content_delta, detect_loop  # noqa: E4
 from gateway.memory import (MAX_CHAT_MEMORY_CHARS, MAX_DISTANCE, MEMORY_FOOTER, MEMORY_HEADER,  # noqa: E402
                             OFF_HEADER, WING, BlockStore, Memory, MemoryClient, format_block, is_background_task,
                             memory_wanted, with_memories)
-from gateway.policies import LANG_HINT, prepare_request, with_system_hint  # noqa: E402
+from gateway.policies import LANG_HINT, date_hint, prepare_request, with_system_hint  # noqa: E402
 from gateway.routing import FORCED, choose_target, has_images, pick_target, route  # noqa: E402
 from gateway.stats import StatsWriter                              # noqa: E402
 
@@ -217,7 +217,8 @@ class TestPrepareRequest(unittest.TestCase):
         self.assertEqual(p.tools_stripped, 3)
         self.assertNotIn("tools", p.body)
         self.assertNotIn("tool_choice", p.body)
-        self.assertEqual(p.body["messages"][0], {"role": "system", "content": LANG_HINT})
+        self.assertEqual(p.body["messages"][0]["role"], "system")
+        self.assertTrue(p.body["messages"][0]["content"].endswith("\n\n" + LANG_HINT))
 
     def test_coder_keeps_only_research_tools(self):
         owui = [{"type": "function", "function": {"name": n, "parameters": {"type": "object"}}}
@@ -236,7 +237,18 @@ class TestPrepareRequest(unittest.TestCase):
         msgs = [{"role": "user", "content": "x"}]
         p = prepare_request({"messages": msgs, "tools": TOOLS}, "daily")
         self.assertEqual(p.body["tools"], TOOLS)
-        self.assertEqual(p.body["messages"], msgs)
+        self.assertEqual(p.body["messages"][1:], msgs)
+
+    def test_date_hint_in_system_message(self):
+        import datetime
+        day = datetime.date(2026, 12, 5)
+        self.assertEqual(date_hint(day), "Heute ist Samstag, der 5. Dezember 2026.")
+        msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "x"}]
+        p = prepare_request({"messages": msgs}, "daily", today=day)
+        self.assertEqual(p.body["messages"][0]["content"], "S\n\n" + date_hint(day))
+        self.assertEqual(msgs[0]["content"], "S", "Eingabe darf nicht verändert werden")
+        again = prepare_request({"messages": msgs}, "daily", today=day)
+        self.assertEqual(again.body["messages"], p.body["messages"], "gleicher Tag → gleicher Prompt (Cache)")
 
     def test_input_is_not_mutated(self):
         body = {"model": "qwen-auto", "messages": [{"role": "system", "content": "S"}], "tools": TOOLS}

@@ -6,11 +6,15 @@
   - no thinking: Open WebUI background tasks (title, tags, follow-ups) and the qwen-fast model.
     Measured 2026-12-04: title with
     thinking 22.9 s / 376 tokens, without 1.4 s / 17 tokens, same result — with thinking they slowed parallel chats
+  - today's date in the system message (2026-12-05: without it the model called a release three weeks ago "upcoming"
+    and gave the wrong weekday). Date only, no time: the system message changes once a day, so the prompt cache stays
+    valid all day.
   - coder: language hint (otherwise often answers in English) and research tools only: Open WebUI sends
     ~39 built-in tools, and the coder eagerly called e.g. create_tool (2026-11-29)
 """
 from __future__ import annotations
 
+import datetime
 import re
 from dataclasses import dataclass
 
@@ -22,6 +26,15 @@ TOOL_KEYS = ("tools", "tool_choice", "parallel_tool_calls")
 # web search + read page (current docs/APIs/error messages) and read uploaded files
 CODER_TOOLS = frozenset({"search_web", "fetch_url", "list_chat_files", "view_file", "grep_chat_files",
                          "query_chat_files"})
+
+
+WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
+MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",
+          "Dezember")
+
+
+def date_hint(today: datetime.date) -> str:
+    return f"Heute ist {WEEKDAYS[today.weekday()]}, der {today.day}. {MONTHS[today.month - 1]} {today.year}."
 
 
 def tool_name(tool: dict) -> str:
@@ -90,10 +103,12 @@ def after_think_cut(body: dict, reasoning: str) -> dict:
     return out
 
 
-def prepare_request(body: dict, target: str, coder_tools: bool = False, thinking: bool = True) -> Prepared:
+def prepare_request(body: dict, target: str, coder_tools: bool = False, thinking: bool = True,
+                    today: datetime.date | None = None) -> Prepared:
     """Returns a NEW request; the original stays unchanged."""
     m = TARGETS[target]
     out = {**body, "model": m.hf_id}
+    out["messages"] = with_system_hint(body.get("messages") or [], date_hint(today or datetime.date.today()))
     for k, v in m.request_sampling.items():
         out.setdefault(k, v)
     if not thinking:   # an explicit client setting (enable_thinking) is kept
@@ -104,7 +119,7 @@ def prepare_request(body: dict, target: str, coder_tools: bool = False, thinking
         for k in TOOL_KEYS:
             out.pop(k, None)
     if target == "coder":
-        out["messages"] = with_system_hint(body.get("messages") or [], LANG_HINT)
+        out["messages"] = with_system_hint(out["messages"], LANG_HINT)
         if out.get("tools") and not coder_tools:
             kept = [t for t in out["tools"] if tool_name(t) in CODER_TOOLS]
             stripped = len(out["tools"]) - len(kept)
