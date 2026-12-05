@@ -6,8 +6,8 @@
   - no thinking: Open WebUI background tasks (title, tags, follow-ups) and the qwen-fast model.
     Measured 2026-12-04: title with
     thinking 22.9 s / 376 tokens, without 1.4 s / 17 tokens, same result — with thinking they slowed parallel chats
-  - today's date in the system message (2026-12-05: without it the model called a release three weeks ago "upcoming"
-    and gave the wrong weekday). Date only, no time: the system message changes once a day, so the prompt cache stays
+  - today's date in the system message, plus a rule to check dated sources against it (2026-12-05: without it the
+    model called a release three weeks ago "upcoming" and gave the wrong weekday). Date only, no time: the system message changes once a day, so the prompt cache stays
     valid all day.
   - coder: language hint (otherwise often answers in English) and research tools only: Open WebUI sends
     ~39 built-in tools, and the coder eagerly called e.g. create_tool (2026-11-29)
@@ -33,8 +33,16 @@ MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August"
           "Dezember")
 
 
+# Measured 2026-12-05: after a web search (answered without thinking) the model repeated an October article's
+# "release in six weeks" although it knew today's date — 3/3 wrong; with SOURCE_DATE_HINT 3/3 right.
+SOURCE_DATE_HINT = ("Suchergebnisse und Quellen können älter sein als heute: Beziehe Angaben wie „bald“, "
+                    "„in sechs Wochen“ oder „noch nicht erschienen“ auf das Datum der Quelle und gleiche sie mit dem "
+                    "heutigen Datum ab, bevor du antwortest.")
+
+
 def date_hint(today: datetime.date) -> str:
-    return f"Heute ist {WEEKDAYS[today.weekday()]}, der {today.day}. {MONTHS[today.month - 1]} {today.year}."
+    day = f"Heute ist {WEEKDAYS[today.weekday()]}, der {today.day}. {MONTHS[today.month - 1]} {today.year}."
+    return f"{day} {SOURCE_DATE_HINT}"
 
 
 def tool_name(tool: dict) -> str:

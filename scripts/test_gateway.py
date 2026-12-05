@@ -242,7 +242,7 @@ class TestPrepareRequest(unittest.TestCase):
     def test_date_hint_in_system_message(self):
         import datetime
         day = datetime.date(2026, 12, 5)
-        self.assertEqual(date_hint(day), "Heute ist Samstag, der 5. Dezember 2026.")
+        self.assertTrue(date_hint(day).startswith("Heute ist Samstag, der 5. Dezember 2026. "))
         msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "x"}]
         p = prepare_request({"messages": msgs}, "daily", today=day)
         self.assertEqual(p.body["messages"][0]["content"], "S\n\n" + date_hint(day))
