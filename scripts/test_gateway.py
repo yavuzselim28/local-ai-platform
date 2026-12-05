@@ -412,7 +412,8 @@ class TestCoderManager(unittest.TestCase):
         dead = FakeProc(); dead.alive = False
         m = CoderManager(start_process=lambda: dead, is_up=lambda: False, idle_seconds=60,
                          start_timeout=5, poll_interval=0)
-        self.assertFalse(m.ensure_up())
+        with self.assertLogs("gateway.coder", "ERROR"):   # expected error: capture it instead of printing a red ❌
+            self.assertFalse(m.ensure_up())
 
     def test_concurrent_ensure_up_starts_one_process(self):
         m = self.make()
@@ -1060,7 +1061,8 @@ class TestLive(unittest.TestCase):
         """Image → vision (starts on demand, up to ~20 s); reads German cursive incl. the amount."""
         import base64
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "schreibschrift.jpg")
-        url = "data:image/jpeg;base64," + base64.b64encode(open(path, "rb").read()).decode()
+        with open(path, "rb") as f:
+            url = "data:image/jpeg;base64," + base64.b64encode(f.read()).decode()
         content = [{"type": "text", "text": "Welcher Betrag und welcher Name stehen in der letzten Zeile? Kurz."},
                    {"type": "image_url", "image_url": {"url": url}}]
         route_hdr, answer, finish, done = chat("qwen-auto", content, extra={"max_tokens": 3000}, timeout=600)
