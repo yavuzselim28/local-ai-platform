@@ -277,3 +277,9 @@ Details: [ops/README.md](ops/README.md)
 ## Author
 
 Yavuz — Cloud Platform Engineer
+
+---
+
+## License
+
+[MIT](LICENSE) © Yavuz Selim Topcu
