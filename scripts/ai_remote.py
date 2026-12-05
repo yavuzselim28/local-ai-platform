@@ -87,21 +87,30 @@ def default_password_works() -> bool:
         return False
 
 
-def problems(st: dict) -> list[str]:
-    """Was einer sicheren Freigabe im Weg steht (leer = alles gut)."""
+def problems(st: dict, en: bool = False) -> list[str]:
+    """What stands in the way of safe sharing (empty = all good). en=True: English (ai-start output)."""
     out = []
     if st.get("BackendState") != "Running":
-        out.append(f"Tailscale ist nicht verbunden ({st.get('BackendState') or 'aus'}) — Tailscale-App öffnen und anmelden")
+        state = st.get("BackendState") or ("off" if en else "aus")
+        out.append(f"Tailscale not connected ({state}) — open the Tailscale app and sign in" if en else
+                   f"Tailscale ist nicht verbunden ({state}) — Tailscale-App öffnen und anmelden")
     elif not st.get("CertDomains"):
-        out.append("HTTPS-Zertifikate sind im Tailnet aus — https://login.tailscale.com/admin/dns → "
+        out.append("HTTPS certificates are off in the tailnet — https://login.tailscale.com/admin/dns → "
+                   "enable “HTTPS Certificates”" if en else
+                   "HTTPS-Zertifikate sind im Tailnet aus — https://login.tailscale.com/admin/dns → "
                    "„HTTPS Certificates“ aktivieren")
     auth = webui_auth()
     if auth is None:
-        out.append("Open WebUI nicht erreichbar (localhost:3000) — ai-start")
+        out.append("Open WebUI not reachable (localhost:3000) — ai-start" if en else
+                   "Open WebUI nicht erreichbar (localhost:3000) — ai-start")
     elif not auth:
-        out.append("Open WebUI läuft ohne Anmeldung — in charts/ollama/values.yaml auth: \"True\", dann git commit + push (ArgoCD rollt aus)")
+        out.append("Open WebUI runs without login — set auth: \"True\" in charts/ollama/values.yaml, then git commit + push"
+                   if en else
+                   "Open WebUI läuft ohne Anmeldung — in charts/ollama/values.yaml auth: \"True\", dann git commit + push (ArgoCD rollt aus)")
     elif default_password_works():
-        out.append("Open WebUI hat noch das Startpasswort (admin@localhost / admin) — "
+        out.append("Open WebUI still has the initial password (admin@localhost / admin) — change it at http://localhost:3000"
+                   if en else
+                   "Open WebUI hat noch das Startpasswort (admin@localhost / admin) — "
                    "unter http://localhost:3000 → Einstellungen → Konto ändern")
     return out
 
@@ -124,16 +133,17 @@ def show() -> int:
     return 0
 
 
-def brief() -> int:
-    """One line for ai-start; nothing if sharing was never set up."""
+def brief(en: bool = False) -> int:
+    """One line for ai-start (en=True: English); nothing if sharing was never set up."""
     st = status()
     if not serving(st):
         return 0
-    issues = problems(st)
+    issues = problems(st, en)
+    label = "Phone access" if en else "Handy-Zugriff"
     if issues:
-        print(f"{YELLOW}!{RESET} Handy-Zugriff: {issues[0]}")
+        print(f"{YELLOW}!{RESET} {label}: {issues[0]}")
     else:
-        print(f"{GREEN}✓{RESET} Handy-Zugriff → {url(st)}")
+        print(f"{GREEN}✓{RESET} {label} → {url(st)}")
     return 0
 
 
@@ -169,8 +179,8 @@ if __name__ == "__main__":
         print(__doc__.strip())
     elif cmd == "status":
         sys.exit(show())
-    elif cmd == "brief":
-        sys.exit(brief())
+    elif cmd in ("brief", "brief-en"):
+        sys.exit(brief(en=cmd == "brief-en"))
     elif cmd == "on":
         sys.exit(turn_on())
     elif cmd == "off":

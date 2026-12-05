@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Startet die lokalen Qwen-Modelle auf mlx_lm.server (offizieller MLX-Server) plus das AI-Gateway:
-#   Daily   → Qwen3.8-27B            (Port 8081, Vordergrund, immer geladen)
-#   Gateway → qwen-auto / qwen-fast / qwen-coder (Port 8083 — einziger Endpunkt für Open WebUI und ai-chat)
-#   Coder   → Qwen3-Coder-30B-A3B    (Port 8082) — startet das Gateway bei der ersten Coding-Anfrage und
-#             beendet ihn nach QWEN_CODER_IDLE_MIN Minuten Leerlauf (Default 15) → spart ~17–24GB RAM
-#   Vision  → Qwen3.8-27B mit Bildverständnis über mlx_vlm.server (Port 8084) — startet das Gateway bei der ersten
-#             Anfrage mit Bild, beendet ihn nach QWEN_VISION_IDLE_MIN Minuten (Default 10) → spart ~16GB RAM
-# Hängt oder stürzt Daily ab, startet er automatisch neu (Wächter im Gateway, max. 5× in 10 Minuten).
-# Ctrl-C beendet alles. Modelle laden beim ersten Request (lazy) — die erste Antwort dauert etwas länger.
-# Modelle, Ports und Parameter stehen zentral in scripts/gateway/config.py
+# Starts the local Qwen models on mlx_lm.server (the official MLX server) plus the AI gateway:
+#   Daily   → Qwen3.8-27B            (port 8081, foreground, always loaded)
+#   Gateway → qwen-auto / qwen-fast / qwen-coder (port 8083 — the only endpoint for Open WebUI and ai-chat)
+#   Coder   → Qwen3-Coder-30B-A3B    (port 8082) — the gateway starts it on the first coding request and
+#             stops it after QWEN_CODER_IDLE_MIN minutes idle (default 15) → frees ~17–24GB RAM
+#   Vision  → Qwen3.8-27B with image understanding on mlx_vlm.server (port 8084) — the gateway starts it on the first
+#             request with an image, stops it after QWEN_VISION_IDLE_MIN minutes (default 10) → frees ~16GB RAM
+#   Coder and vision are never loaded together (QWEN_ONE_ON_DEMAND=0 allows both).
+# If Daily hangs or crashes, it is restarted automatically (watchdog in the gateway, at most 5× in 10 minutes).
+# Ctrl-C stops everything. Models, ports and parameters live in scripts/gateway/config.py
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 SCRIPTS="$HOME/mac-setup/scripts"
 LOGS="$HOME/Library/Logs"
@@ -20,10 +20,10 @@ sleep 2
 
 python3 "$SCRIPTS/ai_gateway.py" > "$LOGS/ai-gateway.log" 2>&1 &
 GATEWAY_PID=$!
-echo "[ai-qwen] Gateway (qwen-auto/-daily/-coder) → :8083 — Log: $LOGS/ai-gateway.log"
-echo "[ai-qwen] Coder startet bei Bedarf, entlädt nach ${QWEN_CODER_IDLE_MIN} min Leerlauf — Log: $LOGS/mlxlm-coder.log"
-echo "[ai-qwen] Vision (Bilder) startet bei Bedarf, entlädt nach ${QWEN_VISION_IDLE_MIN:-10} min — Log: $LOGS/mlxvlm-vision.log"
-echo "[ai-qwen] Daily → :8081 (dieses Fenster): ${DAILY_CMD[*]:2:1}"
+echo "[ai-qwen] Gateway (qwen-auto/-fast/-coder) → :8083 — log: $LOGS/ai-gateway.log"
+echo "[ai-qwen] Coder starts on demand, unloads after ${QWEN_CODER_IDLE_MIN} min idle — log: $LOGS/mlxlm-coder.log"
+echo "[ai-qwen] Vision (images) starts on demand, unloads after ${QWEN_VISION_IDLE_MIN:-10} min idle — log: $LOGS/mlxvlm-vision.log"
+echo "[ai-qwen] Daily → :8081 (this window): ${DAILY_CMD[*]:2:1}"
 
 # Daily in the background + wait: bash reacts to Ctrl-C/SIGTERM at once (with a foreground command the trap
 # would only run after it ends). On SIGTERM the gateway also stops a coder it started.
@@ -35,7 +35,7 @@ cleanup() {
   trap - INT TERM EXIT
   kill "$GATEWAY_PID" "$DAILY_PID" 2>/dev/null
   wait "$GATEWAY_PID" "$DAILY_PID" 2>/dev/null
-  echo "[ai-qwen] beendet"
+  echo "[ai-qwen] stopped"
 }
 trap 'cleanup; exit 0' INT TERM
 trap cleanup EXIT
@@ -48,9 +48,9 @@ while :; do
   now=$(date +%s)
   RESTARTS=($(for t in "${RESTARTS[@]}"; do [ $((now - t)) -lt 600 ] && echo "$t"; done) "$now")
   if [ "${#RESTARTS[@]}" -gt 5 ]; then
-    echo "[ai-qwen] Daily ist 5× in 10 Minuten ausgefallen — gebe auf. Log oben prüfen, dann ai-start neu."
+    echo "[ai-qwen] Daily failed 5× in 10 minutes — giving up. Check the log above, then run ai-start again."
     break
   fi
-  echo "[ai-qwen] ⚠️  Daily beendet/abgestürzt — starte neu ($(date +%H:%M:%S))"
+  echo "[ai-qwen] ⚠️  Daily stopped/crashed — restarting ($(date +%H:%M:%S))"
   sleep 2
 done

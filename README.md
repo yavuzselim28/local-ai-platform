@@ -239,7 +239,7 @@ Details: [ops/README.md](ops/README.md)
 - `ops/test_ops.py`: ops agents without cluster, network or models (incl. commit/push/revert in a throwaway repo).
 - `ruff` (rules in `ruff.toml`); a pre-push hook (`scripts/git-hooks/pre-push`) runs tests and lint and blocks the
   push on failure. Enabled by `setup-mac.sh` (`git config core.hooksPath scripts/git-hooks`).
-- Code comments and docs are in English; the commands' output, help texts and reports are German (the UI language).
+- Code comments and docs are in English; the commands' output, help texts and reports are German (the UI language), except `ai-start`, which is English.
 
 ---
 
