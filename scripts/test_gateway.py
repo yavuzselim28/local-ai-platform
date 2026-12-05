@@ -298,6 +298,58 @@ class FakeClock:
         return self.t
 
 
+class TestRivals(unittest.TestCase):
+    """Coder and Vision never stay loaded together (Daily + both do not fit into 64GB)."""
+    def make(self, label):
+        procs = []
+
+        def start():
+            procs.append(FakeProc())
+            return procs[-1]
+        m = CoderManager(start_process=start, is_up=lambda: bool(procs) and procs[-1].alive, idle_seconds=600,
+                         clock=FakeClock(), start_timeout=5, poll_interval=0, label=label, event=label.lower())
+        return m, procs
+
+    def setUp(self):
+        (self.coder, self.cp), (self.vision, self.vp) = self.make("Coder"), self.make("Vision")
+        self.coder.rivals, self.vision.rivals = [self.vision], [self.coder]
+
+    def test_idle_rival_is_stopped_before_start(self):
+        self.coder.ensure_up()
+        self.vision.ensure_up()
+        self.assertFalse(self.cp[0].alive)
+        self.assertTrue(self.vp[0].alive)
+        self.coder.ensure_up()          # and back again
+        self.assertFalse(self.vp[0].alive)
+        self.assertEqual(len(self.cp), 2)
+
+    def test_busy_rival_finishes_its_request_first(self):
+        self.coder.begin()
+        self.coder.ensure_up()
+        self.vision.ensure_up()
+        self.assertTrue(self.cp[0].alive, "laufende Coder-Anfrage darf nicht abgebrochen werden")
+        self.coder.end()
+        self.assertFalse(self.cp[0].alive)
+
+    def test_pending_eviction_is_cancelled_when_needed_again(self):
+        self.coder.begin()
+        self.coder.ensure_up()
+        self.vision.ensure_up()
+        self.coder.begin()              # second coder request arrives while the first is still running
+        self.coder.ensure_up()          # stops the idle vision and clears the coder's pending eviction
+        self.assertFalse(self.vp[0].alive)
+        self.coder.end()
+        self.coder.end()
+        self.assertTrue(self.cp[0].alive)
+
+    def test_external_rival_is_never_stopped(self):
+        ext = FakeProc()
+        self.cp.append(ext)             # running, but not started by the gateway
+        self.vision.ensure_up()
+        self.assertTrue(ext.alive)
+        self.assertEqual(self.coder.state(), "läuft extern")
+
+
 class TestCoderManager(unittest.TestCase):
     def make(self, idle=60):
         self.clock, self.procs, self.events = FakeClock(), [], []
@@ -784,6 +836,7 @@ class TestVision(unittest.TestCase):
                 config.STATS_FILE = saved
                 os.environ.pop("QWEN_MEMORY")
         self.assertEqual((app.coder.label, app.vision.label), ("Coder", "Vision"))
+        self.assertEqual((app.coder.rivals, app.vision.rivals), ([app.vision], [app.coder]))
         self.assertIs(app.manager("vision"), app.vision)
         self.assertIsNone(app.manager("daily"))
 

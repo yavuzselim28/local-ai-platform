@@ -129,7 +129,9 @@ Models run natively on the host via MLX (Apple Silicon GPU, unified memory) — 
 
 The gateway starts the coder on the first coding request and unloads it after 15 minutes idle, and the
 vision server on the first request with an image (unloaded after 10 minutes idle), so most of the time only
-the daily model (~17GB) is resident. mlx_lm.server is text-only (it drops the vision weights); images go to
+the daily model (~17GB) is resident. Coder and vision are never loaded together: before one starts, the other is
+unloaded (right away if idle, otherwise after its running request), because daily + both + Docker would push the
+Mac into swap. Off switch: `QWEN_ONE_ON_DEMAND=0`. mlx_lm.server is text-only (it drops the vision weights); images go to
 mlx_vlm.server, which serves the same Qwen3.8 checkpoint with its vision encoder. Images are scaled to at most
 4 megapixels (12 MP phone photo: 12 s instead of 54 s, same result).
 

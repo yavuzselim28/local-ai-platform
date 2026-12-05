@@ -453,6 +453,8 @@ def build_app() -> App:
                                    idle_seconds=config.vision_idle_minutes() * 60, on_event=stats.write,
                                    start_timeout=180, label="Vision", event="vision")
         app.vision.start_watchdog()
+    if app.coder and app.vision and config.one_on_demand():
+        app.coder.rivals, app.vision.rivals = [app.vision], [app.coder]
     return app
 
 

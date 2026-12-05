@@ -1,5 +1,8 @@
 """On-demand model (Coder, Vision): starts the server on the first matching request, unloads it when idle.
 
+Rivals (Coder ↔ Vision): only one on-demand model stays loaded — before one starts, the other frees its memory
+(right away if idle, otherwise as soon as its running request ends). Daily + both would not fit into 64GB.
+
 Locking rules: only state is read/changed under the lock — waiting (start, stop) always happens outside,
 so parallel requests never block. A server the gateway did not start itself (running externally) is used
 but never stopped.
@@ -40,6 +43,8 @@ class OnDemandModel:
         self._proc: Process | None = None
         self._active = 0
         self._last_used = clock()
+        self._evict_when_idle: str | None = None   # a rival wants the memory: stop as soon as no request is active
+        self.rivals: list[OnDemandModel] = []
 
     # ── State ───────────────────────────────────────────────────
     def _owned_running(self) -> bool:
@@ -62,9 +67,23 @@ class OnDemandModel:
         with self._lock:
             self._active = max(0, self._active - 1)
             self._last_used = self._clock()
+            reason, proc = self._evict_when_idle, None
+            if reason and self._active == 0:
+                self._evict_when_idle = None
+                if self._owned_running():
+                    proc, self._proc = self._proc, None
+        if proc is not None:
+            self._terminate(proc, reason)
 
     def ensure_up(self) -> bool:
-        if self._is_up():
+        up = self._is_up()
+        if up and not self._evict_when_idle:
+            return True
+        for rival in self.rivals:             # outside our own lock: two rivals starting at once must not deadlock
+            rival.make_room(self.label)
+        with self._lock:
+            self._evict_when_idle = None      # needed again (the latest request wins) → stay loaded
+        if up:
             return True
         with self._lock:                      # only decide + start, don't wait
             if not self._owned_running():
@@ -92,6 +111,20 @@ class OnDemandModel:
             proc, self._proc = self._proc, None
         self._terminate(proc, f"{int(idle_for // 60)} min Leerlauf")
         return True
+
+    def make_room(self, for_label: str) -> None:
+        """A rival is about to start: free the memory now if idle, otherwise right after the running request.
+        Waits until the process is gone, so the rival starts with the memory already free."""
+        reason = f"Platz für {for_label}"
+        with self._lock:
+            if not self._owned_running():
+                return
+            if self._active:
+                self._evict_when_idle = reason
+                log.info("⏳ %s bleibt bis zum Ende der laufenden Anfrage, dann Platz für %s", self.label, for_label)
+                return
+            proc, self._proc = self._proc, None
+        self._terminate(proc, reason)
 
     def stop(self, reason: str) -> None:
         with self._lock:

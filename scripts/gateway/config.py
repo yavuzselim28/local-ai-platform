@@ -123,6 +123,12 @@ def vision_idle_minutes() -> float:
     return float(os.environ.get("QWEN_VISION_IDLE_MIN", "10"))
 
 
+def one_on_demand() -> bool:
+    """Keep only one of Coder/Vision loaded (QWEN_ONE_ON_DEMAND=0: both may stay resident). Daily ~16GB +
+    Coder ~17GB + Vision ~16GB plus prompt caches and Docker do not fit into 64GB → swap."""
+    return os.environ.get("QWEN_ONE_ON_DEMAND", "1") == "1"
+
+
 def server_cmd(m: ModelConfig) -> list[str]:
     """Start command for this model's server (mlx_lm.server, or mlx_vlm.server for images)."""
     if m.name == "vision":
