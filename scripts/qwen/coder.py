@@ -1,10 +1,10 @@
-"""Modell bei Bedarf (Coder, Vision): startet den Server bei der ersten passenden Anfrage, entlädt ihn nach Leerlauf.
+"""On-demand model (Coder, Vision): starts the server on the first matching request, unloads it when idle.
 
-Regeln für das Locking: unter dem Lock wird nur Zustand gelesen/geändert — gewartet (Start, Beenden)
-wird immer außerhalb, damit parallele Anfragen nicht blockieren. Ein Coder, den der Router nicht selbst
-gestartet hat (läuft extern), wird genutzt, aber nie beendet.
+Locking rules: only state is read/changed under the lock — waiting (start, stop) always happens outside,
+so parallel requests never block. A server the router did not start itself (running externally) is used
+but never stopped.
 
-Abhängigkeiten (Prozessstart, Erreichbarkeit, Uhr) werden übergeben → ohne echte Modelle testbar.
+Dependencies (process start, reachability, clock) are injected → testable without real models.
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ class OnDemandModel:
         self._active = 0
         self._last_used = clock()
 
-    # ── Zustand ───────────────────────────────────────────────
+    # ── State ───────────────────────────────────────────────────
     def _owned_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
@@ -51,9 +51,9 @@ class OnDemandModel:
                 return "geladen (vom Router gestartet)"
         return "läuft extern" if self._is_up() else "nicht geladen (startet bei Bedarf)"
 
-    # ── Nutzung ───────────────────────────────────────────────
+    # ── Usage ───────────────────────────────────────────────────
     def begin(self) -> None:
-        """Vor ensure_up() aufrufen: eine aktive Anfrage verhindert das Entladen."""
+        """Call before ensure_up(): an active request prevents unloading."""
         with self._lock:
             self._active += 1
             self._last_used = self._clock()
@@ -66,14 +66,14 @@ class OnDemandModel:
     def ensure_up(self) -> bool:
         if self._is_up():
             return True
-        with self._lock:                      # nur entscheiden + starten, nicht warten
+        with self._lock:                      # only decide + start, don't wait
             if not self._owned_running():
                 log.info("▶️  %s wird gestartet (erste passende Anfrage) …", self.label)
                 self._on_event(event=f"{self._event}_start")
                 self._proc = self._start_process()
             proc = self._proc
         deadline = self._clock() + self._start_timeout
-        while self._clock() < deadline:       # außerhalb des Locks warten
+        while self._clock() < deadline:       # wait outside the lock
             if self._is_up():
                 return True
             if proc.poll() is not None:
@@ -82,9 +82,9 @@ class OnDemandModel:
         log.error("❌ %s konnte nicht gestartet werden (siehe Log)", self.label)
         return False
 
-    # ── Entladen ──────────────────────────────────────────────
+    # ── Unloading ──────────────────────────────────────────────
     def maybe_unload(self) -> bool:
-        """Vom Watchdog aufgerufen; True, wenn entladen wurde."""
+        """Called by the idle watchdog; True if the model was unloaded."""
         with self._lock:
             idle_for = self._clock() - self._last_used
             if not (self._owned_running() and self._active == 0 and idle_for > self.idle_seconds):
@@ -114,9 +114,9 @@ class OnDemandModel:
                 time.sleep(interval)
                 try:
                     self.maybe_unload()
-                except Exception:  # Watchdog darf nie sterben
+                except Exception:  # the idle watchdog must never die
                     log.exception("Watchdog-Fehler")
         threading.Thread(target=loop, name=f"{self._event}-watchdog", daemon=True).start()
 
 
-CoderManager = OnDemandModel   # alter Name (Tests, Importe)
+CoderManager = OnDemandModel   # old name (tests, imports)

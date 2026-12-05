@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests für die Ops-Agenten (ohne Cluster, Netz oder Modelle).  python3 ops/test_ops.py"""
+"""Tests for the ops agents (no cluster, network or models).  python3 ops/test_ops.py"""
 import json
 import os
 import sys
@@ -16,7 +16,7 @@ from agents.scout import heuristic           # noqa: E402
 import agents.patch as patch                 # noqa: E402
 import agents.scout as scout                 # noqa: E402
 
-# Zustand (Änderungsprotokoll, Freigaben, Scout-Cache) nie im echten ops/state schreiben
+# never write state (change log, approvals, scout cache) to the real ops/state
 _STATE_TMP = tempfile.TemporaryDirectory()
 lib.STATE_DIR = Path(_STATE_TMP.name)
 
@@ -25,7 +25,7 @@ class TestVersions(unittest.TestCase):
     def test_kinds(self):
         self.assertIsNone(version_kind("v3.3.19", "v3.3.19"))
         self.assertIsNone(version_kind("0.13.5", "0.13.4"))
-        self.assertEqual(version_kind("v3.3.8", "v3.3.19"), "patch")   # numerisch, nicht alphabetisch
+        self.assertEqual(version_kind("v3.3.8", "v3.3.19"), "patch")   # numeric, not alphabetical
         self.assertEqual(version_kind("v1.12.8", "v1.15.1"), "minor")
         self.assertEqual(version_kind("0.32.2", "1.0.0"), "major")
         self.assertEqual(version_kind("4.100.1,247138", "4.101.0,247714"), "minor")
@@ -41,7 +41,7 @@ def pod(name, phase="Running", ready=True, restarts=0, waiting=None, ns="argocd"
 class TestPodCheck(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        lib.STATE_DIR = health.STATE_DIR = Path(self.tmp.name)   # Zustand nicht im echten ops/state
+        lib.STATE_DIR = health.STATE_DIR = Path(self.tmp.name)   # state not in the real ops/state
         self._run = health.run
 
     def tearDown(self):
@@ -57,7 +57,7 @@ class TestPodCheck(unittest.TestCase):
         return {c.name: c for c in r.checks}
 
     def test_crashloop_with_phase_running_is_fail(self):
-        # genau der Fehler, den Holmes gemacht hat: Phase "Running", Container aber im CrashLoopBackOff
+        # exactly the mistake Holmes made: phase "Running", but the container in CrashLoopBackOff
         c = self.check([pod("repo", waiting="CrashLoopBackOff", ready=False)])
         self.assertEqual(c["Pods"].level, FAIL)
         self.assertIn("CrashLoopBackOff", c["Pods"].message)
@@ -75,7 +75,7 @@ class TestPodCheck(unittest.TestCase):
 
 
 class TestMemPalacePatch(unittest.TestCase):
-    """Backup/Rollback von MemPalace gegen ein temporäres ~/.mempalace — ohne pipx, launchd oder Netz."""
+    """Backup/rollback of MemPalace against a temporary ~/.mempalace — no pipx, launchd or network."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
@@ -87,7 +87,7 @@ class TestMemPalacePatch(unittest.TestCase):
         self.saved = {k: getattr(patch, k) for k in ("MEMPALACE_HOME", "BACKUP_DIR", "MEMPALACE_PY", "run",
                                                        "http_json")}
         patch.MEMPALACE_HOME, patch.BACKUP_DIR = self.home, root / "Backups"
-        patch.MEMPALACE_PY = root / "python"          # muss nur existieren
+        patch.MEMPALACE_PY = root / "python"          # only needs to exist
         patch.MEMPALACE_PY.write_text("")
         self.commands = []
 
@@ -101,19 +101,19 @@ class TestMemPalacePatch(unittest.TestCase):
 
         def fake_run(cmd, **kw):
             self.commands.append(cmd)
-            if cmd[0] == "launchctl":          # Dienstzustand nachbilden: print = geladen?
+            if cmd[0] == "launchctl":          # simulate service state: print = loaded?
                 if cmd[1] in ("bootout", "bootstrap"):
                     self.loaded = cmd[1] == "bootstrap"
                 return (0 if self.loaded else 113), ""
             if cmd[0] == "pipx" and cmd[-1] == f"mempalace=={latest}":
-                (self.home / "palace" / "chroma.sqlite3").write_text("v2-migriert")   # neue Version migriert
+                (self.home / "palace" / "chroma.sqlite3").write_text("v2-migriert")   # new version migrates
                 return (0, "") if install_ok else (1, "build failed")
             if "import mempalace" in " ".join(cmd):
                 return 0, "3.12.0"
             return 0, ""
         patch.run = fake_run
         patch.http_json = lambda url, *a, **k: {"info": {"version": latest}}
-        def fake_ok():   # gesund, außer die neue Version ist installiert (und nicht zurückgerollt) und soll scheitern
+        def fake_ok():   # healthy, unless the new version is installed (and not rolled back) and is meant to fail
             installed = [c[-1] for c in self.commands if c[0] == "pipx"]
             return (healthy_after_update or not installed or installed[-1] == "mempalace==3.12.0"), "detail"
         a = patch.PatchAgent("weekly")
@@ -186,18 +186,18 @@ class TestReporter(unittest.TestCase):
         md = to_markdown([r], summary=None)
         self.assertIn("FAIL", md.splitlines()[0])
         self.assertLess(md.index("schlecht"), md.index("gut"))
-        self.assertIn("kaputt / mit Pipe", md)          # Pipe würde die Tabelle zerstören
+        self.assertIn("kaputt / mit Pipe", md)          # a pipe would break the table
         self.assertIn("| ArgoCD | v3.3.8 | v3.3.19 | Patch |", md)
 
 
 class TestRobustness(unittest.TestCase):
-    """Absturz vom 03.12.2026: brew schrieb eine Warnung auf stderr, run() hängte sie ans JSON → JSONDecodeError."""
+    """Crash of 2026-12-03: brew wrote a warning to stderr, run() appended it to the JSON → JSONDecodeError."""
 
     def test_run_stdout_only_keeps_json_parseable(self):
         cmd = """echo '{"formulae": []}'; echo 'Warning: something' >&2"""
         rc, out = lib.run(cmd, stderr=False)
         self.assertEqual(json.loads(out), {"formulae": []})
-        rc, out = lib.run(cmd)                       # Standard: wie bisher zusammen
+        rc, out = lib.run(cmd)                       # default: combined as before
         self.assertIn("Warning", out)
 
     def test_run_stdout_only_shows_stderr_on_failure(self):
@@ -211,7 +211,7 @@ class TestRobustness(unittest.TestCase):
             raise ValueError("Extra data")
         boom.__name__ = "check_repo"
         for n in names[:-1]:
-            setattr(health, n, lambda r: False)   # übrige Prüfungen still (kein echter Mac-Zugriff im Test)
+            setattr(health, n, lambda r: False)   # other checks silent (no real Mac access in the test)
         health.check_repo = boom
         try:
             r = health.run_health(with_updates=False)
@@ -225,7 +225,7 @@ class TestRobustness(unittest.TestCase):
 
 
 class TestScoutDecision(unittest.TestCase):
-    """Neben-/Hauptversionen: automatisch nur nach Modell-Bewertung ohne Setup-Bezug."""
+    """Minor/major versions: automatic only after a model assessment with no impact on this setup."""
 
     def setUp(self):
         self.saved = {k: getattr(scout, k) for k in ("release_notes", "ai_assessment", "setup_context")}
@@ -245,9 +245,9 @@ class TestScoutDecision(unittest.TestCase):
         u = Update("ingress-nginx", "v1.12.8", "v1.15.1", "minor")
         scout.ai_assessment = lambda *a: None                 # Modell aus
         self.assertEqual(scout.assess(u)["source"], "Stichwortsuche")
-        self.assertEqual(lib.load_state("scout"), {})           # nur vorläufig
+        self.assertEqual(lib.load_state("scout"), {})           # provisional only
         model = {"security": False, "breaking": True, "affects_setup": False, "summary": "s", "source": "Daily-Modell"}
-        scout.ai_assessment = lambda *a: model                # Modell läuft → neu bewertet und gemerkt
+        scout.ai_assessment = lambda *a: model                # model running → re-assessed and cached
         self.assertEqual(scout.assess(u), model)
         scout.ai_assessment = lambda *a: self.fail("nicht erneut fragen")
         self.assertEqual(scout.assess(u), model)
@@ -261,7 +261,7 @@ class TestScoutDecision(unittest.TestCase):
         finally:
             scout.run = saved_run
         got = [l[3:] for l in notes.splitlines() if l.startswith("## ")]
-        # 1.12.9 (Patch der installierten Linie) bleibt, 1.13.9/1.14.5 (Backports dazwischen) fallen weg
+        # 1.12.9 (patch of the installed line) stays, 1.13.9/1.14.5 (backports in between) are dropped
         self.assertEqual(got, ["controller-v1.12.9", "controller-v1.13.0", "controller-v1.14.0", "controller-v1.15.0",
                                "controller-v1.15.1"])
 
@@ -297,7 +297,7 @@ class TestK8sUpdates(unittest.TestCase):
     def test_auto_when_model_says_setup_unaffected(self):
         a = self.agent({"source": "Daily-Modell", "affects_setup": False, "summary": "ok"})
         a.k8s_component("ingress-nginx")
-        self.assertEqual(self.applied, [("v1.12.7", "v1.15.1", "auto")])   # direkt auf neueste, kein Patch extra
+        self.assertEqual(self.applied, [("v1.12.7", "v1.15.1", "auto")])   # straight to the newest, no separate patch
         self.assertEqual(lib.pending_approvals(), {})
 
     def test_queued_when_setup_affected_but_patch_still_applied(self):
@@ -344,7 +344,7 @@ class TestChangeLog(unittest.TestCase):
 
 
 class TestGitOps(unittest.TestCase):
-    """Commit/Push/Revert in einem echten Wegwerf-Repo mit eigenem Remote (nie im echten mac-setup)."""
+    """Commit/push/revert in a real throwaway repo with its own remote (never in the real mac-setup)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -386,7 +386,7 @@ class TestGitOps(unittest.TestCase):
 
     def test_push_failure_leaves_repo_as_before(self):
         other = self.repo / "notes.txt"
-        other.write_text("eigene Arbeit")                      # fremde, uncommittete Datei bleibt unberührt
+        other.write_text("eigene Arbeit")                      # someone else's uncommitted file stays untouched
         lib.subprocess.run(["git", "remote", "set-url", "--push", "origin", "/nicht/da"], cwd=self.repo)
         head = lib.git("rev-parse", "HEAD")[1]
         ok, why = lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")

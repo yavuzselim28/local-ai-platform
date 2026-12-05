@@ -1,12 +1,12 @@
-"""Vorrang für deine Chats: Hintergrundaufgaben (Titel, Tags, Folgefragen) warten, solange ein Chat eingelesen wird.
+"""Priority for your chats: background tasks (title, tags, follow-ups) wait while a chat is being prefilled.
 
-Gemessen 04.12.2026: Ein neuer Chat braucht ~5 s bis zum ersten Zeichen (das Modell liest ~2.300 Tokens ein; der
-Prompt-Cache hilft bei Qwen3.8 nur, wenn ein Prompt den vorigen exakt fortsetzt). Open WebUI schickt die
-Titel-Aufgabe im selben Moment — oft sogar Sekundenbruchteile vorher — und beide Prompts gleichzeitig einzulesen
-verdoppelt die Zeit: 11,6 s statt 5,2 s.
+Measured 2026-12-04: a new chat needs ~5 s to the first token (the model reads ~2,300 tokens; on Qwen3.8 the
+prompt cache only helps when a prompt continues the previous one exactly). Open WebUI sends the title task at
+the same moment — often a fraction of a second earlier — and prefilling both prompts at once doubles the time:
+11.6 s instead of 5.2 s.
 
-Darum: Eine Aufgabe wartet erst kurz (GRACE_S), ob ein Chat nachkommt, und dann, bis kein Chat mehr in der
-Einlesephase ist (bis zum ersten Token) — höchstens MAX_WAIT_S, damit Titel nie ausbleiben.
+Hence: a task first waits briefly (GRACE_S) to see whether a chat follows, then until no chat is in the prefill
+phase any more (until its first token) — at most MAX_WAIT_S so titles are never lost.
 """
 from __future__ import annotations
 
@@ -24,12 +24,12 @@ class PrefillGate:
         self._cond = threading.Condition()
 
     def enter(self) -> None:
-        """Ein Chat beginnt mit dem Einlesen."""
+        """A chat starts prefilling."""
         with self._cond:
             self._busy += 1
 
     def leave(self) -> None:
-        """Erstes Token da (oder Anfrage beendet) — mehrfaches Aufrufen pro Chat vermeidet der Aufrufer."""
+        """First token arrived (or request finished) — the caller avoids calling this more than once per chat."""
         with self._cond:
             self._busy = max(0, self._busy - 1)
             if not self._busy:
@@ -40,7 +40,7 @@ class PrefillGate:
             return self._busy
 
     def wait_turn(self) -> float:
-        """Für Hintergrundaufgaben: wartet Schonfrist + bis kein Chat einliest. Gibt die Wartezeit zurück."""
+        """For background tasks: waits the grace period + until no chat is prefilling. Returns the time waited."""
         t0 = time.time()
         time.sleep(self.grace_s)
         with self._cond:

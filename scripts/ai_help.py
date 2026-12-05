@@ -22,7 +22,7 @@ LIVE = Path.home() / ".zshrc"
 BOLD, DIM, RESET, CYAN, YELLOW = "\033[1m", "\033[2m", "\033[0m", "\033[36m", "\033[33m"
 ALIAS = re.compile(r'^alias ([\w-]+)="((?:[^"\\]|\\.)*)"\s*(?:#\s*(.*))?$')
 SECTION = re.compile(r"^# ── (.+?) ─")
-EXAMPLE = re.compile(r"^#   (\S.*?)(?:\s{2,}(\S.*))?$")   # "#   aufruf    beschreibung"
+EXAMPLE = re.compile(r"^#   (\S.*?)(?:\s{2,}(\S.*))?$")   # "#   call    description"
 
 
 def parse(path: Path) -> list[tuple[str, list[tuple[str, str, str, list]]]]:
@@ -38,7 +38,7 @@ def parse(path: Path) -> list[tuple[str, list[tuple[str, str, str, list]]]]:
         elif last and (m := EXAMPLE.match(line)):
             last[3].append((m.group(1).strip(), (m.group(2) or "").strip()))
         else:
-            last = None                         # Beispielzeilen nur direkt unter dem Alias
+            last = None                         # example lines only directly below the alias
     return [s for s in sections if s[1]]
 
 
@@ -51,7 +51,7 @@ def live_aliases() -> set[str]:
 def overview() -> None:
     sections, live = parse(DOTFILE), live_aliases()
     names = {n for _, rows in sections for n, *_ in rows}
-    # reine Zweitnamen (alias b="a") nicht als eigene Zeile, sondern als "auch: b" bei a
+    # plain second names (alias b="a") not as their own line but as "auch: b" next to a
     also: dict[str, list[str]] = {}
     for _, rows in sections:
         for n, cmd, *_ in rows:
@@ -86,7 +86,7 @@ def details(name: str) -> int:
         sys.exit(f"Unbekannter Befehl: {name} — ai-help zeigt alle")
     cmd, desc = rows[name]
     words, chain = shlex.split(cmd), [name]
-    while words and words[0] in rows and words[0] not in chain:   # Alias auf Alias auflösen (ops-status → ops)
+    while words and words[0] in rows and words[0] not in chain:   # resolve alias to alias (ops-status → ops)
         chain.append(words[0])
         words = shlex.split(rows[words[0]][0]) + words[1:]
         if not desc or desc.startswith("="):

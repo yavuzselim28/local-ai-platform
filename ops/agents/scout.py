@@ -1,15 +1,15 @@
-"""Release-Scout: liest Release Notes verfügbarer Updates und schätzt ein: Sicherheitsupdate? Breaking Changes?
+"""Release scout: reads release notes of available updates and assesses: security update? Breaking changes?
 
-Quelle: GitHub-Releases aller Versionen zwischen installiert und neuest. Bewertung durch das lokale
-Daily-Modell (nur wenn es läuft), sonst Stichwortsuche. Das Modell bekommt zusätzlich die tatsächlich
-genutzte Konfiguration (z.B. Ingress-Annotations) und beurteilt, ob Breaking Changes DIESES Setup betreffen.
+Source: GitHub releases of all versions between installed and newest. Assessed by the local Daily model
+(only if running), otherwise keyword search. The model also gets the configuration actually in use
+(e.g. ingress annotations) and judges whether breaking changes affect THIS setup.
 
-Gecacht (ops/state/scout.json) werden nur Modell-Bewertungen — eine Stichwortsuche ist vorläufig und wird
-neu bewertet, sobald das Modell läuft. Bei Neben-/Hauptversionen sagt die Stichwortsuche ehrlich
-"nicht vom Modell geprüft" statt "keine Auffälligkeiten".
+Only model assessments are cached (ops/state/scout.json) — a keyword search is provisional and is
+re-assessed as soon as the model runs. For minor/major versions the keyword search honestly says
+"not checked by the model" instead of "nothing notable".
 
-Der Patch-Agent nutzt assess() + auto_ok(): Neben-/Hauptversionen werden nur automatisch eingespielt, wenn das
-Modell die Notes gelesen hat und nichts dieses Setup betrifft — sonst warten sie auf "ops approve".
+The patch agent uses assess() + auto_ok(): minor/major versions are only applied automatically if the
+model read the notes and nothing affects this setup — otherwise they wait for "ops approve".
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import re
 from lib import INFO, NO_MEMORY, WARN, Result, Update, http_json, load_state, parse_version, run, save_state
 
 ROUTER = "http://localhost:8083"
-# Komponente → (GitHub-Repo, Tag-Präfix)
+# component → (GitHub repo, tag prefix)
 SOURCES = {
     "Open WebUI": ("open-webui/open-webui", "v"),
     "ArgoCD": ("argoproj/argo-cd", "v"),
@@ -28,7 +28,7 @@ SOURCES = {
     "MemPalace (Gedächtnis)": ("MemPalace/mempalace", "v"),
 }
 MAX_NOTES_CHARS = 12_000
-CACHE_VERSION = "v3"   # v3: mit affects_setup + .0-Releases priorisiert; ältere Einträge werden neu bewertet
+CACHE_VERSION = "v3"   # v3: with affects_setup + .0 releases prioritised; older entries are re-assessed
 SECURITY_WORDS = re.compile(r"\b(CVE-\d{4}-\d+|security|vulnerab\w*|GHSA-[\w-]+|exploit|XSS|RCE|injection)\b", re.I)
 BREAKING_WORDS = re.compile(r"\b(breaking|BREAKING CHANGE|removed|deprecat\w*|migration required|incompatib\w*)\b", re.I)
 
@@ -48,9 +48,9 @@ def release_notes(repo: str, prefix: str, current: str, latest: str) -> str:
         v = parse_version(rel["tag"]) if rel["tag"].startswith(prefix) else None
         if not v or not cur < v <= lat:
             continue
-        # Bei Sprüngen zählen die .0-Releases jeder Nebenversion (dort stehen Breaking Changes) und die Patches
-        # der Zielversion — Backports älterer Zweige (z.B. 1.13.9 auf dem Weg 1.12→1.15) verdrängen sonst
-        # die wichtigen Notes aus dem Zeichenbudget.
+        # For jumps, the .0 releases of every minor version count (that's where breaking changes are) plus the patches
+        # of the target version — backports of older branches (e.g. 1.13.9 on the way 1.12→1.15) would otherwise push
+        # the important notes out of the character budget.
         same_line = v[:2] == cur[:2] or v[:2] == lat[:2]
         if same_line or (len(v) > 2 and v[2] == 0):
             picked.append((v, rel))
@@ -66,7 +66,7 @@ def heuristic(notes: str, kind: str = "patch") -> dict:
         parts.append("Hinweise auf Sicherheitsthemen: " + ", ".join(sec) + ".")
     if brk:
         parts.append("Release Notes erwähnen Breaking Changes/Entfernungen.")
-    if not parts:   # bei Sprüngen über Neben-/Hauptversionen sagt "keine Treffer" fast nichts aus
+    if not parts:   # for jumps across minor/major versions "no hits" says almost nothing
         parts.append("nicht vom Modell geprüft, Stichwortsuche ohne Treffer" if kind in ("minor", "major")
                      else "keine Auffälligkeiten")
     return {"security": bool(sec), "breaking": brk, "affects_setup": None, "source": "Stichwortsuche",
@@ -86,7 +86,7 @@ def _keys(ns: str, cm: str) -> list[str]:
 
 
 def setup_context(component: str) -> str:
-    """Was von der Komponente tatsächlich genutzt wird — damit das Modell Breaking Changes gegen DIESES Setup prüft."""
+    """What of the component is actually used — so the model checks breaking changes against THIS setup."""
     rc, ver = run(["kubectl", "version", "-o", "json"], timeout=15, stderr=False)
     try:
         k8s = json.loads(ver)["serverVersion"]["gitVersion"] if rc == 0 else "?"
@@ -134,7 +134,7 @@ def ai_assessment(component: str, update: Update, notes: str, setup: str = "") -
         text = resp["choices"][0]["message"]["content"].split("</think>")[-1]
         data = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
         return {"security": bool(data.get("security")), "breaking": bool(data.get("breaking")),
-                # fehlt das Feld, gilt es als "betroffen" — im Zweifel fragen statt automatisch einspielen
+                # if the field is missing it counts as "affected" — when in doubt ask instead of applying automatically
                 "affects_setup": bool(data.get("affects_setup", True)),
                 "summary": str(data.get("summary", "")).strip(), "source": "Daily-Modell"}
     except (TypeError, KeyError, IndexError, AttributeError, ValueError):
@@ -142,7 +142,7 @@ def ai_assessment(component: str, update: Update, notes: str, setup: str = "") -
 
 
 def assess(u: Update, use_ai: bool = True) -> dict | None:
-    """Bewertung eines Updates: aus dem Cache (nur Modell-Bewertungen), sonst neu. None = keine Release Notes."""
+    """Assessment of an update: from the cache (model assessments only), otherwise fresh. None = no release notes."""
     src = SOURCES.get(u.component)
     if not src:
         return None
@@ -162,7 +162,7 @@ def assess(u: Update, use_ai: bool = True) -> dict | None:
 
 
 def auto_ok(a: dict | None) -> bool:
-    """Darf eine Neben-/Hauptversion ohne Rückfrage eingespielt werden?"""
+    """May a minor/major version be applied without asking?"""
     return bool(a) and a.get("source") == "Daily-Modell" and a.get("affects_setup") is False
 
 

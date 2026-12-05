@@ -13,14 +13,14 @@ BOLD, DIM, RESET, CYAN, GREEN, YELLOW = "\033[1m", "\033[2m", "\033[0m", "\033[3
 
 
 def pct(values, q):
-    """q-Quantil (0–1) ohne numpy; bei wenigen Werten der nächstliegende Wert."""
+    """q-quantile (0–1) without numpy; with few values the nearest value."""
     v = sorted(values)
     return v[min(len(v) - 1, int(round(q * (len(v) - 1))))]
 
 
 def print_first_token(reqs):
-    """Zeit bis zum ersten Wort — nur deine gestreamten Chats (Hintergrundaufgaben ausgenommen), ab Eingang im Router.
-    Vorbereitung = Gedächtnis-Suche + ggf. Modellstart; Denken = erstes Token bis erstes Antwort-Token."""
+    """Time to first token — only your streamed chats (background tasks excluded), from arrival at the router.
+    Preparation = memory recall + model start if needed; thinking = first token to first answer token."""
     rs = [r for r in reqs if r.get("ttft_s") is not None and r.get("how") != "aufgabe"]
     if not rs:
         print(f"\n{BOLD}Zeit bis zum ersten Wort{RESET}: {DIM}noch keine Messwerte (werden seit dem 04.12.2026 erfasst){RESET}")
@@ -46,7 +46,7 @@ def print_first_token(reqs):
     if capped:
         print(f"{DIM}Denk-Budget gegriffen: {len(capped)}× (Denken abgebrochen, direkt geantwortet){RESET}")
     tasks = [r["deferred_s"] for r in reqs if r.get("deferred_s") is not None]
-    held = [w for w in tasks if w > 2.0]   # mehr als die Schonfrist (1,5 s) → ein Chat hatte Vorrang
+    held = [w for w in tasks if w > 2.0]   # more than the grace period (1.5 s) → a chat had priority
     if tasks:
         print(f"{DIM}Hintergrundaufgaben: {len(held)} von {len(tasks)} für einen Chat zurückgestellt"
               + (f", Median {statistics.median(held):.1f} s" if held else "") + f"{RESET}")
@@ -105,14 +105,14 @@ def main():
     for r in errors[-3:]:
         print(f"  {YELLOW}{time.strftime('%d.%m. %H:%M', time.localtime(r['ts']))} {r.get('target')}: {r.get('error')}{RESET}")
 
-    # nur Anfragen mit aktivem Gedächtnis (ohne Tests/Ops-Agenten mit X-Qwen-Memory: off)
+    # only requests with memory active (excluding tests/ops agents with X-Qwen-Memory: off)
     mem = [r for r in reqs if r.get("memory") == "on"]
     if mem:
         with_hits = [r for r in mem if r["memory_hits"]]
         print(f"{BOLD}Gedächtnis{RESET}: bei {len(with_hits)} von {len(mem)} Anfragen Erinnerungen genutzt "
               f"({sum(r['memory_hits'] for r in mem)} insgesamt), {sum(1 for r in mem if r.get('memory_saved'))} Chats abgelegt")
 
-    # Bedarfs-Modelle: Ladezeiten (Start → Stop)
+    # on-demand models: load periods (start → stop)
     print()
     for event, label, ram in (("coder", "Coder", "~17–24 GB"), ("vision", "Vision (Bilder)", "~16 GB")):
         starts = [r for r in rows if r.get("event") == f"{event}_start"]

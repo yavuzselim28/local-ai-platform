@@ -1,4 +1,4 @@
-"""Gemeinsame Bausteine für die Ops-Agenten: Befehle ausführen, Ergebnisse, Versionen, Benachrichtigung, Zustand."""
+"""Shared building blocks for the ops agents: run commands, results, versions, notifications, state."""
 from __future__ import annotations
 
 import fcntl
@@ -17,15 +17,15 @@ REPO_DIR = OPS_DIR.parent
 STATE_DIR = OPS_DIR / "state"       # gitignored
 REPORT_DIR = OPS_DIR / "reports"    # gitignored
 ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:"
-       + os.path.expanduser("~/.local/bin") + ":" + os.environ.get("PATH", "")}  # launchd hat ein minimales PATH
+       + os.path.expanduser("~/.local/bin") + ":" + os.environ.get("PATH", "")}  # launchd has a minimal PATH
 
-# Gedächtnis der lokalen AI (memory/install.sh)
+# memory of the local AI (memory/install.sh)
 MEMPALACE_PY = Path.home() / ".local/pipx/venvs/mempalace/bin/python"
-MEMPALACE_PYTHON = "/opt/homebrew/opt/python@3.13/bin/python3.13"   # 3.15 hat noch nicht alle Wheels
+MEMPALACE_PYTHON = "/opt/homebrew/opt/python@3.13/bin/python3.13"   # 3.15 doesn't have all wheels yet
 MEMPALACE_URL = "http://127.0.0.1:8765"
 MEMPALACE_LABEL = "com.yavuz.mempalace"
 MEMPALACE_HOME = Path.home() / ".mempalace"
-NO_MEMORY = {"X-Qwen-Memory": "off"}   # Router-Anfragen der Agenten nicht ins Gedächtnis der AI
+NO_MEMORY = {"X-Qwen-Memory": "off"}   # keep the agents' router requests out of the AI's memory
 
 OK, INFO, WARN, FAIL = "ok", "info", "warn", "fail"
 LEVEL_ORDER = {OK: 0, INFO: 1, WARN: 2, FAIL: 3}
@@ -34,7 +34,7 @@ ICON = {OK: "✅", INFO: "ℹ️", WARN: "⚠️", FAIL: "❌"}
 
 @dataclass
 class Check:
-    area: str          # z.B. "Kubernetes", "Speicher"
+    area: str          # e.g. "Kubernetes", "Speicher"
     name: str
     level: str         # ok | info | warn | fail
     message: str
@@ -55,7 +55,7 @@ class Result:
     started: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     checks: list[Check] = field(default_factory=list)
     updates: list[Update] = field(default_factory=list)
-    actions: list[str] = field(default_factory=list)   # was ein Agent tatsächlich getan hat
+    actions: list[str] = field(default_factory=list)   # what an agent actually did
 
     def add(self, area: str, name: str, level: str, message: str) -> None:
         self.checks.append(Check(area, name, level, message))
@@ -70,10 +70,10 @@ class Result:
 
 def run(cmd: list[str] | str, timeout: float = 60, cwd: str | Path | None = None,
         stderr: bool = True) -> tuple[int, str]:
-    """Führt einen Befehl aus; gibt (Exit-Code, stdout+stderr) zurück, nie eine Exception.
+    """Runs a command; returns (exit code, stdout+stderr), never raises.
 
-    stderr=False: nur stdout — für JSON-Ausgaben, sonst landen Warnungen (z.B. von brew) hinter dem JSON.
-    Bei Exit-Code ≠ 0 wird stderr trotzdem angehängt, damit Fehlermeldungen sichtbar bleiben."""
+    stderr=False: stdout only — for JSON output, otherwise warnings (e.g. from brew) end up after the JSON.
+    On a non-zero exit code stderr is appended anyway so error messages stay visible."""
     try:
         p = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout,
                            cwd=cwd, env=ENV)
@@ -108,14 +108,14 @@ def http_status(url: str, timeout: float = 5) -> int | None:
         return None
 
 
-# ── Versionen ─────────────────────────────────────────────────
+# ── Versions ─────────────────────────────────────────────────
 def parse_version(v: str) -> tuple[int, ...] | None:
     m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", v or "")
     return tuple(int(x or 0) for x in m.groups()) if m else None
 
 
 def version_kind(current: str, latest: str) -> str | None:
-    """None = aktuell; sonst patch/minor/major (unknown, wenn nicht vergleichbar)."""
+    """None = up to date; otherwise patch/minor/major (unknown if not comparable)."""
     a, b = parse_version(current), parse_version(latest)
     if not a or not b:
         return "unknown" if current != latest else None
@@ -126,7 +126,7 @@ def version_kind(current: str, latest: str) -> str | None:
     return "minor" if b[1] != a[1] else "patch"
 
 
-# ── Zustand, Sperre, Benachrichtigung ─────────────────────────
+# ── State, lock, notification ─────────────────────────────────
 def load_state(name: str) -> dict:
     try:
         return json.loads((STATE_DIR / f"{name}.json").read_text())
@@ -149,7 +149,7 @@ def git(*args: str, timeout: float = 120) -> tuple[int, str]:
 
 
 def argo_app(name: str) -> dict:
-    """{"sync": "Synced", "health": "Healthy", "revision": "<commit>"} einer ArgoCD-Application (leer, wenn es sie nicht gibt)."""
+    """{"sync": "Synced", "health": "Healthy", "revision": "<commit>"} of an ArgoCD application (empty if it doesn't exist)."""
     rc, out = run(["kubectl", "get", "application", "-n", "argocd", name, "-o", "json"], timeout=15, stderr=False)
     try:
         st = json.loads(out).get("status", {}) if rc == 0 else {}
@@ -160,15 +160,15 @@ def argo_app(name: str) -> dict:
 
 
 def argo_refresh(name: str) -> None:
-    """ArgoCD sofort nach neuen Commits schauen lassen (sonst bis zu 3 min Abfrage-Intervall)."""
+    """Make ArgoCD look for new commits right away (otherwise up to 3 min polling interval)."""
     run(["kubectl", "annotate", "application", "-n", "argocd", name, "argocd.argoproj.io/refresh=normal",
          "--overwrite"], timeout=20)
 
 
 def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
-    """Datei im Repo per edit(text) -> text ändern, nur diese Datei committen und pushen.
+    """Change a repo file via edit(text) -> text, commit and push only that file.
 
-    Gibt (True, Commit-Hash) zurück; bei Fehler (False, Grund) und das Repo ist wieder wie vorher."""
+    Returns (True, commit hash); on failure (False, reason) and the repo is back to its previous state."""
     rel = str(path.relative_to(REPO_DIR))
     rc, out = git("pull", "--ff-only", "-q")
     if rc != 0:
@@ -186,7 +186,7 @@ def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
         return False, f"git commit fehlgeschlagen: {out[-150:]}"
     rc, out = git("push", "-q", "origin", "main", timeout=120)
     if rc != 0:
-        git("reset", "-q", "--soft", "HEAD~1")        # nur den eigenen Commit zurücknehmen, sonst nichts anfassen
+        git("reset", "-q", "--soft", "HEAD~1")        # only undo our own commit, touch nothing else
         git("restore", "--staged", "--", rel)
         path.write_text(old)
         return False, f"git push fehlgeschlagen: {out[-150:]}"
@@ -194,7 +194,7 @@ def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
 
 
 def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
-    """Commit per git revert rückgängig machen und pushen → ArgoCD spielt den alten Stand wieder ein."""
+    """Undo a commit via git revert and push → ArgoCD rolls the old state back out."""
     git("pull", "--ff-only", "-q")
     rc, out = git("revert", "--no-edit", commit)
     if rc != 0:
@@ -207,10 +207,10 @@ def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
     return True, git("rev-parse", "HEAD")[1]
 
 
-# ── Änderungsprotokoll (Audit-Trail) und Freigaben ────────────
+# ── Change log (audit trail) and approvals ────────────
 def log_change(component: str, current: str, target: str, trigger: str, result: str, detail: str = "",
                assessment: dict | None = None) -> None:
-    """Jede Änderung, die ein Agent einspielt (oder versucht), als eine JSON-Zeile in ops/state/changes.jsonl.
+    """Every change an agent applies (or attempts) as one JSON line in ops/state/changes.jsonl.
 
     trigger: "auto" | "freigegeben";  result: "ok" | "zurückgerollt" | "fehlgeschlagen"."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -224,7 +224,7 @@ def log_change(component: str, current: str, target: str, trigger: str, result: 
 
 
 def load_changes(since: str = "") -> list[dict]:
-    """Einträge aus changes.jsonl, optional nur ab ISO-Zeitpunkt `since`."""
+    """Entries from changes.jsonl, optionally only from ISO timestamp `since`."""
     try:
         lines = (STATE_DIR / "changes.jsonl").read_text().splitlines()
     except OSError:
@@ -241,12 +241,12 @@ def load_changes(since: str = "") -> list[dict]:
 
 
 def pending_approvals() -> dict:
-    """Updates, die auf "ops approve" warten: {Komponente: {current, target, kind, reason, summary, since}}."""
+    """Updates waiting for "ops approve": {component: {current, target, kind, reason, summary, since}}."""
     return load_state("pending")
 
 
 class Lock:
-    """Verhindert, dass zwei Ops-Läufe gleichzeitig arbeiten."""
+    """Prevents two ops runs from working at the same time."""
 
     def __init__(self, name: str = "ops"):
         STATE_DIR.mkdir(parents=True, exist_ok=True)

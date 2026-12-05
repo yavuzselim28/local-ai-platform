@@ -1,11 +1,11 @@
-# Code-Prüfung (läuft vor jedem git push, siehe scripts/git-hooks/pre-push)
+# Lint rules (run before every git push, see scripts/git-hooks/pre-push)
 line-length = 130
 
 [lint]
-select = ["E", "F", "W", "B"]   # Stil-Fehler, echte Fehler (unbenutzt, undefiniert), Leerraum, typische Bugs
+select = ["E", "F", "W", "B"]   # style errors, real errors (unused, undefined), whitespace, common bugs
 
 [lint.per-file-ignores]
-# Ältere Skripte und Tests: nur echte Fehler (F) und typische Bugs (B) prüfen, keine Stilregeln.
-# Der Router (scripts/qwen/) wird vollständig geprüft.
+# Older scripts and tests: only real errors (F) and common bugs (B), no style rules.
+# The router (scripts/qwen/) is checked in full.
 "ops/**" = ["E"]
 "scripts/*.py" = ["E"]

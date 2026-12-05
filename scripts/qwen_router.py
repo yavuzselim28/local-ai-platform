@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Einstiegspunkt für den Qwen-Router (Logik im Paket scripts/qwen/, siehe qwen/server.py).
+"""Entry point for the Qwen router (logic in the scripts/qwen/ package, see qwen/server.py).
 
-Start: python3 scripts/qwen_router.py [--port 8083] [--host ADDR ...]   (automatisch über ai-qwen-mlx / ai-start)
+Start: python3 scripts/qwen_router.py [--port 8083] [--host ADDR ...]   (started automatically by ai-qwen-mlx / ai-start)
 """
 import os
 import sys

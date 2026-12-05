@@ -1,5 +1,5 @@
-"""ops-status / ai-report: Überblick über das Ops-Team, Berichte und Änderungshistorie. Nur lesend (bis auf den
-Zeitpunkt "zuletzt angesehen" für ai-report)."""
+"""ops-status / ai-report: overview of the ops team, reports and change history. Read-only (except for the
+"last viewed" timestamp for ai-report)."""
 from __future__ import annotations
 
 import plistlib
@@ -15,7 +15,7 @@ WEEKDAYS = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag"
 
 
 def next_run(cal: dict, now: datetime) -> datetime:
-    """Nächster Zeitpunkt für ein launchd-StartCalendarInterval (Hour/Minute, optional Weekday 0=Sonntag)."""
+    """Next time for a launchd StartCalendarInterval (Hour/Minute, optional Weekday 0=Sunday)."""
     t = now.replace(hour=cal.get("Hour", 0), minute=cal.get("Minute", 0), second=0, microsecond=0)
     for _ in range(8):
         weekday_ok = "Weekday" not in cal or (t.weekday() + 1) % 7 == cal["Weekday"] % 7
@@ -48,7 +48,7 @@ def latest_report() -> list[str]:
     text = path.read_text()
     lines = [f"  {text.splitlines()[0].lstrip('# ')}"]
     crash = re.search(r"```\n(.*?)```", text, re.S) if "ABGESTÜRZT" in lines[0] else None
-    if crash:   # letzte Zeile des Tracebacks = die eigentliche Fehlermeldung
+    if crash:   # last line of the traceback = the actual error message
         lines.append(f"  {B}Fehler:{R} {crash.group(1).strip().splitlines()[-1][:200]}")
     m = re.search(r"## Zusammenfassung\n\n(.*?)\n\n", text, re.S)
     if m:
@@ -98,7 +98,7 @@ def show() -> None:
           f"$HOME/Library/Logs/ops-daily.log · Sofort laufen lassen: launchctl kickstart gui/$(id -u)/com.yavuz.ops-daily{R}")
 
 
-# ── Freigaben und Änderungshistorie (ai-report) ───────────────
+# ── Approvals and change history (ai-report) ───────────────
 RESULT_ICON = {"ok": "✅", "zurückgerollt": "↩️", "fehlgeschlagen": "❌"}
 TRIGGER_LABEL = {"auto": "automatisch", "freigegeben": "von dir freigegeben"}
 
@@ -126,7 +126,7 @@ def change_line(e: dict) -> str:
 
 
 def show_report() -> None:
-    """ai-report: erst was sich seit dem letzten Blick getan hat, dann der neueste Bericht."""
+    """ai-report: first what happened since the last look, then the latest report."""
     seen = load_state("seen").get("report", "")
     changes = load_changes(since=seen)
     since = f"seit {seen[:16].replace('T', ' ')}" if seen else "bisher"

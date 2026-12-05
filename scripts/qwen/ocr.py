@@ -1,14 +1,14 @@
-"""Texterkennung für Open WebUI: gescannte PDFs und Bilder → Markdown, gelesen vom lokalen Bild-Modell.
+"""Text recognition for Open WebUI: scanned PDFs and images → Markdown, read by the local vision model.
 
-Open WebUI liest PDFs ohne OCR (Scan → leerer Text). Es kann aber eine "PaddleOCR-vl"-Engine ansprechen, und nur für
-PDFs und Bilder — Word, Excel & Co. bleiben bei den eingebauten Loadern. Diese Schnittstelle bildet der Router nach:
+Open WebUI reads PDFs without OCR (scan → empty text). It can, however, talk to a "PaddleOCR-vl" engine, and only
+for PDFs and images — Word, Excel & co. stay with the built-in loaders. The router emulates that interface:
 
-  POST /layout-parsing  {"file": <base64>, "fileType": 0 (PDF) | 1 (Bild)}
-  → {"result": {"layoutParsingResults": [{"markdown": {"text": "…"}}, …]}}   (eine Seite pro Eintrag)
+  POST /layout-parsing  {"file": <base64>, "fileType": 0 (PDF) | 1 (image)}
+  → {"result": {"layoutParsingResults": [{"markdown": {"text": "…"}}, …]}}   (one page per entry)
 
-PDF-Seiten mit Textschicht werden direkt übernommen (schnell, exakt); Scans werden als Bild gerendert
-(pdf_pages.py im mlx-vlm-venv) und vom Bild-Modell transkribiert — auch Handschrift.
-Abhängigkeiten (PDF-Zerlegung, Transkription) werden übergeben → ohne Modelle testbar.
+PDF pages with a usable text layer are taken as is (fast, exact); scans are rendered as images
+(pdf_pages.py in the mlx-vlm venv) and transcribed by the vision model — handwriting included.
+Dependencies (PDF splitting, transcription) are injected → testable without models.
 """
 from __future__ import annotations
 
@@ -26,9 +26,9 @@ VLM_PYTHON = os.path.expanduser("~/.local/pipx/venvs/mlx-vlm/bin/python")
 PDF_HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pdf_pages.py")
 MAX_PAGES = 50
 PAGE_TIMEOUT_S = 600
-# Seiten gleichzeitig abschreiben: Das Schreiben (Token für Token) ist durch die Speicherbandbreite begrenzt, nicht
-# durch Rechenleistung — mlx-vlm bündelt parallele Anfragen. Gemessen 04.12.2026, dichte Vertragsseite:
-# 1 Seite 37 s, 4 parallel 16 s pro Seite, gleiche Genauigkeit.
+# Transcribe pages concurrently: writing (token by token) is limited by memory bandwidth, not
+# compute — mlx-vlm batches parallel requests. Measured 2026-12-04, dense contract page:
+# 1 page 37 s, 4 in parallel 16 s per page, same accuracy.
 PARALLEL_PAGES = 4
 PROMPT = ("Transkribiere den gesamten Text auf diesem Bild exakt und vollständig als Markdown — gedruckt und "
           "handschriftlich, in der Originalsprache. Überschriften, Listen und Tabellen als Markdown, Unterschriften "
@@ -45,7 +45,7 @@ def mime_of(data: bytes) -> str:
 
 
 def strip_fence(text: str) -> str:
-    """Das Modell setzt die Abschrift manchmal in einen ```markdown-Block — der gehört nicht zum Dokument."""
+    """The model sometimes wraps the transcription in a ```markdown block — that is not part of the document."""
     t = text.strip()
     if t.startswith("```"):
         t = t.split("\n", 1)[1] if "\n" in t else ""
@@ -55,7 +55,7 @@ def strip_fence(text: str) -> str:
 
 
 def pdf_pages(data: bytes) -> list[dict]:
-    """[{"page", "text"} | {"page", "image"}] über den Helfer im mlx-vlm-venv (pypdfium2)."""
+    """[{"page", "text"} | {"page", "image"}] via the helper in the mlx-vlm venv (pypdfium2)."""
     p = subprocess.run([VLM_PYTHON, PDF_HELPER, str(MAX_PAGES)], input=data, capture_output=True, timeout=300)
     if p.returncode != 0:
         raise RuntimeError(f"PDF nicht lesbar: {p.stderr.decode(errors='replace')[-300:]}")
@@ -95,7 +95,7 @@ def layout_parsing(payload: dict, ensure_vision: Callable[[], bool],
     scans = [p for p in pages if "text" not in p]
     if scans and not ensure_vision():
         raise RuntimeError("Bild-Modell startet nicht — Log: ~/Library/Logs/mlxvlm-vision.log")
-    with ThreadPoolExecutor(max_workers=PARALLEL_PAGES) as pool:   # map() hält die Seitenreihenfolge ein
+    with ThreadPoolExecutor(max_workers=PARALLEL_PAGES) as pool:   # map() keeps the page order
         read = list(pool.map(lambda p: read_image(p["image"], p.get("mime", "image/png")), scans))
     texts = iter(read)
     results = [{"markdown": {"text": p["text"] if "text" in p else next(texts)}} for p in pages]

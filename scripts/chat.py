@@ -27,12 +27,12 @@ except ImportError:
 DIM, RESET, BOLD, CYAN, GREEN, YELLOW = "\033[2m", "\033[0m", "\033[1m", "\033[36m", "\033[32m", "\033[33m"
 
 from qwen.config import ROUTER_URL as ROUTER  # noqa: E402
-MODELS = {  # Sampling setzt der Router (Herstellerempfehlungen + Schleifenschutz)
+MODELS = {  # sampling is set by the router (vendor recommendations + loop protection)
     "daily": {"model": "qwen-daily", "color": CYAN},
     "coder": {"model": "qwen-coder", "color": GREEN},
 }
 
-# ── Router-Regeln (qwen/routing.py, geteilt mit dem Router) ──
+# ── Router rules (qwen/routing.py, shared with the router) ──
 from qwen.routing import route  # noqa: E402
 
 
@@ -46,8 +46,8 @@ def router_health():
 
 
 def stream(model_id, messages, show_think):
-    """Streamt eine Antwort. mlx_lm.server liefert Reasoning separat im Feld `reasoning`
-    (grau bei --show-think//think, sonst ausgeblendet), die Antwort in `content`."""
+    """Streams an answer. mlx_lm.server delivers reasoning separately in the `reasoning` field
+    (grey with --show-think//think, hidden otherwise), the answer in `content`."""
     req = urllib.request.Request(
         f"{ROUTER}/v1/chat/completions",
         data=json.dumps({"model": model_id, "messages": messages, "stream": True}).encode(),

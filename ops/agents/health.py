@@ -1,7 +1,7 @@
-"""Health-Agent: prüft den Zustand des lokalen Setups und welche Updates anstehen. Ändert nichts.
+"""Health agent: checks the state of the local setup and which updates are available. Changes nothing.
 
-Pod-Prüfung bewusst über Container-Status (state.waiting.reason, restartCount) und nicht nur die
-Pod-Phase: ein Pod im CrashLoopBackOff hat oft trotzdem phase=Running.
+Pod check deliberately via container status (state.waiting.reason, restartCount) and not just the
+pod phase: a pod in CrashLoopBackOff often still has phase=Running.
 """
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def check_ai_stack(r: Result) -> None:
         r.add("KI-Stack", "Router", INFO, "läuft nicht (ai-start bei Bedarf)")
     else:
         daily_ok, daily_msg = bool(h.get("daily")), "bereit" if h.get("daily") else "NICHT erreichbar"
-        if daily_ok:   # /v1/models allein erkennt einen hängenden Daily nicht → echte Mini-Anfrage (1 Token)
+        if daily_ok:   # /v1/models alone doesn't detect a hung Daily → real mini request (1 token)
             daily_ok, why = daily_probe()
             daily_msg = "bereit" if daily_ok else f"antwortet nicht ({why}) — der Router startet ihn bei der nächsten Anfrage neu, sonst ai-start"
         r.add("KI-Stack", "Router", OK if daily_ok else WARN, f"Daily {daily_msg}, Coder: {h.get('coder_state', '?')}")
@@ -119,7 +119,7 @@ def check_ai_stack(r: Result) -> None:
 
 
 def check_gitops(r: Result) -> None:
-    """GitHub → ArgoCD → Cluster: sind alle Applications synchron mit main und gesund?"""
+    """GitHub → ArgoCD → cluster: are all applications in sync with main and healthy?"""
     apps = {name: argo_app(name) for name in ARGO_APPS}
     missing = [n for n, a in apps.items() if not a]
     if len(missing) == len(apps):
@@ -145,7 +145,7 @@ def check_websearch(r: Result) -> None:
 
 
 def check_remote(r: Result) -> None:
-    """Anmeldung in Open WebUI und Handy-Zugriff über Tailscale (scripts/ai_remote.py)."""
+    """Open WebUI login and phone access via Tailscale (scripts/ai_remote.py)."""
     import sys
     sys.path.insert(0, str(REPO_DIR / "scripts"))
     import ai_remote
@@ -242,10 +242,10 @@ def check_updates(r: Result, k8s_ok: bool) -> None:
 
 
 def _guarded(r: Result, area: str, check, *args):
-    """Eine abstürzende Prüfung wird als Warnung gemeldet, statt den ganzen Lauf (und den Bericht) zu verhindern."""
+    """A crashing check is reported as a warning instead of preventing the whole run (and the report)."""
     try:
         return check(r, *args)
-    except Exception as e:  # noqa: BLE001 — bewusst breit: jede Prüfung ist optional
+    except Exception as e:  # noqa: BLE001 — deliberately broad: every check is optional
         r.add(area, check.__name__, WARN, f"Prüfung abgestürzt: {type(e).__name__}: {str(e)[:150]}")
         return None
 

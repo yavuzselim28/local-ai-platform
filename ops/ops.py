@@ -35,8 +35,8 @@ from agents.reporter import report            # noqa: E402
 from agents.scout import run_scout            # noqa: E402
 
 
-# --auto: Mindestabstand zum letzten Lauf. 12 h (statt 24) für täglich, damit ein spät nachgeholter Lauf
-# den nächsten 9:30-Termin nicht verhindert und ein Nachholen um 9:00 den Termin um 9:30 überspringt.
+# --auto: minimum gap to the last run. 12 h (instead of 24) for daily, so a late catch-up run doesn't
+# prevent the next 9:30 run, and a catch-up at 9:00 skips the 9:30 run.
 AUTO_MIN_HOURS = {"daily": 12, "weekly": 5 * 24}
 
 
@@ -46,7 +46,7 @@ def hours_since_last_run(mode: str) -> float:
 
 
 def wait_for_docker(seconds: int = 180) -> None:
-    """Direkt nach der Anmeldung startet Docker Desktop noch — kurz warten statt "Docker läuft nicht" zu melden."""
+    """Right after login Docker Desktop is still starting — wait briefly instead of reporting "Docker not running"."""
     deadline = time.time() + seconds
     while time.time() < deadline:
         if run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=10)[0] == 0:
@@ -69,7 +69,7 @@ def main() -> int:
     p.add_argument("--changes", action="store_true", help="report: Änderungshistorie statt Bericht")
     p.add_argument("--days", type=int, default=30, help="report --changes: Zeitraum in Tagen (Standard 30)")
     a = p.parse_args()
-    if a.command == "status":   # nur lesend, kein Lock
+    if a.command == "status":   # read-only, no lock
         from status import show
         show()
         return 0
@@ -91,7 +91,7 @@ def main() -> int:
     with Lock():
         if a.command == "patch":
             results = [PatchAgent(a.mode or "daily", dry_run=a.dry_run).run(),
-                       run_health(with_updates=True)]   # Zustand nach den Updates
+                       run_health(with_updates=True)]   # state after the updates
             name = f"patch-{a.mode or 'daily'}" + ("-dryrun" if a.dry_run else "")
         else:
             results = [run_health(with_updates=not a.no_updates)]
@@ -110,7 +110,7 @@ def main() -> int:
 
 
 def approve(a) -> int:
-    """Mensch-in-der-Schleife: vorgemerkte Neben-/Hauptversionen zeigen und mit y/n einspielen."""
+    """Human in the loop: show queued minor/major versions and apply them with y/n."""
     pending = pending_approvals()
     if not pending:
         print("Keine Updates warten auf Freigabe. ✅")
@@ -161,7 +161,7 @@ EXIT_CRASH = 3
 
 
 def crash_report(argv: list[str]) -> str:
-    """Bei einem Absturz trotzdem einen Bericht schreiben — sonst zeigt latest.md still den alten Stand."""
+    """Write a report even on a crash — otherwise latest.md silently shows the old state."""
     import traceback
     stamp = time.strftime("%Y-%m-%d_%H%M")
     md = (f"# Ops-Bericht {time.strftime('%d.%m.%Y %H:%M')} — 💥 ABGESTÜRZT\n\n"
@@ -186,6 +186,6 @@ if __name__ == "__main__":
             print(f"\nCrash-Bericht: {path}")
             if "--quiet" not in sys.argv:
                 notify("Ops-Team", "Lauf abgestürzt — siehe ops status", "💥 Absturz")
-        except Exception:  # noqa: BLE001 — der Crash-Bericht selbst darf nicht noch einmal abstürzen
+        except Exception:  # noqa: BLE001 — the crash report itself must not crash again
             traceback.print_exc()
         sys.exit(EXIT_CRASH)

@@ -39,7 +39,7 @@ bring_up_cluster() {
   fi
   say "${G}✓${N} Docker + Kubernetes bereit"
 
-  # Open WebUI Port-Forward (LaunchAgent com.yavuz.port-forward hält ihn am Leben)
+  # Open WebUI port-forward (LaunchAgent com.yavuz.port-forward keeps it alive)
   if ! curl -s -m 3 -o /dev/null http://localhost:3000; then
     launchctl kickstart -k "$PF_AGENT" 2>/dev/null
     for _ in $(seq 1 40); do curl -s -m 3 -o /dev/null http://localhost:3000 && break; sleep 3; done
@@ -50,7 +50,7 @@ bring_up_cluster() {
     say "${Y}!${N} Open WebUI noch nicht erreichbar — Log: ~/Library/Logs/port-forward.log"
   fi
 
-  # Websuche (SearXNG im Cluster, Namespace search) — anlegen, falls sie fehlt
+  # web search (SearXNG in the cluster, namespace search) — create it if missing
   if ! kubectl -n search get deploy searxng >/dev/null 2>&1; then
     kubectl apply -f "$HOME/mac-setup/k8s/searxng.yaml" >/dev/null 2>&1
     kubectl -n search get secret searxng-secret >/dev/null 2>&1 ||
@@ -62,7 +62,7 @@ bring_up_cluster() {
     say "${Y}!${N} Websuche (SearXNG) nicht bereit — kubectl -n search get pods"
   fi
 
-  # Handy-Zugriff (Tailscale serve) — nur melden, nichts einschalten
+  # phone access (Tailscale serve) — only report, don't switch anything on
   python3 "$HOME/mac-setup/scripts/ai_remote.py" brief 2>/dev/null | while IFS= read -r l; do say "$l"; done
 }
 
@@ -78,7 +78,7 @@ check_memory() {
   fi
 }
 
-# Cluster und Gedächtnis im Hintergrund prüfen, Ausgaben erscheinen zwischen den Modell-Logs
+# check cluster and memory in the background; output appears between the model logs
 bring_up_cluster &
 check_memory &
 

@@ -1,28 +1,28 @@
-"""Schleifenerkennung für gestreamte Antworten und sauberer Stream-Abschluss (SSE).
+"""Loop detection for streamed answers and clean stream termination (SSE).
 
-Hintergrund: Qwen3-Coder (4-bit) schreibt bei langen Kubernetes-Gesprächen teils endlos YAML weiter.
+Background: Qwen3-Coder (4-bit) sometimes keeps writing YAML forever in long Kubernetes conversations.
 """
 from __future__ import annotations
 
 import json
 import time
 
-MIN_CHARS = 3000          # darunter nie eine Schleife melden
-CHECK_EVERY = 400         # Prüfintervall in Zeichen (vom Server genutzt)
-BLOCK = 300               # Länge des Endblocks für wörtliche Wiederholung
+MIN_CHARS = 3000          # never report a loop below this
+CHECK_EVERY = 400         # check interval in characters (used by the server)
+BLOCK = 300               # length of the trailing block for verbatim repetition
 BLOCK_WINDOW = 10_000     # … gesucht in den letzten N Zeichen
 BLOCK_REPEATS = 4
-LINE_WINDOW = 150         # letzte N nicht-leere Zeilen …
-MIN_UNIQUE_RATIO = 0.30   # … davon mindestens so viel Anteil verschieden
+LINE_WINDOW = 150         # last N non-empty lines …
+MIN_UNIQUE_RATIO = 0.30   # … at least this share of them distinct
 
 LOOP_NOTE = "\n\n> ⚠️ *Antwort automatisch beendet: Das Modell hat sich wiederholt. Frag gezielter nach einem Teil weiter.*"
 
 
 def detect_loop(text: str) -> str | None:
-    """Grund-String bei Schleife, sonst None. Eines von zwei Signalen reicht:
-    - der letzte Block steht in den letzten BLOCK_WINDOW Zeichen ≥ BLOCK_REPEATS× (wörtliche Wiederholung)
-    - von den letzten LINE_WINDOW Zeilen sind < MIN_UNIQUE_RATIO verschieden (Varianten derselben Blöcke)
-    Kalibrierung (29.11.2026): saubere Antworten 42–100 % verschiedene Zeilen, Schleifen 9–26 %."""
+    """Reason string on a loop, otherwise None. One of two signals is enough:
+    - the last block occurs ≥ BLOCK_REPEATS× within the last BLOCK_WINDOW characters (verbatim repetition)
+    - fewer than MIN_UNIQUE_RATIO of the last LINE_WINDOW lines are distinct (variants of the same blocks)
+    Calibration (2026-11-29): clean answers 42–100 % distinct lines, loops 9–26 %."""
     if len(text) < MIN_CHARS:
         return None
     block = text[-BLOCK:]
@@ -37,7 +37,7 @@ def detect_loop(text: str) -> str | None:
 
 
 def closing_events(content_so_far: str, model: str, note: str) -> bytes:
-    """SSE-Events, die einen Stream sauber beenden: offenen Codeblock schließen, Hinweis, finish, [DONE]."""
+    """SSE events that end a stream cleanly: close an open code block, note, finish, [DONE]."""
     text = ("\n```" if content_so_far.count("```") % 2 else "") + note
     base = {"id": "qwen-router", "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
     events = [{**base, "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]},
@@ -46,8 +46,8 @@ def closing_events(content_so_far: str, model: str, note: str) -> bytes:
 
 
 def first_token_kind(sse_line: str) -> str | None:
-    """"answer", "thinking" oder None — welche Art Token dieses SSE-Event trägt (für die Zeit bis zum ersten Wort).
-    Tool-Aufrufe zählen als Antwort: Auch sie sind das, worauf Open WebUI wartet."""
+    """"answer", "thinking" or None — which kind of token this SSE event carries (for time to first token).
+    Tool calls count as an answer: they are also what Open WebUI is waiting for."""
     line = sse_line.strip()
     if not line.startswith("data:") or line[5:].strip() in ("", "[DONE]"):
         return None
@@ -63,7 +63,7 @@ def first_token_kind(sse_line: str) -> str | None:
 
 
 def reasoning_delta(sse_line: str) -> str:
-    """Denktext eines SSE-'data:'-Events ('' für alles andere)."""
+    """Reasoning text of an SSE 'data:' event ('' for anything else)."""
     line = sse_line.strip()
     if not line.startswith("data:") or line[5:].strip() in ("", "[DONE]"):
         return ""
@@ -75,7 +75,7 @@ def reasoning_delta(sse_line: str) -> str:
 
 
 def content_delta(sse_line: str) -> str:
-    """Text-Inhalt eines SSE-'data:'-Events ('' für alles andere)."""
+    """Text content of an SSE 'data:' event ('' for anything else)."""
     line = sse_line.strip()
     if not line.startswith("data:") or line[5:].strip() in ("", "[DONE]"):
         return ""

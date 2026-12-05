@@ -10,7 +10,7 @@
 ```
 Host (macOS, Apple Silicon)
 ├── MLX model servers   → Qwen3.8-27B (daily, :8081) + Qwen3-Coder-30B (coder, :8082) + Qwen3.8-27B with vision (:8084)
-├── Router (:8083)      → OpenAI-compatible endpoint: qwen-auto / qwen-daily / qwen-coder / qwen-vision
+├── Router (:8083)      → OpenAI-compatible LLM gateway: qwen-auto / qwen-fast / qwen-coder
 ├── MemPalace (:8765)   → long-term memory: past chats recalled and filed by the router
 └── Ops agents          → launchd: health checks, patching with rollback, release scout, reports
 
@@ -57,13 +57,17 @@ mac-setup/
 ├── scripts/
 │   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI port-forward, both models
 │   ├── ai_remote.py         # ai-remote: Open WebUI on the phone via Tailscale serve
-│   ├── ai-qwen.sh           # Daily (:8081) + coder (:8082) on mlx_lm.server + router (:8083)
+│   ├── ai-qwen.sh           # Daily (:8081, supervised: restarted if it crashes or hangs) + router (:8083)
 │   ├── qwen/                # Router package: one responsibility per module
-│   │   ├── config.py        #   single source of truth: models, ports, sampling, server commands
-│   │   ├── routing.py       #   daily vs. coder rules (pure functions)
-│   │   ├── policies.py      #   request rewriting before forwarding (pure function)
-│   │   ├── guard.py         #   loop detection + clean stream termination
-│   │   ├── coder.py         #   start coder on demand, unload when idle
+│   │   ├── config.py        #   single source of truth: models, ports, sampling, server commands, switches
+│   │   ├── routing.py       #   daily vs. coder vs. vision rules, background-task detection (pure functions)
+│   │   ├── policies.py      #   request rewriting: sampling, tools, thinking on/off, triage, safety net
+│   │   ├── guard.py         #   loop detection, SSE parsing, clean stream termination
+│   │   ├── coder.py         #   start coder/vision on demand, unload when idle
+│   │   ├── priority.py      #   chats take priority over background tasks during prefill
+│   │   ├── watchdog.py      #   detects a hung Daily server and has it restarted
+│   │   ├── ocr.py           #   OCR endpoint for Open WebUI (scanned PDFs, images → vision model)
+│   │   ├── pdf_pages.py     #   PDF → text or page images (runs in the mlx-vlm venv)
 │   │   ├── stats.py         #   JSONL request statistics with rotation
 │   │   ├── upstream.py      #   model server health checks
 │   │   ├── memory.py        #   memory via MemPalace: recall before, file after each answer
@@ -74,13 +78,13 @@ mac-setup/
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
 │   ├── port-forward.sh      # Open WebUI → localhost:3000 (LaunchAgent)
 │   ├── start.sh             # Open WebUI + ingress port-forward (ollama-start)
-│   └── update-openwebui.sh  # Update Open WebUI (GitOps: commit + push → ArgoCD)
+│   ├── update-openwebui.sh  # Update Open WebUI (GitOps: commit + push → ArgoCD)
+│   └── git-hooks/pre-push   # tests + lint before every push
 ├── memory/                  # MemPalace: install.sh + LaunchAgent
 ├── ops/                     # Ops agents + launchd schedules
 ├── dotfiles/.zshrc          # Aliases with descriptions (source for ai-help)
-├── setup-mac.sh             # Mac bootstrap script
-├── SYSTEM_CONTEXT.md        # Current state of the whole local setup (German)
-└── MLX_CONTEXT.md           # MLX inference stack details (German)
+├── ruff.toml                # lint rules
+└── setup-mac.sh             # Mac bootstrap script
 ```
 
 ---
@@ -134,25 +138,40 @@ the router as its OCR engine for PDFs and images (`POST /layout-parsing`, the Pa
 text layer are taken as they are, scanned pages are rendered and transcribed by the vision model (handwriting too).
 Word, Excel and other files still use Open WebUI's built-in loaders.
 
-### Router (:8083)
+### Router (:8083) — a small local LLM gateway
 
 Open WebUI talks to one OpenAI-compatible endpoint that offers three models:
 
 | Model | Behaviour |
 |-------|-----------|
-| `qwen-auto` | Picks daily or coder per message |
-| `qwen-daily` | Always Qwen3.8-27B |
+| `qwen-auto` (default) | Picks daily, coder or vision per message and decides itself whether to think (triage, see below) |
+| `qwen-fast` | Daily without thinking — answers start after ~1–2 s |
 | `qwen-coder` | Always Qwen3-Coder-30B |
-| `qwen-vision` | Qwen3.8-27B with vision. **Every request with an image goes here**, whatever model was picked |
 
-Routing is a fast keyword/pattern score — no model call. Strong signals (code fences, stack traces,
+`qwen-daily` and `qwen-vision` are hidden from the model picker but still accepted (ops agents, old chats, tests).
+Every request with an image goes to vision, whatever model was picked.
+
+**Model routing** is a fast keyword/pattern score — no model call. Strong signals (code fences, stack traces,
 file names, error names, language/tool names, "write a … function") send a message to the coder.
-Inside a coding conversation one weak signal is enough to stay there. Short follow-ups ("make it
-shorter", "jetzt mit Tests") stay with the previous model; a short standalone question goes back to daily.
-Open WebUI's background tasks (titles, tags, search queries) always go to daily, so they never load the coder.
+Inside a coding conversation one weak signal is enough to stay there; short follow-ups stay with the previous model.
+
+**Adaptive thinking (triage).** Like frontier models, `qwen-auto` only thinks when a question needs it. The router
+first asks Daily *without* thinking (temperature 0) to either answer directly, call a tool (e.g. web search), or reply
+`[DENKEN]`; in the last case it re-asks *with* thinking. A safety net catches what the model misjudges: questions about
+the current state ("still", "today", prices, …) or with two or more numbers never get a direct answer from memory —
+unless search results are already in the conversation. Measured: easy questions 0.4–2 s instead of 5–20 s.
+
+**Guards around the model:**
+- *Thinking budget* — if the model thinks longer than 60 s, the router cuts the thinking and lets it answer
+  directly with the reasoning so far.
+- *Priority* — Open WebUI's background tasks (titles, tags, follow-ups) run without thinking and wait while a chat is
+  being prefilled (new chats: first token after ~5 s instead of ~11 s).
+- *Watchdog* — if mlx_lm's generation thread dies (the process stays up but every request fails), the router answers
+  with a clear 503 and stops the process; `ai-qwen.sh` restarts it (at most 5× in 10 minutes).
+- *Loop guard* — stops answers that repeat themselves.
+
 The coder only gets research tools (web search, fetch URL, uploaded files) out of Open WebUI's ~39 built-in tools.
-The router also adds a loop guard for streaming answers and logs request statistics (`ai-stats`).
-Tests: `ai-test` (add `--live` to test against the running stack).
+Statistics per request (routing, time to first token, thinking, triage decisions): `ai-stats`.
 
 ### Memory (MemPalace, :8765)
 
@@ -195,17 +214,30 @@ to catch up runs missed while the Mac was off).
 | Agent | Task |
 |-------|------|
 | Health | Docker/K8s, pod restarts, disk/swap/RAM, AI stack incl. memory, repo state, available updates — read-only |
-| Patch | Daily: Homebrew. Weekly: Docker Desktop, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`), mlx-lm (tested via test stack), MemPalace (backup every week; update → check → rollback of version and data), ArgoCD/ingress-nginx patch releases with rollback |
-| Scout | Reads release notes between installed and latest version: security fixes, breaking changes |
+| Patch | Daily: Homebrew. Weekly: Docker Desktop, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`), mlx-lm (tested via test stack), MemPalace (backup every week; update → check → rollback of version and data), ArgoCD/ingress-nginx: patches always, minor/major versions automatically when the scout finds nothing affecting this setup, otherwise queued for `ops approve` (y/n) — all with rollback |
+| Scout | Reads release notes between installed and latest version with the local model: security fixes, breaking changes, and whether they affect the configuration actually in use |
 | Reporter | Markdown report + macOS notification |
 
 ```bash
 ops status                                   # overview (also: ops-status)
+ai-report                                    # what the agents did since you last looked + latest report
+ops approve                                  # review queued major updates, approve with y/n
 ops patch --weekly --dry-run                 # what Sunday's run would do
 ./ops/install-launchd.sh                     # install schedules
 ```
 
 Details: [ops/README.md](ops/README.md)
+
+---
+
+## Quality
+
+- `scripts/test_router.py`: 90 tests in ~3 s without models (fake upstream servers for triage, thinking budget,
+  priority, watchdog, OCR, memory); `--live` runs against the running stack.
+- `ops/test_ops.py`: ops agents without cluster, network or models (incl. commit/push/revert in a throwaway repo).
+- `ruff` (rules in `ruff.toml`); a pre-push hook (`scripts/git-hooks/pre-push`) runs tests and lint and blocks the
+  push on failure. Enabled by `setup-mac.sh` (`git config core.hooksPath scripts/git-hooks`).
+- Code comments and docs are in English; the commands' output, help texts and reports are German (the UI language).
 
 ---
 
@@ -221,8 +253,9 @@ Details: [ops/README.md](ops/README.md)
 ## Skills Demonstrated
 
 - Kubernetes — Helm deployments with probes, PVCs and resource limits; NGINX Ingress
-- Local LLM — MLX inference on Apple Silicon with a custom routing proxy (tested, on-demand model loading)
-  and router-side long-term memory (MemPalace)
+- Local LLM — MLX inference on Apple Silicon behind a custom LLM gateway: model routing, adaptive thinking with
+  a safety net, thinking budget, on-demand model loading, self-healing watchdog, OCR via a vision model and
+  router-side long-term memory (MemPalace)
 - Ops automation — scheduled health checks and patching with backup, tests and automatic rollback
 
 ---

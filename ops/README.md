@@ -1,72 +1,73 @@
-# Ops-Agenten
+# Ops Agents
 
-Kleines „Ops-Team“, das Patches und Zustand des lokalen Setups übernimmt. Die Arbeit machen feste,
-getestete Abläufe; das lokale KI-Modell fasst nur zusammen (dort sind Fehler harmlos).
+A small "ops team" that takes care of patches and the health of the local setup. Fixed, tested procedures do the
+work; the local LLM only summarizes and assesses release notes (where a mistake is harmless or caught by a rollback).
 
 ```
               ┌──────────────────────┐
-  launchd ──► │  Koordinator (ops.py)│  täglich 9:30 / sonntags 10:00
+  launchd ──► │ Coordinator (ops.py) │  daily 9:30 / Sundays 10:00
               └──────────┬───────────┘
      ┌──────────────┬────┴─────────┬──────────────┐
      ▼              ▼              ▼              ▼
  🩺 Health      🔧 Patch       📰 Scout       📋 Reporter
- prüft Zustand  Updates mit    liest Release  Bericht + macOS-
- + Updates      Backup/Test/   Notes (KI oder Benachrichtigung
-                Rollback       Stichworte)    (KI-Zusammenfassung)
+ checks state   updates with   reads release  report + macOS
+ + updates      backup/test/   notes (LLM or  notification
+                rollback       keywords)      (LLM summary)
 ```
 
-| Agent | Datei | Aufgabe |
+| Agent | File | Job |
 |---|---|---|
-| Health | `agents/health.py` | Docker/K8s, Pods (Container-Status + Neustarts seit letztem Lauf), Platte/Swap/RAM, KI-Stack inkl. Gedächtnis (MemPalace), Repo, verfügbare Updates. Ändert nichts. |
-| Patch | `agents/patch.py` | **daily:** Brew (ohne Docker Desktop). **weekly:** zusätzlich Docker Desktop, Open WebUI per GitOps (DB-Backup → Commit + Push von `charts/ollama/values.yaml` → ArgoCD rollt aus → Versionscheck → bei Fehler `git revert` + Push), mlx-lm (nur wenn KI-Stack aus; Test-Stack + `test_router.py --live`, sonst zurück), MemPalace (jede Woche Backup bei kurz gestopptem Dienst; Update → Dienst/Integrität/Suche prüfen, sonst Version **und** Palast zurück), ArgoCD/ingress-nginx: Patches immer, **Neben-/Hauptversionen automatisch, wenn der Scout grünes Licht gibt**, sonst Vormerkung für `ops approve` (Rollback auf alte Version bei Fehler). Jede Änderung → `ops/state/changes.jsonl`. Agenten-Commits: `chore: … (Ops-Agent)`. |
-| Scout | `agents/scout.py` | Release Notes zwischen installiert und neuest (bei Sprüngen: die `.0`-Releases jeder Nebenversion + Patches der Zielversion) → Sicherheitsupdate? Breaking Changes? **Betrifft es dieses Setup?** (abgeglichen mit genutzten Ingress-Annotations, ConfigMaps, K8s-Version). Daily-Modell, sonst Stichwortsuche; nur Modell-Bewertungen werden gecacht. |
-| Reporter | `agents/reporter.py` | Markdown-Bericht `ops/reports/latest.md` + macOS-Benachrichtigung; KI-Zusammenfassung nur, wenn Daily schon läuft |
+| Health | `agents/health.py` | Docker/K8s, pods (container status + restarts since the last run), disk/swap/RAM, AI stack incl. a real 1-token request to the Daily model and memory (MemPalace), ArgoCD sync, repo, available updates. Changes nothing. |
+| Patch | `agents/patch.py` | **daily:** Homebrew (without Docker Desktop). **weekly:** additionally Docker Desktop, Open WebUI via GitOps (DB backup → commit + push of `charts/ollama/values.yaml` → ArgoCD rolls out → version check → on failure `git revert` + push), mlx-lm (only while the AI stack is off; test stack + `test_router.py --live`, otherwise back), MemPalace (backup every week with the service briefly stopped; update → check service/integrity/search, otherwise roll back version **and** data), ArgoCD/ingress-nginx: patches always, **minor/major versions automatically if the scout gives the green light**, otherwise queued for `ops approve` (rollback to the old version on failure). Every change → `ops/state/changes.jsonl`. Agent commits: `chore: … (Ops-Agent)`. |
+| Scout | `agents/scout.py` | Release notes between installed and newest (for jumps: the `.0` release of every minor version + patches of the target version) → security update? Breaking changes? **Does it affect this setup?** (matched against the ingress annotations, ConfigMaps and K8s version in use). Daily model, otherwise keyword search; only model assessments are cached. |
+| Reporter | `agents/reporter.py` | Markdown report `ops/reports/latest.md` + macOS notification; LLM summary only if Daily is already running |
 
-## Benutzung
+## Usage
 ```bash
-python3 ops/ops.py status                     # Überblick (Alias: ops / ops-status; ops = python3 ops/ops.py)
-python3 ops/ops.py report                     # ai-report: Änderungen seit dem letzten Blick + neuester Bericht
-python3 ops/ops.py report --changes           # Änderungshistorie (--days N)
-python3 ops/ops.py approve                    # vorgemerkte große Updates ansehen, mit y/n freigeben (--yes: alle)
-python3 ops/ops.py health                     # Zustand + Updates prüfen
-python3 ops/ops.py patch --daily              # was täglich automatisch läuft
-python3 ops/ops.py patch --weekly --dry-run   # zeigen, was sonntags passieren würde
-python3 ops/test_ops.py                       # Tests
-./ops/install-launchd.sh                      # Zeitpläne installieren (--remove zum Entfernen)
+python3 ops/ops.py status                     # overview (alias: ops / ops-status)
+python3 ops/ops.py report                     # ai-report: changes since you last looked + latest report
+python3 ops/ops.py report --changes           # change history (--days N)
+python3 ops/ops.py approve                    # review queued major updates, approve with y/n (--yes: all)
+python3 ops/ops.py health                     # check state + updates
+python3 ops/ops.py patch --daily              # what runs automatically every day
+python3 ops/ops.py patch --weekly --dry-run   # show what Sunday's run would do
+python3 ops/test_ops.py                       # tests
+./ops/install-launchd.sh                      # install schedules (--remove to uninstall)
 ```
-Optionen: `--no-ai` (ohne Modell), `--quiet` (ohne Benachrichtigung). Exit-Code 0 ok, 1 Warnung, 2 Fehler, 3 abgestürzt (dann trotzdem ein Crash-Bericht als `latest.md` + Benachrichtigung).
+Options: `--no-ai` (no model), `--quiet` (no notification). Exit code 0 ok, 1 warning, 2 error, 3 crashed (a crash
+report is still written as `latest.md` + notification). The command output and reports are in German.
 
-## Verpasste Läufe
-launchd startet die Läufe zum Termin **und bei jeder Anmeldung**, jeweils mit `--auto`: gelaufen wird nur, wenn
-der letzte Lauf länger her ist als 12 h (täglich) bzw. 5 Tage (wöchentlich). So werden Läufe nachgeholt, die
-ausfielen, weil der Mac **ausgeschaltet** war (launchd holt nur verpasste Termine aus dem *Ruhezustand* nach) —
-ohne Doppelläufe (Anmeldung 9:00 → Lauf; Termin 9:30 → übersprungen). Nach der Anmeldung wartet der Lauf bis zu
-3 min auf Docker. `ai-start` muss dafür nicht laufen.
+## Missed runs
+launchd starts the runs on schedule **and at every login**, each with `--auto`: a run only happens if the last one
+is older than 12 h (daily) or 5 days (weekly). This catches up runs missed because the Mac was **switched off**
+(launchd only catches up schedules missed during *sleep*) — without double runs (login 9:00 → run; schedule 9:30 →
+skipped). After login a run waits up to 3 min for Docker. `ai-start` does not need to be running.
 
-## Große Updates: automatisch, Mensch nur bei Bedarf
-Neben-/Hauptversionen von ArgoCD und ingress-nginx spielt der Patch-Agent sonntags **automatisch** ein, wenn das
-Daily-Modell die Release Notes gelesen hat und keine Änderung **dieses Setup** betrifft (läuft das Modell nicht, wird
-es dafür kurz gestartet). Sonst — oder wenn ein automatischer Versuch zurückgerollt werden musste — wird das Update
-vorgemerkt: Hinweis in Bericht, Benachrichtigung, `ops-status` und `ai-report`; `ops approve` zeigt die Begründung
-und fragt y/n. Auch freigegebene Updates laufen mit Rollback auf die alte Version.
+## Major updates: automatic, a human only when needed
+The patch agent applies minor/major versions of ArgoCD and ingress-nginx **automatically** on Sundays if the Daily
+model has read the release notes and no change affects **this setup** (if the model isn't running it is started
+briefly). Otherwise — or if an automatic attempt had to be rolled back — the update is queued: a note in the report,
+notification, `ops-status` and `ai-report`; `ops approve` shows the reasoning and asks y/n. Approved updates also run
+with rollback to the old version.
 
-Nachvollziehbarkeit: jede eingespielte, zurückgerollte oder gescheiterte Änderung steht mit Auslöser
-(automatisch / freigegeben) und Scout-Einschätzung in `ops/state/changes.jsonl` → `ai-report --changes`.
+Traceability: every applied, rolled back or failed change is recorded with its trigger (automatic / approved) and the
+scout's assessment in `ops/state/changes.jsonl` → `ai-report --changes`.
 
-Grenzen des Rollbacks: Manifeste werden zurückgespielt, aber CRD-Änderungen und neu hinzugekommene Objekte bleiben;
-die Prüfung danach erkennt "läuft nicht", nicht subtil geändertes Verhalten. Open WebUI rollt per `git revert` zurück, die
-DB-Migration einer Hauptversion aber nicht (dafür liegt das DB-Backup in `~/Backups`).
+Limits of the rollback: manifests are reapplied, but CRD changes and newly added objects remain; the check afterwards
+detects "not running", not subtly changed behaviour. Open WebUI rolls back via `git revert`, but not the DB migration
+of a major version (the DB backup in `~/Backups` covers that).
 
-## Bewusst NICHT automatisch
-- macOS-Updates, Kubernetes selbst (Docker Desktop bringt es mit)
-- mlx-lm, solange der KI-Stack läuft (Update beim nächsten Lauf)
+## Deliberately NOT automatic
+- macOS updates, Kubernetes itself (it comes with Docker Desktop)
+- mlx-lm while the AI stack is running (updated on the next run)
 
-## Getestet
-03.12.2026: GitOps-Übernahme (ArgoCD synchron, kein Pod-Neustart); Commit/Push/Revert-Pfad mit Tests gegen ein
-Wegwerf-Repo — ein echtes Open-WebUI-Update über ArgoCD steht noch aus (nächste neue Version, sonntags).
+## Tested
+2026-12-03: GitOps takeover (ArgoCD in sync, no pod restart); commit/push/revert path with tests against a throwaway
+repo; ingress-nginx 1.12.8 → 1.15.1 via `ops approve`.
 
-02.12.2026: Update **und** Rollback für Open WebUI, mlx-lm und ingress-nginx (ArgoCD nutzt denselben Pfad);
-echter Lauf ArgoCD 3.3.8→3.3.19, ingress-nginx 1.12.0→1.12.8; Lauf unter launchd.
+2026-12-02: update **and** rollback for Open WebUI, mlx-lm and ingress-nginx (ArgoCD uses the same path); real run
+ArgoCD 3.3.8 → 3.3.19, ingress-nginx 1.12.0 → 1.12.8; run under launchd.
 
-Logs: `~/Library/Logs/ops-daily.log`, `ops-weekly.log`. Backups: `~/Backups/webui-*.db`, `~/Backups/mempalace-*.tar.gz` (je letzte 5).
-Zustand: `ops/state/` (Neustart-Zähler, Scout-Cache, Freigaben `pending.json`, Änderungsprotokoll `changes.jsonl`, Lock). Berichte und Zustand sind nicht im Git.
+Logs: `~/Library/Logs/ops-daily.log`, `ops-weekly.log`. Backups: `~/Backups/webui-*.db`,
+`~/Backups/mempalace-*.tar.gz` (last 5 each). State: `ops/state/` (restart counters, scout cache, approvals
+`pending.json`, change log `changes.jsonl`, lock). Reports and state are not in git.

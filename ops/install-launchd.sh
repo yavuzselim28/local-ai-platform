@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installiert (oder aktualisiert) die Ops-Zeitpläne: täglich 9:30 (patch --daily), sonntags 10:00 (patch --weekly).
+# Installs (or updates) the ops schedules: daily 9:30 (patch --daily), Sundays 10:00 (patch --weekly).
 # Deinstallieren: ./install-launchd.sh --remove
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)/launchd"

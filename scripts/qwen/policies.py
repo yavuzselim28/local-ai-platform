@@ -1,13 +1,13 @@
-"""Umbau einer Chat-Completion-Anfrage, bevor sie an ein Modell geht — reine Funktion, ohne Seiteneffekte.
+"""Rewrite a chat completion request before it goes to a model — pure functions, no side effects.
 
-  - echte Modell-ID setzen (mlx_lm.server würde sonst ein fremdes Modell zusätzlich laden)
-  - Sampling-Defaults des Ziels, nur wenn der Client nichts mitschickt
-  - Vision: keine Tools (mlx_vlm.server)
-  - ohne Denken: Hintergrundaufgaben von Open WebUI (Titel, Tags, Folgefragen) und das Modell qwen-fast.
-    Gemessen 04.12.2026: Titel mit
-    Denken 22,9 s / 376 Tokens, ohne 1,4 s / 17 Tokens, gleiches Ergebnis — mit Denken bremsten sie parallele Chats
-  - Coder: Sprachhinweis (antwortet sonst oft Englisch) und nur Recherche-Tools durchlassen: Open WebUI schickt
-    ~39 eingebaute Tools, der Coder rief daraus übereifrig z.B. create_tool auf (29.11.2026)
+  - set the real model ID (mlx_lm.server would otherwise load another model in addition)
+  - the target's sampling defaults, only if the client sends none
+  - vision: no tools (mlx_vlm.server)
+  - no thinking: Open WebUI background tasks (title, tags, follow-ups) and the qwen-fast model.
+    Measured 2026-12-04: title with
+    thinking 22.9 s / 376 tokens, without 1.4 s / 17 tokens, same result — with thinking they slowed parallel chats
+  - coder: language hint (otherwise often answers in English) and research tools only: Open WebUI sends
+    ~39 built-in tools, and the coder eagerly called e.g. create_tool (2026-11-29)
 """
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from .config import TARGETS
 
 LANG_HINT = "Antworte immer in der Sprache der letzten Nachricht des Nutzers (Code-Kommentare ebenso)."
 TOOL_KEYS = ("tools", "tool_choice", "parallel_tool_calls")
-# Werkzeuge, die der Coder behalten darf (Namen der eingebauten Open-WebUI-Tools, open_webui/tools/builtin.py):
-# Websuche + Seite lesen (aktuelle Doku/APIs/Fehlermeldungen) und hochgeladene Dateien lesen
+# Tools the coder may keep (names of Open WebUI's built-in tools, open_webui/tools/builtin.py):
+# web search + read page (current docs/APIs/error messages) and read uploaded files
 CODER_TOOLS = frozenset({"search_web", "fetch_url", "list_chat_files", "view_file", "grep_chat_files",
                          "query_chat_files"})
 
@@ -31,11 +31,11 @@ def tool_name(tool: dict) -> str:
 @dataclass(frozen=True)
 class Prepared:
     body: dict
-    tools_stripped: int      # Anzahl entfernter Tools (0 = keine)
+    tools_stripped: int      # number of removed tools (0 = none)
 
 
 def with_system_hint(messages: list[dict], hint: str) -> list[dict]:
-    """Neue Nachrichtenliste: Hinweis an die System-Nachricht anhängen (einmalig) oder eine voranstellen."""
+    """New message list: append a hint to the system message (once) or prepend one."""
     msgs = list(messages)
     if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):
         if hint not in msgs[0]["content"]:
@@ -46,14 +46,14 @@ def with_system_hint(messages: list[dict], hint: str) -> list[dict]:
 
 THINK_CUT_HINT = ("Deine Denkzeit ist abgelaufen. Das sind deine bisherigen Überlegungen — antworte jetzt direkt und "
                   "vollständig auf Basis davon, ohne erneut von vorn zu überlegen:\n\n")
-THINK_CUT_CHARS = 8000   # nur das Ende der Überlegungen (dort steht meist der aktuelle Stand)
+THINK_CUT_CHARS = 8000   # only the end of the reasoning (that is usually where the current state is)
 
 
-# Selbsteinschätzung für qwen-auto. Leichte Fragen 4–18 s schneller, schwere in neuen Chats ~5 s langsamer (zweite
-# Anfrage liest den Prompt neu). Gemessen 05.12.2026: mit Alltags-Sampling (temperature 0.6) nur 11/24 richtig —
-# aktuelle Fakten aus dem Gedächtnis, Fangfragen direkt. Darum: Entscheidung mit temperature 0, und ein
-# Sicherheitsnetz (needs_care), das eine direkte Antwort in den gründlichen Weg umleitet. Damit 14/14.
-# Die Anweisung steht NUR in der Anfrage ohne Denken: in der Denk-Anfrage antwortete das Modell sonst "[DENKEN]".
+# Self-assessment for qwen-auto. Easy questions 4–18 s faster, hard ones in new chats ~5 s slower (the second
+# request reads the prompt again). Measured 2026-12-05: with everyday sampling (temperature 0.6) only 11/24 right —
+# current facts answered from memory, trick questions answered directly. Hence: decision at temperature 0, plus a
+# safety net (needs_care) that reroutes a direct answer to the thorough path. With that 14/14.
+# The instruction is ONLY in the no-thinking request: in the thinking request the model otherwise answered "[DENKEN]".
 TRIAGE_MARKER = "[DENKEN"
 TRIAGE_PEEK_CHARS = 8
 TRIAGE_HINT = ("Wenn du die Frage sicher und vollständig direkt beantworten kannst, antworte direkt. Wenn sie "
@@ -69,14 +69,14 @@ NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 
 
 def needs_care(question: str) -> bool:
-    """Sicherheitsnetz für die Triage: Fragen zum aktuellen Stand (das Modell antwortete ohne Denken aus dem Gedächtnis)
-    und Fragen mit mindestens zwei Zahlen (Rechen-/Fangfragen) nie direkt beantworten lassen. Irrt die Regel, kostet
-    das nur Zeit (gründlicher Weg), nie Qualität."""
+    """Safety net for triage: never let questions about the current state (the model answered from memory without
+    thinking) or questions with at least two numbers (arithmetic/trick questions) be answered directly. If the rule
+    is wrong it only costs time (thorough path), never quality."""
     return bool(CURRENT_WORDS.search(question)) or len(NUMBER.findall(question)) >= 2
 
 
 def triage_request(body: dict) -> dict:
-    """Anfrage ohne Denken mit Triage-Anweisung, Entscheidung ohne Zufall (das Original bleibt unverändert)."""
+    """No-thinking request with the triage instruction, decision without randomness (the original stays unchanged)."""
     out = {**body, "temperature": 0.0,
            "chat_template_kwargs": {**(body.get("chat_template_kwargs") or {}), "enable_thinking": False}}
     out["messages"] = with_system_hint(body.get("messages") or [], TRIAGE_HINT)
@@ -84,22 +84,22 @@ def triage_request(body: dict) -> dict:
 
 
 def after_think_cut(body: dict, reasoning: str) -> dict:
-    """Zweite Anfrage nach abgebrochenem Denken: gleiche Frage, ohne Denken, Überlegungen als System-Hinweis."""
+    """Second request after cut-off thinking: same question, no thinking, reasoning so far as a system hint."""
     out = {**body, "chat_template_kwargs": {**(body.get("chat_template_kwargs") or {}), "enable_thinking": False}}
     out["messages"] = with_system_hint(body.get("messages") or [], THINK_CUT_HINT + reasoning[-THINK_CUT_CHARS:])
     return out
 
 
 def prepare_request(body: dict, target: str, coder_tools: bool = False, thinking: bool = True) -> Prepared:
-    """Gibt eine NEUE Anfrage zurück; das Original bleibt unverändert."""
+    """Returns a NEW request; the original stays unchanged."""
     m = TARGETS[target]
     out = {**body, "model": m.hf_id}
     for k, v in m.request_sampling.items():
         out.setdefault(k, v)
-    if not thinking:   # eine ausdrückliche Vorgabe des Clients (enable_thinking) bleibt bestehen
+    if not thinking:   # an explicit client setting (enable_thinking) is kept
         out["chat_template_kwargs"] = {"enable_thinking": False, **(body.get("chat_template_kwargs") or {})}
     stripped = 0
-    if target == "vision":   # mlx_vlm.server: Open-WebUI-Tools nicht durchreichen (Bild-Chats ohne Werkzeuge)
+    if target == "vision":   # mlx_vlm.server: don't pass Open WebUI tools through (image chats without tools)
         stripped = len(out.get("tools") or [])
         for k in TOOL_KEYS:
             out.pop(k, None)

@@ -1,7 +1,7 @@
-"""Ops-Agenten: jeder mit genau einer Aufgabe.
+"""Ops agents: each with exactly one job.
 
-  health    — prüft den Zustand (Cluster, Speicher, Modelle, Repo) und welche Updates anstehen
-  reporter  — fasst Ergebnisse für Menschen zusammen (lokales Modell, mit Fallback ohne KI)
-  patch     — spielt Updates ein, mit Backup, Tests und Rollback            (Schritt 2)
-  scout     — liest Changelogs und warnt vor Breaking Changes (lokales Modell) (Schritt 3)
+  health    — checks the state (cluster, storage, models, repo) and which updates are available
+  reporter  — summarises results for humans (local model, with a non-AI fallback)
+  patch     — applies updates, with backup, tests and rollback
+  scout     — reads changelogs and warns about breaking changes (local model)
 """

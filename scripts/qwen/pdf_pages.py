@@ -1,8 +1,8 @@
-"""PDF → Seiten: Text aus der Textschicht, sonst die Seite als PNG (für die Texterkennung durch das Bild-Modell).
+"""PDF → pages: text from the text layer, otherwise the page as PNG (for text recognition by the vision model).
 
-Läuft NICHT im Router-Prozess (der nutzt nur die Standardbibliothek), sondern im mlx-vlm-venv, das pypdfium2 und
-Pillow hat:  ~/.local/pipx/venvs/mlx-vlm/bin/python pdf_pages.py < datei.pdf
-Ausgabe (stdout): JSON-Liste [{"page": 1, "text": "…"} | {"page": 2, "image": "<base64-PNG>"}, …]
+Does NOT run in the router process (which uses the standard library only) but in the mlx-vlm venv, which has
+pypdfium2 and Pillow:  ~/.local/pipx/venvs/mlx-vlm/bin/python pdf_pages.py < file.pdf
+Output (stdout): JSON list [{"page": 1, "text": "…"} | {"page": 2, "image": "<base64-PNG>"}, …]
 """
 from __future__ import annotations
 
@@ -13,17 +13,17 @@ import sys
 
 import pypdfium2 as pdfium
 
-MIN_TEXT_CHARS = 40          # weniger Zeichen in der Textschicht → Seite gilt als Scan
-MIN_GOOD_RATIO = 0.85        # Anteil echter Zeichen (Buchstaben, Ziffern, Satzzeichen) — sonst ist die Schicht kaputt
-RENDER_DPI = 150             # A4 ≈ 1240×1750 (2,2 MP). Gemessen 04.12.2026: gleiche Genauigkeit wie 200 dpi,
-                             # aber halb so lange zum "Ansehen" (6 statt 13 s pro dichter Vertragsseite)
+MIN_TEXT_CHARS = 40          # fewer characters in the text layer → page counts as a scan
+MIN_GOOD_RATIO = 0.85        # share of real characters (letters, digits, punctuation) — otherwise the layer is broken
+RENDER_DPI = 150             # A4 ≈ 1240×1750 (2.2 MP). Measured 2026-12-04: same accuracy as 200 dpi,
+                             # but half the time to "look" (6 instead of 13 s per dense contract page)
 MAX_PIXELS = 4 * 1024 * 1024
 
 
 def usable_text(text: str) -> bool:
-    """Ist die Textschicht echter Text? PDFs mit Schriften ohne Unicode-Zuordnung (z.B. aus PDF24/Ghostscript)
-    liefern beim Auslesen Steuerzeichen statt Buchstaben (\x01\x04…) — am Bildschirm sieht die Seite sauber aus.
-    Gefunden 05.12.2026 an einer "Vereinspauschale": 5 Seiten Zeichensalat wurden als Text übernommen."""
+    """Is the text layer real text? PDFs with fonts lacking a Unicode mapping (e.g. from PDF24/Ghostscript)
+    yield control characters instead of letters (\x01\x04…) — on screen the page looks clean.
+    Found 2026-12-05 in a funding notice: 5 pages of garbage were taken as text."""
     chars = [c for c in text if not c.isspace()]
     if len(chars) < MIN_TEXT_CHARS:
         return False

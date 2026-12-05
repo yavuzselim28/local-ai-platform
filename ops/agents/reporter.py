@@ -1,8 +1,7 @@
-"""Reporter: Ergebnisse → Markdown-Bericht + macOS-Benachrichtigung, optional mit KI-Zusammenfassung.
+"""Reporter: results → Markdown report + macOS notification, optionally with an AI summary.
 
-Die KI-Zusammenfassung nutzt das lokale Daily-Modell nur, wenn es schon läuft (kein 16-GB-Laden für
-einen Bericht). Sie fasst ausschließlich die gemessenen Ergebnisse zusammen — die Tabellen darunter
-bleiben die Quelle der Wahrheit.
+The AI summary uses the local Daily model only if it is already running (no 16 GB load for
+a report). It summarises only the measured results — the tables below remain the source of truth.
 """
 from __future__ import annotations
 
@@ -52,7 +51,7 @@ def ai_summary(results: list[Result]) -> str | None:
     resp = http_json(f"{ROUTER}/v1/chat/completions", timeout=180, headers=NO_MEMORY, data={
         "model": "qwen-daily", "max_tokens": 2000, "messages": [{"role": "user", "content": prompt}]})
     try:
-        text = (resp["choices"][0]["message"]["content"] or "").strip()   # leer, wenn das Modell nur "denkt"
+        text = (resp["choices"][0]["message"]["content"] or "").strip()   # empty if the model only "thinks"
         return text.split("</think>")[-1].strip() or None
     except (TypeError, KeyError, IndexError, AttributeError):
         return None

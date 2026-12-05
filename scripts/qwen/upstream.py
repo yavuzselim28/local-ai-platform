@@ -1,4 +1,4 @@
-"""Erreichbarkeit der lokalen Modell-Server."""
+"""Reachability of the local model servers."""
 from __future__ import annotations
 
 import http.client
@@ -20,7 +20,7 @@ def is_up(port: int, timeout: float = 2.0) -> bool:
 
 
 def vision_ready(port: int, timeout: float = 2.0) -> bool:
-    """mlx_vlm.server beantwortet /v1/models schon, bevor das Modell geladen ist (→ 503) — erst /health zählt."""
+    """mlx_vlm.server answers /v1/models before the model is loaded (→ 503) — only /health counts."""
     try:
         conn = http.client.HTTPConnection(MODEL_HOST, port, timeout=timeout)
         try:

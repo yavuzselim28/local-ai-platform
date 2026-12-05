@@ -21,9 +21,9 @@ import urllib.request
 
 WEBUI = "http://localhost:3000"
 TARGET = "http://localhost:3000"
-PORT = 8443   # nicht 443: Docker Desktop belegt *:443 (ingress-nginx LoadBalancer) und fängt die Verbindungen ab
-APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"   # gehört zum laufenden App-Dienst
-DEFAULT_LOGIN = ("admin@localhost", "admin")                       # legt Open WebUI im Modus ohne Anmeldung an
+PORT = 8443   # not 443: Docker Desktop holds *:443 (ingress-nginx LoadBalancer) and intercepts the connections
+APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"   # belongs to the running app service
+DEFAULT_LOGIN = ("admin@localhost", "admin")                       # creates Open WebUI in no-login mode
 GREEN, YELLOW, RED, DIM, BOLD, RESET = "\033[32m", "\033[33m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"
 
 
@@ -60,7 +60,7 @@ def url(st: dict) -> str:
 
 
 def serving(st: dict) -> bool:
-    """True, wenn eine Serve-Freigabe auf Open WebUI zeigt."""
+    """True if a serve share points to Open WebUI."""
     rc, out = ts("serve", "status", "--json")
     if rc != 0 or not out.startswith("{"):
         return False
@@ -76,7 +76,7 @@ def webui_auth() -> bool | None:
 
 
 def default_password_works() -> bool:
-    """Ist das Startpasswort admin/admin noch gültig? (dann vor der Freigabe ändern)"""
+    """Is the initial password admin/admin still valid? (then change it before sharing)"""
     data = json.dumps({"email": DEFAULT_LOGIN[0], "password": DEFAULT_LOGIN[1]}).encode()
     req = urllib.request.Request(f"{WEBUI}/api/v1/auths/signin", data=data,
                                  headers={"Content-Type": "application/json"})
@@ -124,7 +124,7 @@ def show() -> int:
 
 
 def brief() -> int:
-    """Eine Zeile für ai-start; nichts, wenn die Freigabe nie eingerichtet wurde."""
+    """One line for ai-start; nothing if sharing was never set up."""
     st = status()
     if not serving(st):
         return 0

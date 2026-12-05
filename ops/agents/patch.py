@@ -1,15 +1,15 @@
-"""Patch-Agent: spielt Updates ein — pro Komponente: prüfen → sichern → aktualisieren → verifizieren → ggf. Rollback.
+"""Patch agent: applies updates — per component: check → back up → update → verify → roll back if needed.
 
-Modi:
-  daily   Brew-Formeln und -Apps (ohne Docker Desktop — dessen Update startet Docker/Kubernetes neu)
-  weekly  zusätzlich Docker Desktop, Open WebUI (GitOps: Commit → ArgoCD → Prüfung, sonst git revert), mlx-lm,
-          MemPalace (immer mit Backup), ArgoCD und ingress-nginx:
-          Patches immer; Neben-/Hauptversionen automatisch, wenn der Scout (Modell) die Release Notes gelesen hat
-          und nichts dieses Setup betrifft — sonst Vormerkung für "ops approve" (Mensch entscheidet mit y/n).
-          Läuft das Modell nicht, wird es für die Bewertung kurz gestartet.
+Modes:
+  daily   brew formulae and casks (without Docker Desktop — its update restarts Docker/Kubernetes)
+  weekly  additionally Docker Desktop, Open WebUI (GitOps: commit → ArgoCD → verify, else git revert), mlx-lm,
+          MemPalace (always with backup), ArgoCD and ingress-nginx:
+          patches always; minor/major versions automatically if the scout (model) read the release notes
+          and nothing affects this setup — otherwise queued for "ops approve" (a human decides with y/n).
+          If the model isn't running, it is started briefly for the assessment.
 
-Jede eingespielte (oder zurückgerollte) Änderung landet in ops/state/changes.jsonl (ai-report --changes).
-dry_run=True zeigt nur, was passieren würde.
+Every applied (or rolled back) change ends up in ops/state/changes.jsonl (ai-report --changes).
+dry_run=True only shows what would happen.
 """
 from __future__ import annotations
 
@@ -34,17 +34,17 @@ BACKUP_DIR = Path.home() / "Backups"
 KEEP_BACKUPS = 5
 PIPX_PY = Path.home() / ".local/pipx/venvs/mlx-lm/bin/python"
 ARGOCD_MANIFEST = "https://raw.githubusercontent.com/argoproj/argo-cd/{v}/manifests/install.yaml"
-# ingress-nginx ist mit der "cloud"-Variante installiert (Service-Typ LoadBalancer)
+# ingress-nginx is installed with the "cloud" variant (service type LoadBalancer)
 INGRESS_MANIFEST = "https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-{v}/deploy/static/provider/cloud/deploy.yaml"
 
 
-def _delete_ingress_admission_jobs() -> None:   # Jobs sind unveränderlich → vor dem Apply löschen
+def _delete_ingress_admission_jobs() -> None:   # jobs are immutable → delete before applying
     run(["kubectl", "delete", "job", "-n", "ingress-nginx", "ingress-nginx-admission-create",
          "ingress-nginx-admission-patch", "--ignore-not-found"], timeout=60)
 
 
-# Kubernetes-Komponenten, die aus Upstream-Manifesten installiert sind (kein Helm): Update = neues Manifest
-# anwenden, Rollback = altes Manifest wieder anwenden.
+# Kubernetes components installed from upstream manifests (no Helm): update = new manifest
+# apply, rollback = reapply the old manifest.
 K8S = {
     "ArgoCD": {"ns": "argocd", "deploy": "argocd-server", "manifest": ARGOCD_MANIFEST,
                "repo": "argoproj/argo-cd", "tag_prefix": "", "prepare": None},
@@ -64,14 +64,14 @@ def k8s_versions(name: str) -> tuple[str, list[str]]:
 
 
 def newer_version(current: str, tags: list[str]) -> tuple[str, str] | None:
-    """Neueste Neben-/Hauptversion über `current`: (Version, "minor"|"major") oder None."""
+    """Newest minor/major version above `current`: (version, "minor"|"major") or None."""
     newer = [t for t in tags if version_kind(current, t) in ("minor", "major")]
     return (newer[0], version_kind(current, newer[0])) if newer else None
 
 
 @contextmanager
 def ai_stack(log_name: str = "ai-qwen-test.log"):
-    """Daily-Modell + Router für die Dauer des Blocks — startet ihn nur, wenn er nicht schon läuft."""
+    """Daily model + router for the duration of the block — only starts them if not already running."""
     if model_ready():
         yield True
         return
@@ -215,7 +215,7 @@ class PatchAgent:
                        f"Backup: {backup.name})")
             log_change("Open WebUI", current, latest, "auto", "ok", f"Commit {commit[:7]}, DB-Backup {backup.name}")
             return
-        # zurück: Commit rückgängig machen, ArgoCD spielt den alten Stand ein
+        # back: undo the commit, ArgoCD rolls the old state out
         ok, rev = gitops_revert(commit, f"revert: Open WebUI {latest} nicht gesund → zurück auf {current} (Ops-Agent)")
         back = False
         if ok:
@@ -255,11 +255,11 @@ class PatchAgent:
         log_change("mlx-lm", current, latest, "auto", "zurückgerollt", detail)
         self.r.add("mlx-lm", "Update", FAIL, f"{latest} fehlerhaft → zurück auf {current}. {detail}")
 
-    # ── MemPalace (Gedächtnis) ─────────────────────────────────
+    # ── MemPalace (memory) ─────────────────────────────────
     @staticmethod
     def _mempalace_service(start: bool) -> None:
-        """launchd-Dienst stoppen/starten. bootout kehrt zurück, bevor der Dienst ganz weg ist — ein sofortiges
-        bootstrap scheitert dann (gemessen 02.12.2026); deshalb auf das Verschwinden warten und Start wiederholen."""
+        """Stop/start the launchd service. bootout returns before the service is fully gone — an immediate
+        bootstrap then fails (measured 2026-12-02); so wait for it to disappear and retry the start."""
         domain, service = f"gui/{os.getuid()}", f"gui/{os.getuid()}/{MEMPALACE_LABEL}"
         loaded = lambda: run(["launchctl", "print", service], timeout=10)[0] == 0   # noqa: E731
         if not start:
@@ -271,7 +271,7 @@ class PatchAgent:
 
     @staticmethod
     def _mempalace_ok() -> tuple[bool, str]:
-        """Dienst antwortet, Datenbank intakt und eine Suche funktioniert (liest nur, schreibt nichts)."""
+        """Service responds, database intact and a search works (read-only, writes nothing)."""
         if not wait_until(lambda: http_status(f"{MEMPALACE_URL}/healthz") == 200, 90, 3):
             return False, "Dienst startet nicht (Log: ~/Library/Logs/mempalace.log)"
         st = http_json(f"{MEMPALACE_URL}/statusz") or {}
@@ -285,7 +285,7 @@ class PatchAgent:
         return True, st.get("server", {}).get("version", "?")
 
     def backup_mempalace(self) -> Path | None:
-        """Gestoppter Dienst → konsistente Kopie von ~/.mempalace (Palast + Konfiguration), die letzten 5 behalten."""
+        """Stopped service → consistent copy of ~/.mempalace (palace + configuration), keep the last 5."""
         BACKUP_DIR.mkdir(exist_ok=True)
         dest = BACKUP_DIR / f"mempalace-{datetime.now():%Y-%m-%d_%H%M}.tar.gz"
         try:
@@ -335,7 +335,7 @@ class PatchAgent:
             else:
                 detail = out[-200:]
             run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={current}"], timeout=900)
-            self._restore_mempalace(backup)   # neue Version könnte den Palast schon migriert haben
+            self._restore_mempalace(backup)   # the new version may already have migrated the palace
             log_change("MemPalace", current, latest, "auto", "zurückgerollt", f"Palast aus {backup.name}; {detail}")
             self.r.add("MemPalace", "Update", FAIL, f"{latest} fehlerhaft → zurück auf {current}, Palast aus "
                        f"{backup.name} wiederhergestellt. {detail}")
@@ -353,9 +353,9 @@ class PatchAgent:
             rc, out = run(["python3", str(REPO_DIR / "scripts/test_router.py"), "--live"], timeout=900, cwd=REPO_DIR)
             return rc == 0, out[-300:]
 
-    # ── Kubernetes-Komponenten (ArgoCD, ingress-nginx) ─────────
+    # ── Kubernetes components (ArgoCD, ingress-nginx) ──────────
     def _k8s_apply(self, name: str, current: str, target: str, trigger: str, assessment: dict | None = None) -> bool:
-        """Manifest von `target` anwenden → Rollout + Image prüfen → sonst Manifest von `current` zurück."""
+        """Apply the manifest of `target` → check rollout + image → otherwise reapply the manifest of `current`."""
         cfg = K8S[name]
         ns, manifest, prepare = cfg["ns"], cfg["manifest"], cfg["prepare"]
         if prepare:
@@ -380,7 +380,7 @@ class PatchAgent:
         return False
 
     def _queue(self, name: str, current: str, target: str, kind: str, reason: str, a: dict | None) -> None:
-        """Für "ops approve" vormerken (ersetzt eine ältere Vormerkung derselben Komponente)."""
+        """Queue for "ops approve" (replaces an older entry for the same component)."""
         if self.dry_run:
             return self.act(f"{name} {current} → {target} zur Freigabe vormerken (ops approve) — {reason}")
         self.r.add(name, "Freigabe nötig", WARN, f"{current} → {target} wartet auf dich: ops approve — {reason}")
@@ -405,7 +405,7 @@ class PatchAgent:
         jump = newer_version(current, tags)
         if not jump:
             if not self.dry_run:
-                self._unqueue(name)   # Vormerkung erledigt (z.B. von Hand aktualisiert)
+                self._unqueue(name)   # queue entry done (e.g. updated by hand)
         else:
             target, kind = jump
             label = "Hauptversion" if kind == "major" else "Nebenversion"
@@ -426,7 +426,7 @@ class PatchAgent:
             else:
                 reason = f"Scout: betrifft dein Setup — {a.get('summary', '')}"
             self._queue(name, current, target, kind, reason, a)
-        # Patches innerhalb der installierten Nebenversion: immer automatisch
+        # patches within the installed minor version: always automatic
         minor = ".".join(current.split(".")[:2]) + "."
         same_minor = [t for t in tags if t.startswith(minor)]
         if not same_minor or not version_kind(current, same_minor[0]):
@@ -437,7 +437,7 @@ class PatchAgent:
             self._k8s_apply(name, current, target, "auto")
 
     def needs_model(self) -> bool:
-        """Gibt es eine Neben-/Hauptversion, deren Release Notes noch kein Modell gelesen hat?"""
+        """Is there a minor/major version whose release notes no model has read yet?"""
         cache = load_state("scout")
         for name in K8S:
             current, tags = k8s_versions(name)
@@ -480,11 +480,11 @@ class PatchAgent:
             self._unqueue(name)
         return ok
 
-    # ── Ablauf ────────────────────────────────────────────────
+    # ── Flow ──────────────────────────────────────────────────
     def run(self) -> Result:
         self.brew()
         if self.mode == "weekly":
-            if not k8s_ready():  # z.B. sonntags morgens: Docker Desktop noch nicht gestartet
+            if not k8s_ready():  # e.g. Sunday morning: Docker Desktop not started yet
                 run(["open", "-a", "Docker"], timeout=30)
                 wait_until(k8s_ready, 300, 10)
             if not k8s_ready():

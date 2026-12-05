@@ -1,13 +1,16 @@
-"""Lokaler Qwen-Stack: Konfiguration, Routing, Router-Server und Coder-Verwaltung.
+"""Local Qwen stack: configuration, routing, router server and on-demand model management.
 
-Module:
-  config    — EINE Stelle für Modelle, Ports, Sampling, Startparameter, Pfade
-  routing   — Routing-Regeln (daily vs. coder), reine Funktionen
-  policies  — Umbau einer Anfrage vor dem Weiterleiten (Sampling, Tools, Sprachhinweis), reine Funktion
-  guard     — Schleifenerkennung und sauberer Stream-Abschluss
-  coder     — Coder bei Bedarf starten/entladen (Prozessverwaltung)
-  stats     — Statistik-Datei (JSONL) mit Rotation
-  upstream  — Erreichbarkeit der Modell-Server
-  memory    — Gedächtnis über MemPalace: Erinnerungen suchen, Chats ablegen
-  server    — HTTP-Router (nur Orchestrierung)
+Modules:
+  config    — the ONE place for models, ports, sampling, start parameters, paths
+  routing   — routing rules (daily vs. coder vs. vision), pure functions
+  policies  — rewrite a request before forwarding (sampling, tools, language hint, triage), pure functions
+  guard     — loop detection and clean stream termination
+  coder     — start/unload on-demand models (process management)
+  stats     — statistics file (JSONL) with rotation
+  upstream  — reachability of the model servers
+  memory    — memory via MemPalace: recall memories, file chats
+  ocr       — text recognition for Open WebUI (scanned PDFs, images) via the vision model
+  priority  — chats take priority over background tasks
+  watchdog  — restart a hung Daily server
+  server    — HTTP router (orchestration only)
 """

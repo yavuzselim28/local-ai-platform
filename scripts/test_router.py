@@ -23,10 +23,10 @@ LIVE = "--live" in sys.argv
 ROUTER = "http://localhost:8083/v1"
 
 
-# ── Routing-Regeln ─────────────────────────────────────────────
+# ── Routing rules ─────────────────────────────────────────────
 class TestRouting(unittest.TestCase):
     CASES = [
-        # (Nachricht, erwartetes Ziel)
+        # (message, expected target)
         ("Schreibe eine Python-Funktion, die prüft ob eine Zahl prim ist.", "coder"),
         ("Schreibe eine Java-Klasse Stack mit push und pop.", "coder"),
         ("Schreib mir eine Funktion die Zahlen sortiert", "coder"),
@@ -106,7 +106,7 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(pick_target(msgs), "coder")
 
 
-# ── Schleifenerkennung ─────────────────────────────────────────
+# ── Loop detection ─────────────────────────────────────────────
 DEPLOYMENT = """apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -155,7 +155,7 @@ class TestLoopDetector(unittest.TestCase):
         self.assertLess(hit, 6000, "Schleife sollte nach wenigen tausend Zeichen erkannt werden")
 
 
-# ── Zielauswahl ────────────────────────────────────────────────
+# ── Target choice ──────────────────────────────────────────────
 class TestChooseTarget(unittest.TestCase):
     def test_forced_public_and_real_ids(self):
         self.assertEqual(choose_target({"model": "qwen-daily", "messages": [{"role": "user", "content": "python code"}]}), ("daily", "fest"))
@@ -169,11 +169,11 @@ class TestChooseTarget(unittest.TestCase):
                          ("daily", "fest"))
 
     def test_background_tasks_go_to_daily(self):
-        """Open WebUI erzeugt Titel/Tags mit qwen-auto; der Verlauf enthält Code → darf den Coder nicht laden."""
+        """Open WebUI generates titles/tags with qwen-auto; the history contains code → must not load the coder."""
         task = "### Task:\nGenerate a concise title.\n<chat_history>\nUSER: fix this python traceback in def main()\n</chat_history>"
         self.assertEqual(choose_target({"model": "qwen-auto", "messages": [{"role": "user", "content": task}]}),
                          ("daily", "aufgabe"))
-        # auch bei fest gewähltem Coder: ein Titel lädt nicht 17–24 GB (seit 04.12.2026)
+        # also with the coder selected: a title doesn't load 17–24 GB (since 2026-12-04)
         self.assertEqual(choose_target({"model": "qwen-coder", "messages": [{"role": "user", "content": task}]}),
                          ("daily", "aufgabe"))
         self.assertEqual(choose_target({"model": config.CODER.hf_id}), ("coder", "fest"))
@@ -185,7 +185,7 @@ class TestChooseTarget(unittest.TestCase):
         self.assertEqual(choose_target({}), ("daily", "auto"))
 
 
-# ── Anfrage-Regeln (policies) ──────────────────────────────────
+# ── Request rules (policies) ───────────────────────────────────
 TOOLS = [{"type": "function", "function": {"name": f"t{i}", "parameters": {"type": "object"}}} for i in range(3)]
 
 
@@ -200,11 +200,11 @@ class TestPrepareRequest(unittest.TestCase):
         body = {"messages": [{"role": "user", "content": "### Task: Titel"}], "chat_template_kwargs": {"x": 1}}
         out = prepare_request(body, "daily", thinking=False).body
         self.assertEqual(out["chat_template_kwargs"], {"enable_thinking": False, "x": 1})
-        self.assertEqual(body["chat_template_kwargs"], {"x": 1})                    # Original unverändert
+        self.assertEqual(body["chat_template_kwargs"], {"x": 1})                    # original unchanged
         self.assertNotIn("chat_template_kwargs", prepare_request({"messages": []}, "daily").body)   # Chats denken
         forced = prepare_request({"messages": [], "chat_template_kwargs": {"enable_thinking": True}}, "daily",
                                  thinking=False)
-        self.assertTrue(forced.body["chat_template_kwargs"]["enable_thinking"])    # Client-Vorgabe gewinnt
+        self.assertTrue(forced.body["chat_template_kwargs"]["enable_thinking"])    # client setting wins
 
     def test_client_sampling_wins(self):
         out = prepare_request({"messages": [], "temperature": 0.1}, "coder").body
@@ -248,7 +248,7 @@ class TestPrepareRequest(unittest.TestCase):
         self.assertEqual(msgs[0]["content"].count("H"), 1)
 
 
-# ── Stream-Abschluss ───────────────────────────────────────────
+# ── Stream ending ─────────────────────────────────────────────
 class TestClosingEvents(unittest.TestCase):
     def parse(self, raw: bytes):
         lines = [l for l in raw.decode().split("\n\n") if l]
@@ -270,7 +270,7 @@ class TestClosingEvents(unittest.TestCase):
         self.assertEqual(content_delta(": keepalive"), "")
 
 
-# ── Coder bei Bedarf (simulierter Prozess) ─────────────────────
+# ── On-demand coder (simulated process) ────────────────────────
 class FakeProc:
     def __init__(self):
         self.alive = True
@@ -376,7 +376,7 @@ class TestCoderManager(unittest.TestCase):
         self.assertEqual(self.procs[0].terminated, 1)
 
 
-# ── Statistik ──────────────────────────────────────────────────
+# ── Statistics ─────────────────────────────────────────────────
 class TestStats(unittest.TestCase):
     def test_writes_jsonl_and_rotates(self):
         with tempfile.TemporaryDirectory() as d:
@@ -391,7 +391,7 @@ class TestStats(unittest.TestCase):
             self.assertIn("ts", rows[-1])
 
 
-# ── Zeit bis zum ersten Wort (ttft_s / answer_s) ───────────────
+# ── Time to first token (ttft_s / answer_s) ───────────────────
 class TestFirstToken(unittest.TestCase):
     def sse(self, delta):
         return ("data: " + json.dumps({"choices": [{"delta": delta}]}) + "\n").encode()
@@ -408,7 +408,7 @@ class TestFirstToken(unittest.TestCase):
         import io, time, types
         from qwen.server import Handler
         t0 = time.time()
-        class Slow:                          # Modell-Stream: Rolle → (0,1 s) Denken → (0,1 s) Antwort
+        class Slow:                          # model stream: role → (0.1 s) thinking → (0.1 s) answer
             def __iter__(self_):
                 yield self.sse({"role": "assistant"}); yield b"\n"
                 time.sleep(0.1); yield self.sse({"reasoning": "Überlege"}); yield b"\n"
@@ -419,16 +419,16 @@ class TestFirstToken(unittest.TestCase):
         self.assertEqual(content, "51")
         self.assertGreaterEqual(timing["ttft_s"], 0.09)
         self.assertGreaterEqual(timing["answer_s"] - timing["ttft_s"], 0.09)
-        self.assertIn(b"51", fake.wfile.getvalue())    # Stream wird unverändert durchgereicht
+        self.assertIn(b"51", fake.wfile.getvalue())    # stream is passed through unchanged
 
 
-# ── Vorrang für Chats vor Hintergrundaufgaben ──────────────────
+# ── Chats take priority over background tasks ──────────────────
 class TestPrefillGate(unittest.TestCase):
     def test_task_waits_until_chat_has_first_token(self):
         from qwen.priority import PrefillGate
         g = PrefillGate(grace_s=0.05, max_wait_s=2)
         g.enter()
-        threading.Timer(0.3, g.leave).start()        # Chat liefert nach 0,3 s das erste Token
+        threading.Timer(0.3, g.leave).start()        # chat delivers its first token after 0.3 s
         waited = g.wait_turn()
         self.assertGreaterEqual(waited, 0.28)
         self.assertLess(waited, 1.0)
@@ -440,7 +440,7 @@ class TestPrefillGate(unittest.TestCase):
 
     def test_chat_arriving_during_grace_gets_priority(self):
         from qwen.priority import PrefillGate
-        g = PrefillGate(grace_s=0.1, max_wait_s=2)   # Open WebUI schickt die Aufgabe oft kurz VOR dem Chat
+        g = PrefillGate(grace_s=0.1, max_wait_s=2)   # Open WebUI often sends the task shortly BEFORE the chat
         threading.Timer(0.02, g.enter).start()
         threading.Timer(0.4, g.leave).start()
         self.assertGreaterEqual(g.wait_turn(), 0.38)
@@ -448,16 +448,16 @@ class TestPrefillGate(unittest.TestCase):
     def test_never_waits_longer_than_max(self):
         from qwen.priority import PrefillGate
         g = PrefillGate(grace_s=0.01, max_wait_s=0.2)
-        g.enter()                                     # Chat hängt → Titel kommt trotzdem
+        g.enter()                                     # chat hangs → title comes anyway
         self.assertLess(g.wait_turn(), 0.4)
         self.assertEqual(g.busy(), 1)
         g.leave(); g.leave()                          # nie negativ
         self.assertEqual(g.busy(), 0)
 
 
-# ── Denk-Budget und qwen-fast ──────────────────────────────────
+# ── Thinking budget and qwen-fast ──────────────────────────────
 class FakeThinker:
-    """Nachgebildetes Daily: denkt endlos (Denktext alle 20 ms), außer enable_thinking=false → antwortet sofort."""
+    """Simulated Daily: thinks forever (reasoning every 20 ms), unless enable_thinking=false → answers at once."""
     def __init__(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         fake = self
@@ -481,7 +481,7 @@ class FakeThinker:
                     if (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False:
                         system = body["messages"][0]["content"] if body["messages"][0]["role"] == "system" else ""
                         hard = "schwer" in body["messages"][-1]["content"]
-                        if "[DENKEN]" in system and hard:            # Triage: braucht Nachdenken
+                        if "[DENKEN]" in system and hard:            # triage: needs thinking
                             self.wfile.write(ev({"content": "[DEN"})); self.wfile.flush()
                             self.wfile.write(ev({"content": "KEN]"}) + b"data: [DONE]\n\n")
                             return
@@ -533,22 +533,22 @@ class TestThinkBudget(unittest.TestCase):
     def test_long_thinking_is_cut_and_answered_directly(self):
         from qwen.policies import THINK_CUT_HINT
         text, took, row = self.chat("qwen-auto")
-        self.assertLess(took, 2.0)                                # statt 4 s endlosem Denken
-        self.assertIn("Gedanke 0", text)                          # Denktext kam live beim Client an
+        self.assertLess(took, 2.0)                                # instead of 4 s of endless thinking
+        self.assertIn("Gedanke 0", text)                          # reasoning reached the client live
         self.assertIn('"content": "Antwort"', text)
         self.assertEqual(len(self.fake.bodies), 2)
         second = self.fake.bodies[1]
         self.assertIs(second["chat_template_kwargs"]["enable_thinking"], False)
         self.assertIn(THINK_CUT_HINT.split(".")[0], second["messages"][0]["content"])
-        self.assertIn("Gedanke 0", second["messages"][0]["content"])   # Überlegungen gehen nicht verloren
+        self.assertIn("Gedanke 0", second["messages"][0]["content"])   # the reasoning is not lost
         self.assertTrue(row["think_capped"])
-        self.assertNotIn("reasoning", row)                       # Denktext landet nicht in der Statistik
+        self.assertNotIn("reasoning", row)                       # reasoning text doesn't end up in the statistics
         self.assertIsNotNone(row["answer_s"])
 
     def test_triage_easy_question_answers_without_thinking(self):
-        os.environ["QWEN_AUTO_TRIAGE"] = "1"   # Standard aus — hier ausdrücklich an
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"   # off by default in this class — explicitly on here
         text, took, row = self.chat("qwen-auto", "Hauptstadt von Australien?")
-        self.assertEqual(len(self.fake.bodies), 1)                # nur die Anfrage ohne Denken
+        self.assertEqual(len(self.fake.bodies), 1)                # only the no-thinking request
         self.assertIn('"content": "Antwort"', text)
         self.assertEqual(row["triage"], "direkt")
         self.assertLess(took, 1.0)
@@ -558,11 +558,11 @@ class TestThinkBudget(unittest.TestCase):
         os.environ["QWEN_AUTO_TRIAGE"] = "1"
         text, took, row = self.chat("qwen-auto", "Eine schwere Rechnung?")
         self.assertEqual(row["triage"], "denken")
-        self.assertNotIn("DENKEN", text)                          # die Markierung erreicht den Chat nie
-        self.assertIn("Gedanke 0", text)                          # zweite Anfrage denkt (hier mit Budget-Abbruch)
+        self.assertNotIn("DENKEN", text)                          # the marker never reaches the chat
+        self.assertIn("Gedanke 0", text)                          # second request thinks (here with a budget cut)
         second = self.fake.bodies[1]
         self.assertNotIn("chat_template_kwargs", {k: v for k, v in second.items() if k != "chat_template_kwargs"})
-        self.assertNotIn(TRIAGE_HINT, json.dumps(second, ensure_ascii=False))   # Anweisung nur in der Triage
+        self.assertNotIn(TRIAGE_HINT, json.dumps(second, ensure_ascii=False))   # instruction only in the triage request
 
     def test_triage_is_on_by_default(self):
         os.environ.pop("QWEN_AUTO_TRIAGE", None)
@@ -591,15 +591,15 @@ class TestThinkBudget(unittest.TestCase):
         urllib.request.urlopen(req, timeout=10).read()
         with open(self.stats) as f:
             row = json.loads(f.readlines()[-1])
-        self.assertEqual(row["triage"], "direkt")               # Zusammenfassung der Suche: kein Umweg übers Denken
+        self.assertEqual(row["triage"], "direkt")               # summarising search results: no detour via thinking
         self.assertEqual(len(self.fake.bodies), 1)
 
     def test_safety_net_reroutes_direct_answer(self):
         os.environ["QWEN_AUTO_TRIAGE"] = "1"
-        text, took, row = self.chat("qwen-auto", "Lebt er heute noch?")    # Triage sagt "direkt", Netz greift
+        text, took, row = self.chat("qwen-auto", "Lebt er heute noch?")    # triage says "direkt", safety net applies
         self.assertEqual(row["triage"], "netz")
-        self.assertIn("Gedanke 0", text)                         # gründlicher Weg (denkt)
-        self.assertNotIn('"content": "Antwort"', text.split("Gedanke 0")[0])   # direkte Antwort nie gesendet
+        self.assertIn("Gedanke 0", text)                         # thorough path (thinks)
+        self.assertNotIn('"content": "Antwort"', text.split("Gedanke 0")[0])   # direct answer never sent
 
     def test_qwen_fast_never_thinks(self):
         text, took, row = self.chat("qwen-fast")
@@ -613,9 +613,9 @@ class TestThinkBudget(unittest.TestCase):
         self.assertEqual([m["id"] for m in listed["data"]], ["qwen-auto", "qwen-coder", "qwen-fast"])
 
 
-# ── Gedächtnis (MemPalace) ─────────────────────────────────────
+# ── Memory (MemPalace) ─────────────────────────────────────────
 class FakePalace:
-    """Minimaler MemPalace-Ersatz: POST /mcp (tools/call) und GET /healthz, merkt sich alle Aufrufe."""
+    """Minimal MemPalace stand-in: POST /mcp (tools/call) and GET /healthz, records all calls."""
     def __init__(self, results=None):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         palace = self
@@ -676,7 +676,7 @@ class TestMemory(unittest.TestCase):
         self.assertEqual(args["max_distance"], MAX_DISTANCE)
 
     def test_recall_drops_far_hits_and_hits_from_current_chat(self):
-        self.palace.results = [hit("Nutzer: Frage A ist hier\n\nAssistent: a"),        # steht schon im Verlauf
+        self.palace.results = [hit("Nutzer: Frage A ist hier\n\nAssistent: a"),        # already in the history
                                hit("Nutzer: weit weg\n\nAssistent: b", distance=0.9),  # zu weit
                                hit("Nutzer: passend\n\nAssistent: c")]
         msgs = [{"role": "user", "content": "Frage A ist hier"}, {"role": "assistant", "content": "a"},
@@ -727,9 +727,9 @@ class TestMemory(unittest.TestCase):
         self.assertIs(with_memories(msgs, []), msgs)
 
 
-# ── Konfiguration ──────────────────────────────────────────────
+# ── Configuration ──────────────────────────────────────────────
 
-# ── Bilder → Vision ───────────────────────────────────────────
+# ── Images → vision ───────────────────────────────────────────
 def img_msg(text="Was steht hier?"):
     return {"role": "user", "content": [{"type": "text", "text": text},
                                         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}
@@ -753,7 +753,7 @@ class TestVision(unittest.TestCase):
         self.assertEqual(choose_target({"model": "qwen-auto", "messages": [{"role": "user", "content": "Hallo"}]})[0],
                          "daily")
 
-    def test_daily_hf_id_still_means_daily(self):   # vision hat dieselbe HF-ID
+    def test_daily_hf_id_still_means_daily(self):   # vision has the same HF ID
         self.assertEqual(FORCED[config.DAILY.hf_id], "daily")
         self.assertEqual(FORCED["qwen-vision"], "vision")
 
@@ -802,9 +802,9 @@ class TestVision(unittest.TestCase):
 
 
 
-# ── Texterkennung für Open WebUI (/layout-parsing) ─────────────
+# ── Text recognition for Open WebUI (/layout-parsing) ──────────
 class TestPdfText(unittest.TestCase):
-    """Kaputte Textschichten (Schriften ohne Unicode-Zuordnung) müssen als Scan gelten — läuft im mlx-vlm-venv."""
+    """Broken text layers (fonts without a Unicode mapping) must count as scans — runs in the mlx-vlm venv."""
     def test_broken_text_layer_is_not_text(self):
         import subprocess
         from qwen.ocr import VLM_PYTHON
@@ -850,7 +850,7 @@ class TestWatchdog(unittest.TestCase):
                 body = b'{"error": "generation thread died"}'
                 self.send_response(404); self.send_header("Content-Length", str(len(body))); self.end_headers()
                 self.wfile.write(body)
-            def do_GET(self):   # /v1/models antwortet normal — genau wie beim echten hängenden Daily
+            def do_GET(self):   # /v1/models answers normally — just like the real hung Daily
                 body = b'{"data": []}'
                 self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
                 self.wfile.write(body)
@@ -916,7 +916,7 @@ class TestOCR(unittest.TestCase):
         import base64, time
         from qwen.ocr import layout_parsing
         pages = [{"page": i, "image": str(i)} if i % 2 else {"page": i, "text": f"T{i}"} for i in range(1, 9)]
-        def slow_read(img, mime):          # spätere Seiten werden früher fertig
+        def slow_read(img, mime):          # later pages finish earlier
             time.sleep(0.02 * (9 - int(img)))
             return f"S{img}"
         t0 = time.time()
@@ -925,7 +925,7 @@ class TestOCR(unittest.TestCase):
         texts = [r["markdown"]["text"] for r in answer["result"]["layoutParsingResults"]]
         self.assertEqual(texts, ["S1", "T2", "S3", "T4", "S5", "T6", "S7", "T8"])
         self.assertEqual(info, {"pages": 8, "ocr_pages": 4})
-        self.assertLess(time.time() - t0, 0.3)   # nacheinander wären es 0,32 s
+        self.assertLess(time.time() - t0, 0.3)   # sequentially it would be 0.32 s
 
     def test_empty_file_rejected(self):
         with self.assertRaises(ValueError):
@@ -948,15 +948,15 @@ class TestConfig(unittest.TestCase):
         self.assertIn(config.DAILY.hf_id, out)
 
 
-# ── Live-Tests gegen den laufenden Stack ───────────────────────
+# ── Live tests against the running stack ───────────────────────
 def chat(model, text, stream=True, extra=None, timeout=300):
     body = {"model": model, "stream": stream, "max_tokens": 400,
             "messages": [{"role": "user", "content": text}], **(extra or {})}
     req = urllib.request.Request(f"{ROUTER}/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json", OFF_HEADER: "off"})  # nicht ins Gedächtnis
+                                 headers={"Content-Type": "application/json", OFF_HEADER: "off"})  # not into memory
     r = urllib.request.urlopen(req, timeout=timeout)
     route_hdr = r.headers.get("X-Qwen-Route")
-    if r.headers.get(OFF_HEADER) != "off":   # alter Router ignoriert den Header → Testfragen landen im Gedächtnis
+    if r.headers.get(OFF_HEADER) != "off":   # an old router ignores the header → test questions end up in memory
         raise AssertionError("Router legt Testanfragen im Gedächtnis ab — läuft noch alter Code? ai-qwen-mlx neu starten")
     if not stream:
         m = json.load(r)["choices"][0]
@@ -1004,7 +1004,7 @@ class TestLive(unittest.TestCase):
         self.assertIn("def ", content)
 
     def test_image_is_read_by_vision(self):
-        """Bild → vision (startet bei Bedarf, bis ~20 s); liest deutsche Schreibschrift inkl. Betrag."""
+        """Image → vision (starts on demand, up to ~20 s); reads German cursive incl. the amount."""
         import base64
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "schreibschrift.jpg")
         url = "data:image/jpeg;base64," + base64.b64encode(open(path, "rb").read()).decode()
@@ -1026,7 +1026,7 @@ class TestLive(unittest.TestCase):
             socket.create_connection((lan_ip, config.ROUTER_PORT), timeout=2).close()
 
     def test_rejects_oversized_body(self):
-        # nur die Header mit riesigem Content-Length schicken: der Router muss ablehnen, ohne den Body zu lesen
+        # send only the headers with a huge Content-Length: the router must refuse without reading the body
         import http.client
         conn = http.client.HTTPConnection("127.0.0.1", config.ROUTER_PORT, timeout=10)
         conn.putrequest("POST", "/v1/chat/completions")

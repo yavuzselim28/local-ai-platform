@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Richtet das Gedächtnis der lokalen AI ein (idempotent): MemPalace per pipx, Konfiguration, launchd-Dienst.
+# Sets up the local AI's memory (idempotent): MemPalace via pipx, configuration, launchd service.
 #   ./memory/install.sh            installieren / aktualisieren
 #   ./memory/install.sh --remove   Dienst entfernen (Palast-Daten in ~/.mempalace bleiben)
 set -euo pipefail
@@ -15,7 +15,7 @@ if [ "${1:-}" = "--remove" ]; then rm -f "$DEST"; echo "entfernt: $LABEL"; exit 
 if ! pipx list --short 2>/dev/null | grep -q "^mempalace "; then
   pipx install --python "$PYTHON" "mempalace==$VERSION"
 fi
-# embeddinggemma: mehrsprachig (Deutsch/Türkisch); das Standardmodell minilm kann nur Englisch
+# embeddinggemma: multilingual (German/Turkish); the default model minilm only handles English
 mkdir -p "$HOME/.mempalace"
 [ -f "$HOME/.mempalace/config.json" ] || printf '{\n  "embedding_model": "embeddinggemma"\n}\n' > "$HOME/.mempalace/config.json"
 

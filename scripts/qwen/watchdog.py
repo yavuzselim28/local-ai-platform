@@ -1,11 +1,12 @@
-"""Wächter für Daily: erkennt einen hängenden mlx_lm.server und lässt ihn neu starten.
+"""Watchdog for Daily: detects a hung mlx_lm.server and has it restarted.
 
-Gefunden 05.12.2026: Nach ~11 Minuten Denken am Stück starb der Generierungs-Thread von mlx_lm. Der Prozess lief
-weiter und /v1/models antwortete normal — jede Chat-Anfrage bekam aber nur {"error": "generation thread died"}.
-Weder Router noch Ops-Bericht merkten das; alle Chats waren kaputt bis zum manuellen Neustart.
+Found 2026-12-05: after ~11 minutes of continuous thinking mlx_lm's generation thread died
+([metal::malloc] Resource limit (499000) exceeded). The process kept running and /v1/models answered normally —
+but every chat request only got {"error": "generation thread died"}. Neither the router nor the ops report
+noticed; all chats were broken until a manual restart.
 
-Ablauf: Der Router sieht die Fehlermeldung in einer Antwort → beendet den Prozess auf dem Daily-Port →
-ai-qwen.sh startet Daily automatisch neu (Schleife dort). Höchstens ein Neustart pro MIN_GAP_S.
+Flow: the router sees the error in a response → stops the process on the Daily port →
+ai-qwen.sh restarts Daily automatically (loop there). At most one restart per MIN_GAP_S.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ def is_dead_reply(status: int | None, body: bytes) -> bool:
 
 
 def probe(host: str, port: int, model: str, timeout: float = 30) -> tuple[bool, str]:
-    """Echte Mini-Anfrage (1 Token, ohne Denken) — /v1/models allein erkennt den Zustand nicht."""
+    """Real mini request (1 token, no thinking) — /v1/models alone does not detect the state."""
     body = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "ok"}],
             "chat_template_kwargs": {"enable_thinking": False}}
     try:
@@ -65,7 +66,7 @@ class DailyWatchdog:
                 os.kill(pid, signal.SIGTERM)
 
     def report_dead(self) -> bool:
-        """Daily hängt → Prozess beenden (ai-qwen.sh startet neu). True, wenn jetzt neu gestartet wird."""
+        """Daily is hung → stop the process (ai-qwen.sh restarts it). True if a restart is happening now."""
         with self._lock:
             if time.time() - self._last < self.min_gap_s:
                 return False

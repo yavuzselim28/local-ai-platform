@@ -33,7 +33,7 @@ echo 'alias ai-help="python3 ~/mac-setup/scripts/ai_help.py"' >> ~/.zshrc
 echo 'alias ai-remote="python3 ~/mac-setup/scripts/ai_remote.py"' >> ~/.zshrc
 echo 'alias ai-memory="python3 ~/mac-setup/scripts/memory_cli.py"' >> ~/.zshrc
 
-# Prüfung vor jedem git push (Tests + Code-Prüfung), siehe scripts/git-hooks/pre-push
+# checks before every git push (tests + lint), see scripts/git-hooks/pre-push
 git -C ~/mac-setup config core.hooksPath scripts/git-hooks
 
 echo "✅ Fertig! Starte Docker Desktop und aktiviere Kubernetes."

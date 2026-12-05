@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Startet die lokalen Qwen-Modelle auf mlx_lm.server (offizieller MLX-Server) plus den Router:
 #   Daily   → Qwen3.8-27B            (Port 8081, Vordergrund, immer geladen)
-#   Router  → qwen-auto / qwen-daily / qwen-coder / qwen-vision (Port 8083 — einziger Endpunkt für Open WebUI und ai-chat)
+#   Router  → qwen-auto / qwen-fast / qwen-coder (Port 8083 — einziger Endpunkt für Open WebUI und ai-chat)
 #   Coder   → Qwen3-Coder-30B-A3B    (Port 8082) — startet der Router bei der ersten Coding-Anfrage und
 #             beendet ihn nach QWEN_CODER_IDLE_MIN Minuten Leerlauf (Default 15) → spart ~17–24GB RAM
 #   Vision  → Qwen3.8-27B mit Bildverständnis über mlx_vlm.server (Port 8084) — startet der Router bei der ersten
 #             Anfrage mit Bild, beendet ihn nach QWEN_VISION_IDLE_MIN Minuten (Default 10) → spart ~16GB RAM
+# Hängt oder stürzt Daily ab, startet er automatisch neu (Wächter im Router, max. 5× in 10 Minuten).
 # Ctrl-C beendet alles. Modelle laden beim ersten Request (lazy) — die erste Antwort dauert etwas länger.
 # Modelle, Ports und Parameter stehen zentral in scripts/qwen/config.py
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
@@ -24,10 +25,10 @@ echo "[ai-qwen] Coder startet bei Bedarf, entlädt nach ${QWEN_CODER_IDLE_MIN} m
 echo "[ai-qwen] Vision (Bilder) startet bei Bedarf, entlädt nach ${QWEN_VISION_IDLE_MIN:-10} min — Log: $LOGS/mlxvlm-vision.log"
 echo "[ai-qwen] Daily → :8081 (dieses Fenster): ${DAILY_CMD[*]:2:1}"
 
-# Daily im Hintergrund + wait: so reagiert bash sofort auf Ctrl-C/SIGTERM (bei einem Vordergrund-Befehl würde
-# der Trap erst nach dessen Ende laufen). Der Router beendet beim SIGTERM auch einen von ihm gestarteten Coder.
-# Daily läuft in einer Schleife: Stürzt er ab oder beendet ihn der Wächter im Router (Generierung hängt, siehe
-# scripts/qwen/watchdog.py), startet er hier neu — höchstens 5× in 10 Minuten, danach Abbruch statt Endlosschleife.
+# Daily in the background + wait: bash reacts to Ctrl-C/SIGTERM at once (with a foreground command the trap
+# would only run after it ends). On SIGTERM the router also stops a coder it started.
+# Daily runs in a loop: if it crashes or the router's watchdog stops it (generation hung, see
+# scripts/qwen/watchdog.py), it is restarted here — at most 5× in 10 minutes, then give up instead of looping forever.
 STOPPING=0
 cleanup() {
   STOPPING=1

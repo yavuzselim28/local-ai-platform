@@ -1,4 +1,4 @@
-"""Statistik: eine JSON-Zeile pro Anfrage/Ereignis (Auswertung mit ai-stats), mit Größen-Rotation."""
+"""Statistics: one JSON line per request/event (analysed with ai-stats), with size-based rotation."""
 from __future__ import annotations
 
 import json
@@ -21,8 +21,8 @@ class StatsWriter:
         try:
             with self._lock:
                 if os.path.exists(self.path) and os.path.getsize(self.path) > self.max_bytes:
-                    os.replace(self.path, self.path + ".1")   # eine Generation behalten
+                    os.replace(self.path, self.path + ".1")   # keep one generation
                 with open(self.path, "a") as f:
                     f.write(line)
-        except OSError as e:  # Statistik darf den Router nie stören
+        except OSError as e:  # statistics must never disturb the router
             log.debug("Statistik nicht geschrieben: %s", e)

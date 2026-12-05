@@ -32,7 +32,7 @@ PALACE_DB = Path.home() / ".mempalace/palace/chroma.sqlite3"
 LABEL = "com.yavuz.mempalace"
 BACKUP_DIR = Path.home() / "Backups"
 BOLD, DIM, RESET, YELLOW, RED = "\033[1m", "\033[2m", "\033[0m", "\033[33m", "\033[31m"
-FORGET_MAX_DISTANCE = 0.35     # enger als beim Router (0.45): gemessen 03.12.2026 Thema 0.20–0.27, Fremdes 0.48
+FORGET_MAX_DISTANCE = 0.35     # tighter than the router (0.45): measured 2026-12-03 on topic 0.20–0.27, unrelated 0.48
 TIMEOUT = 60
 
 mem = MemoryClient(MEMORY_URL)
@@ -78,7 +78,7 @@ def print_rows(rows: list[dict], text_key: str, numbered: bool = False) -> None:
 
 
 def choose(rows: list[dict]) -> list[dict]:
-    """Auswahl per Nummern ('1 3'), 'alle' oder nichts (Enter)."""
+    """Selection by numbers ('1 3'), 'alle' or nothing (Enter)."""
     try:
         answer = input("Welche löschen? Nummern (z.B. 1 3), 'alle' oder Enter für keine: ").strip().lower()
     except EOFError:
@@ -95,7 +95,7 @@ def choose(rows: list[dict]) -> list[dict]:
 
 
 def resolve(ids: list[str]) -> list[str]:
-    """Abgekürzte IDs (Ende der ID) zu vollständigen auflösen."""
+    """Resolve abbreviated IDs (end of the ID) to full ones."""
     full = [d["drawer_id"] for d in all_drawers()]
     out = []
     for i in ids:
@@ -121,7 +121,7 @@ def delete(ids: list[str]) -> None:
     print(f"✓ {len(ids)} Erinnerung(en) gelöscht")
 
 
-# ── Befehle ───────────────────────────────────────────────────
+# ── Commands ─────────────────────────────────────────────────
 def cmd_overview(_):
     rows = all_drawers()
     size = sum(f.stat().st_size for f in Path.home().joinpath(".mempalace").rglob("*") if f.is_file())
@@ -174,7 +174,7 @@ def cmd_forget(a):
         print("Nichts gelöscht.")
 
 
-# ── Dienst stoppen/starten (für purge) ────────────────────────
+# ── Stop/start the service (for purge) ────────────────────────
 def _launchctl(*args) -> int:
     return subprocess.run(["launchctl", *args], capture_output=True).returncode
 
@@ -191,7 +191,7 @@ def _wait(check, seconds: float) -> bool:
 def service_stop() -> None:
     service = f"gui/{os.getuid()}/{LABEL}"
     _launchctl("bootout", service)
-    if not _wait(lambda: _launchctl("print", service) != 0, 30):   # bootout kehrt zu früh zurück
+    if not _wait(lambda: _launchctl("print", service) != 0, 30):   # bootout returns too early
         sys.exit("MemPalace-Dienst ließ sich nicht stoppen — nichts geändert")
 
 
@@ -203,9 +203,9 @@ def service_start() -> bool:
 
 
 def cmd_purge(a):
-    """Gelöschte Erinnerungen stehen weiter im Schreibprotokoll von ChromaDB (embeddings_queue), bis der Index
-    nach ~1000 Schreibvorgängen übernimmt — ein VACUUM entfernt sie nicht (gemessen 03.12.2026). Deshalb
-    'mempalace repair rebuild-index': baut den Palast nur aus den aktuellen Erinnerungen neu auf."""
+    """Deleted memories stay in ChromaDB's write-ahead log (embeddings_queue) until the index takes them over
+    after ~1000 writes — a VACUUM doesn't remove them (measured 2026-12-03). Hence
+    'mempalace repair rebuild-index': rebuilds the palace from the current memories only."""
     count = len(all_drawers())
     backups = sorted(BACKUP_DIR.glob("mempalace-*.tar.gz"))
     print(f"Baut das Gedächtnis aus deinen {count} aktuellen Erinnerungen neu auf; Reste gelöschter Erinnerungen "
@@ -228,14 +228,14 @@ def cmd_purge(a):
     after = len(all_drawers()) if started else -1
     if not ok or after != count:
         print(f"{RED}Neuaufbau fehlgeschlagen oder Anzahl stimmt nicht (vorher {count}, jetzt {after}){RESET}")
-        if archives:                           # alten Stand zurückholen
+        if archives:                           # restore the old state
             service_stop()
             palace.rename(palace.with_name(f"palace.failed-purge-{datetime.now():%Y%m%d%H%M%S}"))
             archives[0].rename(palace)
             print("Alter Stand wiederhergestellt" + (" — Dienst läuft" if service_start() else
                                                      f" — {RED}Dienst startet nicht{RESET}, Log prüfen"))
         sys.exit((r.stdout + r.stderr)[-500:])
-    for arc in archives:                       # alter Stand mit allen Resten
+    for arc in archives:                       # old state with all leftovers
         shutil.rmtree(arc)
     print(f"✓ Neu aufgebaut, Dienst läuft, {after} Erinnerungen vorhanden; Reste entfernt")
     if drop_backups:
@@ -252,7 +252,7 @@ def cmd_clear(a):
         return print("Abgebrochen.")
     backup = Path.home() / "Backups" / f"mempalace-vor-clear-{datetime.now():%Y-%m-%d_%H%M}.tar.gz"
     backup.parent.mkdir(exist_ok=True)
-    with tarfile.open(backup, "w:gz") as tar:   # Dienst läuft weiter: Kopie für den Notfall, nicht für Rollback
+    with tarfile.open(backup, "w:gz") as tar:   # service keeps running: copy for emergencies, not for rollback
         tar.add(Path.home() / ".mempalace", arcname=".mempalace", filter=lambda t: None if "/locks" in t.name else t)
     print(f"Backup: {backup}")
     delete([d["drawer_id"] for d in rows])
