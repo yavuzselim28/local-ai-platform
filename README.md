@@ -145,7 +145,9 @@ the daily model (~17GB) is resident. Coder and vision are never loaded together:
 unloaded (right away if idle, otherwise after its running request), because daily + both + Docker would push the
 Mac into swap. Off switch: `QWEN_ONE_ON_DEMAND=0`. mlx_lm.server is text-only (it drops the vision weights); images go to
 mlx_vlm.server, which serves the same Qwen3.8 checkpoint with its vision encoder. Images are scaled to at most
-4 megapixels (12 MP phone photo: 12 s instead of 54 s, same result).
+4 megapixels (12 MP phone photo: 12 s instead of 54 s, same result). Vision runs without tools, so a follow-up
+in an image chat that asks for research ("recherchiere", "such im Internet") goes to daily with web search; the
+old images are replaced by a text note, since the earlier vision answer already describes them.
 
 Files: Open WebUI extracts text from uploaded PDFs itself, without OCR, so a scanned PDF came out empty. It now uses
 the gateway as its OCR engine for PDFs and images (`POST /layout-parsing`, the PaddleOCR-VL interface): pages with a

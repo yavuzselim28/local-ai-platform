@@ -913,6 +913,39 @@ class TestVision(unittest.TestCase):
                 {"role": "user", "content": "Und was steht in der letzten Zeile?"}]
         self.assertEqual(choose_target({"model": "qwen-auto", "messages": msgs})[0], "vision")
 
+    def test_research_followup_after_image_goes_to_daily(self):   # 2026-12-08: vision has no web search
+        for q in ("Mach kurz eine Recherche in Internet und setze es in Kontext", "Such mal online nach dem Cartoon",
+                  "Kannst du das nachschlagen?", "Please look it up"):
+            msgs = [img_msg(), {"role": "assistant", "content": "Ein Cartoon."}, {"role": "user", "content": q}]
+            self.assertEqual(choose_target({"model": "qwen-auto", "messages": msgs}), ("daily", "recherche"), q)
+
+    def test_tool_loop_after_image_stays_on_daily(self):
+        msgs = [img_msg(), {"role": "assistant", "content": "Ein Cartoon."}, {"role": "user", "content": "Und woher?"},
+                {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "search_web"}}]},
+                {"role": "tool", "content": "Ergebnisse"}]
+        self.assertEqual(choose_target({"model": "qwen-auto", "messages": msgs})[0], "daily")
+
+    def test_research_words_with_new_image_stay_on_vision(self):
+        msgs = [img_msg("Recherchiere, woher dieses Bild stammt")]
+        self.assertEqual(choose_target({"model": "qwen-auto", "messages": msgs})[0], "vision")
+
+    def test_image_questions_are_not_research(self):
+        for q in ("Was steht unten rechts?", "Wer ist die Figur links?", "Übersetze den Text"):
+            msgs = [img_msg(), {"role": "assistant", "content": "Ein Cartoon."}, {"role": "user", "content": q}]
+            self.assertEqual(choose_target({"model": "qwen-auto", "messages": msgs})[0], "vision", q)
+
+    def test_text_models_get_no_images(self):
+        body = {"model": "qwen-auto", "messages": [img_msg("Was ist das?"), {"role": "user", "content": "Recherchiere"}],
+                "tools": [{"function": {"name": "search_web"}}]}
+        for target in ("daily", "coder"):
+            out = prepare_request(body, target, coder_tools=True)
+            self.assertFalse(has_images(out.body["messages"]), target)
+            first = [m for m in out.body["messages"] if m["role"] == "user"][0]["content"]
+            self.assertIn("Was ist das?", first)
+            self.assertIn("Bild", first)
+            self.assertEqual(out.body["tools"], body["tools"], target)
+        self.assertTrue(has_images(body["messages"]))   # original unchanged
+
     def test_text_only_unchanged(self):
         self.assertFalse(has_images([{"role": "user", "content": "Hallo"}]))
         self.assertEqual(choose_target({"model": "qwen-auto", "messages": [{"role": "user", "content": "Hallo"}]})[0],

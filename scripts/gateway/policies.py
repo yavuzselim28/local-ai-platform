@@ -3,6 +3,7 @@
   - set the real model ID (mlx_lm.server would otherwise load another model in addition)
   - the target's sampling defaults, only if the client sends none
   - vision: no tools (mlx_vlm.server)
+  - text models (daily/coder): images in the history replaced by a text note (research follow-up after an image)
   - no thinking: Open WebUI background tasks (title, tags, follow-ups) and the qwen-fast model.
     Measured 2026-12-04: title with
     thinking 22.9 s / 376 tokens, without 1.4 s / 17 tokens, same result — with thinking they slowed parallel chats
@@ -19,6 +20,7 @@ import re
 from dataclasses import dataclass
 
 from .config import TARGETS
+from .routing import IMAGE_PART_TYPES
 
 LANG_HINT = "Antworte immer in der Sprache der letzten Nachricht des Nutzers (Code-Kommentare ebenso)."
 TOOL_KEYS = ("tools", "tool_choice", "parallel_tool_calls")
@@ -47,6 +49,21 @@ def date_hint(today: datetime.date) -> str:
 
 def tool_name(tool: dict) -> str:
     return (tool.get("function") or {}).get("name") or tool.get("name") or ""
+
+
+IMAGE_NOTE = "[Bild – Beschreibung siehe frühere Antwort]"
+
+
+def strip_images(messages: list[dict]) -> list[dict]:
+    """New message list without image parts (Daily/Coder reject images); content with images becomes plain text."""
+    out = []
+    for m in messages:
+        c = m.get("content")
+        if isinstance(c, list) and any(isinstance(p, dict) and p.get("type") in IMAGE_PART_TYPES for p in c):
+            texts = [p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text"]
+            m = {**m, "content": "\n".join(t for t in [*texts, IMAGE_NOTE] if t)}
+        out.append(m)
+    return out
 
 
 @dataclass(frozen=True)
@@ -126,6 +143,8 @@ def prepare_request(body: dict, target: str, coder_tools: bool = False, thinking
         stripped = len(out.get("tools") or [])
         for k in TOOL_KEYS:
             out.pop(k, None)
+    else:
+        out["messages"] = strip_images(out["messages"])
     if target == "coder":
         out["messages"] = with_system_hint(out["messages"], LANG_HINT)
         if out.get("tools") and not coder_tools:

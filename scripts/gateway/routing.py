@@ -1,7 +1,11 @@
 """Routing rules: daily vs. coder (vs. vision). Pure keyword/pattern check (scoring), no model call.
 
-Images always go to vision — also with a fixed model and for follow-ups (Open WebUI sends the image along in
-the history; Daily and Coder reject images).
+Images go to vision — also with a fixed model and for follow-ups (Open WebUI sends the image along in the history;
+Daily and Coder reject images). Exception: a follow-up without a new image that asks for research ("recherchiere",
+"such im Internet" …) or already carries tool results goes to daily ("recherche"), because vision runs without tools.
+The old images are then replaced by a text note (policies.strip_images); the image description is in the earlier
+vision answer. 2026-12-08: "Mach kurz eine Recherche" after a cartoon landed on vision, which answered "no internet
+access" and invented the context.
 
   route(text, last)      → target for a single message (last = target of the previous message)
   pick_target(messages)  → target for a whole conversation (Open WebUI sends the history)
@@ -108,6 +112,29 @@ def has_images(messages: list[dict]) -> bool:
                for m in messages)
 
 
+def last_user_has_image(messages: list[dict]) -> bool:
+    users = [m for m in messages if m.get("role") == "user"]
+    return bool(users) and has_images(users[-1:])
+
+
+# Research requests in a follow-up (DE/EN). Deliberately specific: "Was steht da?" must stay with vision.
+RESEARCH = re.compile(
+    r"recherch|\binternet\b|\bim (?:web|netz)\b|\bonline\b|\bgoogle|websuche|\bweb ?search|nachschlagen|"
+    r"\bschlag\w* (?:\w+ )?nach\b|\bsuch\w* (?:\w+ )?(?:im|online|nach)\b|\bsearch (?:the|online|for)\b|"
+    r"\blook (?:\w+ )?up\b|\bquellen?\b", re.I)
+
+
+def wants_research(messages: list[dict]) -> bool:
+    """Follow-up after an image that needs the web: research words, or tool results already follow the question
+    (Open WebUI sends search results back in the same conversation → the tool loop must stay on daily)."""
+    last_user_i = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
+    if last_user_i < 0:
+        return False
+    if any(m.get("role") == "tool" for m in messages[last_user_i + 1:]):
+        return True
+    return bool(RESEARCH.search(text_of(messages[last_user_i].get("content"))))
+
+
 def is_background_task(messages: list[dict]) -> bool:
     """Open WebUI sends background tasks (title, tags, follow-ups, search queries) as normal chat requests.
     They all start with '### Task:'."""
@@ -136,6 +163,8 @@ def choose_target(body: dict) -> tuple[str, str]:
     requested = body.get("model", "qwen-auto")
     messages = body.get("messages") or []
     if has_images(messages):
+        if not last_user_has_image(messages) and wants_research(messages):
+            return "daily", "recherche"
         return "vision", "bild"
     if is_background_task(messages):
         # BEFORE the fixed models: Open WebUI sends title/tags with the selected model (qwen-fast, qwen-coder …).
