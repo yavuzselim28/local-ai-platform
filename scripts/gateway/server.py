@@ -132,8 +132,11 @@ class Handler(BaseHTTPRequestHandler):
                      len(prepared.body.get("messages") or []), len(prepared.body.get("tools") or []),
                      f", {prepared.tools_stripped} tools entfernt" if prepared.tools_stripped else "",
                      f", {new_hits} Erinnerungen" if new_hits else "")
-            # Self-assessment (qwen-auto → Daily, streamed only): first ask without thinking whether thinking is needed
-            triage = (triage_request(prepared.body) if how == "auto" and target == "daily" and stream and thinking
+            # Self-assessment (qwen-auto → Daily, streamed only): first ask without thinking whether thinking is needed.
+            # Also for research follow-ups in image chats: without it every search round thought first (2026-12-08:
+            # 6 rounds, 5.5 min, budget hit twice; triaged tool rounds take ~4 s)
+            triage = (triage_request(prepared.body) if how in ("auto", "recherche") and target == "daily" and stream
+                      and thinking
                       and config.auto_triage() else None)
             msgs = body.get("messages") or []
             last_user_i = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)

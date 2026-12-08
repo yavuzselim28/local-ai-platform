@@ -660,6 +660,23 @@ class TestThinkBudget(unittest.TestCase):
         self.assertEqual(row["triage"], "direkt")               # summarising search results: no detour via thinking
         self.assertEqual(len(self.fake.bodies), 1)
 
+    def test_research_followup_in_image_chat_uses_triage(self):   # search rounds without thinking first
+        import urllib.request
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"
+        msgs = [img_msg(), {"role": "assistant", "content": "Ein Cartoon."},
+                {"role": "user", "content": "Mach kurz eine Recherche dazu"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function",
+                 "function": {"name": "search_web", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "1", "content": "Ergebnisse"}]
+        req = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/chat/completions",
+                                     json.dumps({"model": "qwen-auto", "stream": True, "messages": msgs}).encode(),
+                                     {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
+        urllib.request.urlopen(req, timeout=10).read()
+        with open(self.stats) as f:
+            row = json.loads(f.readlines()[-1])
+        self.assertEqual((row["how"], row["triage"]), ("recherche", "direkt"))
+        self.assertEqual(len(self.fake.bodies), 1)
+
     def test_safety_net_reroutes_direct_answer(self):
         os.environ["QWEN_AUTO_TRIAGE"] = "1"
         text, took, row = self.chat("qwen-auto", "Lebt er heute noch?")    # triage says "direkt", safety net applies
