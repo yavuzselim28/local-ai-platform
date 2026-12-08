@@ -25,6 +25,23 @@ def next_run(cal: dict, now: datetime) -> datetime:
     return t
 
 
+def prev_run(cal: dict, now: datetime) -> datetime:
+    """Most recent scheduled time at or before `now` (counterpart of next_run)."""
+    t = now.replace(hour=cal.get("Hour", 0), minute=cal.get("Minute", 0), second=0, microsecond=0)
+    for _ in range(8):
+        weekday_ok = "Weekday" not in cal or (t.weekday() + 1) % 7 == cal["Weekday"] % 7
+        if weekday_ok and t <= now:
+            return t
+        t -= timedelta(days=1)
+    return t
+
+
+def schedule(kind: str) -> dict:
+    """StartCalendarInterval of the launchd job ops-<kind> (daily/weekly)."""
+    plist = OPS_DIR / "launchd" / f"com.yavuz.ops-{kind}.plist"
+    return plistlib.loads(plist.read_bytes()).get("StartCalendarInterval", {})
+
+
 def job_info(kind: str) -> str:
     label = f"com.yavuz.ops-{kind}"
     rc, out = run(["launchctl", "print", f"gui/{__import__('os').getuid()}/{label}"], timeout=10)
@@ -33,8 +50,7 @@ def job_info(kind: str) -> str:
     running = "state = running" in out
     runs = re.search(r"\bruns = (\d+)", out)
     code = re.search(r"last exit code = (\S+)", out)
-    cal = plistlib.loads((OPS_DIR / "launchd" / f"{label}.plist").read_bytes()).get("StartCalendarInterval", {})
-    nxt = next_run(cal, datetime.now())
+    nxt = next_run(schedule(kind), datetime.now())
     when = f"{WEEKDAYS[(nxt.weekday() + 1) % 7]} {nxt:%d.%m. %H:%M}"
     last = "läuft gerade 🔄" if running else LEVEL_OF_EXIT.get(code.group(1) if code else "", "noch nie gelaufen")
     return (f"  {kind:7} letzter Lauf: {last:18} Läufe: {runs.group(1) if runs else 0:>3}   nächster: {when} "

@@ -404,5 +404,71 @@ class TestGitOps(unittest.TestCase):
         self.assertEqual(self.values.read_text(), "image: von Hand geändert\n")
 
 
+class TestAutoSchedule(unittest.TestCase):
+    """--auto: due if no run since the most recent scheduled time (minus 1 h lead)."""
+    WEEKLY = {"Hour": 10, "Minute": 0, "Weekday": 0}   # Sunday 10:00, as in the launchd plist
+    DAILY = {"Hour": 9, "Minute": 30}
+
+    def due(self, cal, last, now):
+        import ops as ops_main
+        from datetime import datetime
+        ts = datetime.fromisoformat(last).timestamp() if last else None
+        return ops_main.is_due(cal, ts, datetime.fromisoformat(now))[0]
+
+    def test_manual_midweek_run_does_not_skip_sunday(self):   # the bug of 06.12.2026
+        self.assertTrue(self.due(self.WEEKLY, "2026-12-02T20:31", "2026-12-06T10:00"))
+
+    def test_weekly_not_repeated_at_login_after_sunday_run(self):
+        self.assertFalse(self.due(self.WEEKLY, "2026-12-06T10:05", "2026-12-08T08:00"))
+
+    def test_weekly_missed_sunday_caught_up_at_login(self):
+        self.assertTrue(self.due(self.WEEKLY, "2026-11-29T10:00", "2026-12-07T08:00"))
+
+    def test_sunday_before_slot_refers_to_last_week(self):
+        self.assertFalse(self.due(self.WEEKLY, "2026-11-29T10:00", "2026-12-06T08:00"))
+
+    def test_daily_login_catch_up_skips_930(self):
+        self.assertFalse(self.due(self.DAILY, "2026-12-08T09:00", "2026-12-08T09:30"))
+
+    def test_late_catch_up_does_not_skip_next_morning(self):
+        self.assertTrue(self.due(self.DAILY, "2026-12-07T22:00", "2026-12-08T09:30"))
+
+    def test_never_run(self):
+        self.assertTrue(self.due(self.DAILY, None, "2026-12-08T09:30"))
+
+    def test_plists_have_schedules(self):
+        from status import schedule
+        self.assertEqual(schedule("weekly"), self.WEEKLY)
+        self.assertEqual(schedule("daily"), self.DAILY)
+
+
+class TestPatchModes(unittest.TestCase):
+    """Open WebUI runs daily; the weekly-only components only on Sunday."""
+    def calls(self, mode, k8s=True):
+        a = patch.PatchAgent(mode, dry_run=True)
+        seen = []
+        for name in ("brew", "openwebui", "kubernetes", "mlxlm", "mempalace"):
+            setattr(a, name, lambda n=name: seen.append(n))
+        orig_ready, orig_run = patch.k8s_ready, patch.run
+        patch.k8s_ready, patch.run = (lambda: k8s), (lambda *x, **k: (0, ""))
+        orig_wait, patch.wait_until = patch.wait_until, (lambda *x, **k: False)
+        try:
+            a.run()
+        finally:
+            patch.k8s_ready, patch.run, patch.wait_until = orig_ready, orig_run, orig_wait
+        return seen, a.r
+
+    def test_daily_updates_webui(self):
+        self.assertEqual(self.calls("daily")[0], ["brew", "openwebui"])
+
+    def test_weekly_runs_everything(self):
+        self.assertEqual(self.calls("weekly")[0], ["brew", "openwebui", "kubernetes", "mlxlm", "mempalace"])
+
+    def test_daily_without_k8s_is_only_info(self):
+        seen, r = self.calls("daily", k8s=False)
+        self.assertEqual(seen, ["brew"])
+        self.assertEqual(r.level, lib.INFO)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

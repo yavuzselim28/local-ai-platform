@@ -1,8 +1,9 @@
 """Patch agent: applies updates — per component: check → back up → update → verify → roll back if needed.
 
 Modes:
-  daily   brew formulae and casks (without Docker Desktop — its update restarts Docker/Kubernetes)
-  weekly  additionally Docker Desktop, Open WebUI (GitOps: commit → ArgoCD → verify, else git revert), mlx-lm,
+  daily   brew formulae and casks (without Docker Desktop — its update restarts Docker/Kubernetes),
+          Open WebUI (GitOps: DB backup → commit → ArgoCD → verify, else git revert) if Kubernetes is up
+  weekly  additionally Docker Desktop, mlx-lm,
           MemPalace (always with backup), ArgoCD and ingress-nginx:
           patches always; minor/major versions automatically if the scout (model) read the release notes
           and nothing affects this setup — otherwise queued for "ops approve" (a human decides with y/n).
@@ -483,15 +484,18 @@ class PatchAgent:
     # ── Flow ──────────────────────────────────────────────────
     def run(self) -> Result:
         self.brew()
-        if self.mode == "weekly":
-            if not k8s_ready():  # e.g. Sunday morning: Docker Desktop not started yet
-                run(["open", "-a", "Docker"], timeout=30)
-                wait_until(k8s_ready, 300, 10)
-            if not k8s_ready():
-                self.r.add("Kubernetes", "API", FAIL, "nicht bereit — Kubernetes-Updates übersprungen")
-            else:
-                self.openwebui()
+        weekly = self.mode == "weekly"
+        if weekly and not k8s_ready():  # e.g. Sunday morning: Docker Desktop not started yet
+            run(["open", "-a", "Docker"], timeout=30)
+            wait_until(k8s_ready, 300, 10)
+        if not k8s_ready():
+            self.r.add("Kubernetes", "API", FAIL if weekly else INFO,
+                       "nicht bereit — Open WebUI" + ("/Kubernetes" if weekly else "") + "-Updates übersprungen")
+        else:
+            self.openwebui()
+            if weekly:
                 self.kubernetes()
+        if weekly:
             self.mlxlm()
             self.mempalace()
         return self.r

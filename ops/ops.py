@@ -8,10 +8,10 @@
   python3 ops/ops.py health              # Zustand + verfügbare Updates prüfen, Bericht + Benachrichtigung
   python3 ops/ops.py health --no-ai      # ohne KI-Zusammenfassung
   python3 ops/ops.py health --quiet      # ohne macOS-Benachrichtigung (nur Bericht)
-  python3 ops/ops.py patch --daily       # Brew-Updates (ohne Docker Desktop), danach Health-Check
-  python3 ops/ops.py patch --weekly      # zusätzlich Docker Desktop, Open WebUI, mlx-lm, K8s-Patches
+  python3 ops/ops.py patch --daily       # Brew-Updates (ohne Docker Desktop) + Open WebUI, danach Health-Check
+  python3 ops/ops.py patch --weekly      # zusätzlich Docker Desktop, mlx-lm, MemPalace, K8s-Patches
   python3 ops/ops.py patch --weekly --dry-run   # nur anzeigen, was passieren würde
-  … --auto                               # (launchd) nur laufen, wenn der letzte Lauf lange genug her ist
+  … --auto                               # (launchd) nur laufen, wenn seit dem letzten Termin noch keiner lief
 
 launchd startet die Läufe zum Termin UND bei jeder Anmeldung, jeweils mit --auto: so werden Läufe
 nachgeholt, die verpasst wurden, weil der Mac ausgeschaltet war — ohne doppelt zu laufen.
@@ -27,6 +27,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import time                                    # noqa: E402
+from datetime import datetime, timedelta       # noqa: E402
 from lib import (FAIL, LEVEL_ORDER, REPORT_DIR, WARN, Lock, load_state, notify, pending_approvals,  # noqa: E402
                  run, save_state)
 from agents.health import run_health          # noqa: E402
@@ -35,14 +36,18 @@ from agents.reporter import report            # noqa: E402
 from agents.scout import run_scout            # noqa: E402
 
 
-# --auto: minimum gap to the last run. 12 h (instead of 24) for daily, so a late catch-up run doesn't
-# prevent the next 9:30 run, and a catch-up at 9:00 skips the 9:30 run.
-AUTO_MIN_HOURS = {"daily": 12, "weekly": 5 * 24}
+# --auto: a run is due if none happened since the most recent scheduled time (launchd plist). A run up to
+# AUTO_LEAD before it counts as done (catch-up at login 9:00 → the 9:30 run is skipped). Unlike a minimum gap,
+# a manual run during the week does not swallow the next Sunday run, and a late catch-up (22:00) doesn't
+# swallow the next morning's run.
+AUTO_LEAD = timedelta(hours=1)
 
 
-def hours_since_last_run(mode: str) -> float:
-    last = load_state("lastrun").get(mode)
-    return (time.time() - last) / 3600 if last else float("inf")
+def is_due(cal: dict, last: float | None, now: datetime) -> tuple[bool, datetime]:
+    """(due?, most recent scheduled time) for a launchd StartCalendarInterval and the last run (epoch)."""
+    from status import prev_run
+    slot = prev_run(cal, now)
+    return (last is None or datetime.fromtimestamp(last) < slot - AUTO_LEAD), slot
 
 
 def wait_for_docker(seconds: int = 180) -> None:
@@ -82,9 +87,12 @@ def main() -> int:
 
     mode = a.mode or "daily"
     if a.auto and a.command == "patch":
-        since = hours_since_last_run(mode)
-        if since < AUTO_MIN_HOURS[mode]:
-            print(f"{time.strftime('%d.%m. %H:%M')} {mode}: letzter Lauf vor {since:.1f} h — nichts nachzuholen")
+        from status import schedule
+        last = load_state("lastrun").get(mode)
+        due, slot = is_due(schedule(mode), last, datetime.now())
+        if not due:
+            print(f"{time.strftime('%d.%m. %H:%M')} {mode}: Termin {slot:%d.%m. %H:%M} schon erledigt "
+                  f"(letzter Lauf {datetime.fromtimestamp(last):%d.%m. %H:%M}) — nichts nachzuholen")
             return 0
         wait_for_docker()
 

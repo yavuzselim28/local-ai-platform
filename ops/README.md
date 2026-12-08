@@ -18,7 +18,7 @@ work; the local LLM only summarizes and assesses release notes (where a mistake 
 | Agent | File | Job |
 |---|---|---|
 | Health | `agents/health.py` | Docker/K8s, pods (container status + restarts since the last run), disk/swap/RAM, AI stack incl. a real 1-token request to the Daily model and memory (MemPalace), ArgoCD sync, repo, available updates. Changes nothing. |
-| Patch | `agents/patch.py` | **daily:** Homebrew (without Docker Desktop). **weekly:** additionally Docker Desktop, Open WebUI via GitOps (DB backup → commit + push of `charts/open-webui/values.yaml` → ArgoCD rolls out → version check → on failure `git revert` + push), mlx-lm (only while the AI stack is off; test stack + `test_gateway.py --live`, otherwise back), MemPalace (backup every week with the service briefly stopped; update → check service/integrity/search, otherwise roll back version **and** data), ArgoCD/ingress-nginx: patches always, **minor/major versions automatically if the scout gives the green light**, otherwise queued for `ops approve` (rollback to the old version on failure). Every change → `ops/state/changes.jsonl`. Agent commits: `chore: … (Ops-Agent)`. |
+| Patch | `agents/patch.py` | **daily:** Homebrew (without Docker Desktop) and Open WebUI via GitOps (DB backup → commit + push of `charts/open-webui/values.yaml` → ArgoCD rolls out → version check → on failure `git revert` + push; skipped if Kubernetes isn't up). **weekly:** additionally Docker Desktop, mlx-lm (only while the AI stack is off; test stack + `test_gateway.py --live`, otherwise back), MemPalace (backup every week with the service briefly stopped; update → check service/integrity/search, otherwise roll back version **and** data), ArgoCD/ingress-nginx: patches always, **minor/major versions automatically if the scout gives the green light**, otherwise queued for `ops approve` (rollback to the old version on failure). Every change → `ops/state/changes.jsonl`. Agent commits: `chore: … (Ops-Agent)`. |
 | Scout | `agents/scout.py` | Release notes between installed and newest (for jumps: the `.0` release of every minor version + patches of the target version) → security update? Breaking changes? **Does it affect this setup?** (matched against the ingress annotations, ConfigMaps and K8s version in use). Daily model, otherwise keyword search; only model assessments are cached. |
 | Reporter | `agents/reporter.py` | Markdown report `ops/reports/latest.md` + macOS notification; LLM summary only if Daily is already running |
 
@@ -38,10 +38,11 @@ Options: `--no-ai` (no model), `--quiet` (no notification). Exit code 0 ok, 1 wa
 report is still written as `latest.md` + notification). The command output and reports are in German.
 
 ## Missed runs
-launchd starts the runs on schedule **and at every login**, each with `--auto`: a run only happens if the last one
-is older than 12 h (daily) or 5 days (weekly). This catches up runs missed because the Mac was **switched off**
-(launchd only catches up schedules missed during *sleep*) — without double runs (login 9:00 → run; schedule 9:30 →
-skipped). After login a run waits up to 3 min for Docker. `ai-start` does not need to be running.
+launchd starts the runs on schedule **and at every login**, each with `--auto`: a run only happens if none has
+happened since the most recent scheduled time (read from the plist), counting runs up to 1 h before it. This catches
+up runs missed because the Mac was **switched off** (launchd only catches up schedules missed during *sleep*) —
+without double runs (login 9:00 → run; schedule 9:30 → skipped). A manual run during the week does not skip the next
+Sunday run, and a late catch-up (22:00) does not skip the next morning. After login a run waits up to 3 min for Docker. `ai-start` does not need to be running.
 
 ## Major updates: automatic, a human only when needed
 The patch agent applies minor/major versions of ArgoCD and ingress-nginx **automatically** on Sundays if the Daily
