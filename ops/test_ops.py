@@ -497,6 +497,23 @@ class TestPatchModes(unittest.TestCase):
             patch.run, patch.log_change, patch.wait_until = saved
         self.assertTrue(any("upgrade" in c and "docker-desktop" in c for c in calls))
 
+    def test_docker_desktop_skipped_when_sudo_needs_password(self):
+        calls = []
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:2] == ["brew", "outdated"]:
+                return 0, json.dumps({"formulae": [], "casks": [{"name": "docker-desktop"}]})
+            return (1, "sudo: a password is required") if cmd[0] == "sudo" else (0, "")
+        saved = patch.run, patch.log_change
+        patch.run, patch.log_change = fake_run, (lambda *a, **k: None)
+        try:
+            a = patch.PatchAgent("daily")
+            a.brew()
+        finally:
+            patch.run, patch.log_change = saved
+        self.assertFalse(any("upgrade" in c or c[:2] == ["open", "-a"] for c in calls))
+        self.assertEqual(a.r.level, lib.INFO)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

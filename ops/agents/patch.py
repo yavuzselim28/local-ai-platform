@@ -145,6 +145,12 @@ class PatchAgent:
         d = json.loads(out)
         formulae = [f["name"] for f in d.get("formulae", []) if not f.get("pinned")]
         casks = [c["name"] for c in d.get("casks", [])]
+        # The Docker Desktop cask needs sudo (privileged helper). Without a password brew still quits Docker first,
+        # so every pod restarts and the update fails anyway (2026-12-14) → only try when sudo works without asking.
+        if "docker-desktop" in casks and not self.dry_run and run(["sudo", "-n", "true"], timeout=10)[0] != 0:
+            casks.remove("docker-desktop")
+            self.r.add("Brew", "Docker Desktop", INFO, "Update verfügbar, braucht aber dein Passwort — einmal im "
+                       "Terminal: brew upgrade --cask docker-desktop")
         if not formulae and not casks:
             return self.r.add("Brew", "Pakete", OK, "alles aktuell")
         for label, names, flag in (("Formeln", formulae, "--formula"), ("Apps", casks, "--cask")):
@@ -158,7 +164,7 @@ class PatchAgent:
                        "" if rc == 0 else out[-200:])
             self.r.add("Brew", label, OK if rc == 0 else WARN,
                        f"aktualisiert: {', '.join(names)}" if rc == 0 else f"Fehler: {out[-200:]}")
-        if "docker-desktop" in casks and not self.dry_run:
+        if "docker-desktop" in casks and not self.dry_run:   # brew quit Docker — start it even if the update failed
             run(["open", "-a", "Docker"], timeout=30)
             ok = wait_until(k8s_ready, 600, 10)
             self.r.add("Docker", "nach Update", OK if ok else FAIL,
