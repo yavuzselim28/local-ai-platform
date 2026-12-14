@@ -464,7 +464,7 @@ class TestPatchModes(unittest.TestCase):
     def calls(self, k8s=True):
         a = patch.PatchAgent("daily", dry_run=True)
         seen = []
-        for name in ("brew", "openwebui", "kubernetes", "mlxlm", "mempalace"):
+        for name in ("brew", "docker_desktop", "openwebui", "kubernetes", "mlxlm", "mempalace"):
             setattr(a, name, lambda n=name: seen.append(n))
         orig_ready, orig_run = patch.k8s_ready, patch.run
         patch.k8s_ready, patch.run = (lambda: k8s), (lambda *x, **k: (0, ""))
@@ -475,44 +475,43 @@ class TestPatchModes(unittest.TestCase):
         return seen, a.r
 
     def test_daily_runs_everything(self):
-        self.assertEqual(self.calls()[0], ["brew", "openwebui", "kubernetes", "mlxlm", "mempalace"])
+        self.assertEqual(self.calls()[0], ["brew", "docker_desktop", "openwebui", "kubernetes", "mlxlm", "mempalace"])
 
     def test_without_k8s_skips_k8s_parts_as_info(self):
         seen, r = self.calls(k8s=False)
-        self.assertEqual(seen, ["brew", "mlxlm", "mempalace"])
+        self.assertEqual(seen, ["brew", "docker_desktop", "mlxlm", "mempalace"])
         self.assertEqual(r.level, lib.INFO)
 
-    def test_docker_desktop_not_deferred(self):
+    def test_docker_desktop_never_via_brew(self):
+        """2026-12-14: the cask needs sudo; brew quit Docker anyway and every pod restarted."""
         calls = []
         def fake_run(cmd, **kw):
             calls.append(cmd)
             if cmd[:2] == ["brew", "outdated"]:
                 return 0, json.dumps({"formulae": [], "casks": [{"name": "docker-desktop"}]})
             return 0, ""
-        saved = patch.run, patch.log_change, patch.wait_until
-        patch.run, patch.log_change, patch.wait_until = fake_run, (lambda *a, **k: None), (lambda *a, **k: True)
-        try:
-            patch.PatchAgent("daily").brew()
-        finally:
-            patch.run, patch.log_change, patch.wait_until = saved
-        self.assertTrue(any("upgrade" in c and "docker-desktop" in c for c in calls))
-
-    def test_docker_desktop_skipped_when_sudo_needs_password(self):
-        calls = []
-        def fake_run(cmd, **kw):
-            calls.append(cmd)
-            if cmd[:2] == ["brew", "outdated"]:
-                return 0, json.dumps({"formulae": [], "casks": [{"name": "docker-desktop"}]})
-            return (1, "sudo: a password is required") if cmd[0] == "sudo" else (0, "")
         saved = patch.run, patch.log_change
         patch.run, patch.log_change = fake_run, (lambda *a, **k: None)
         try:
-            a = patch.PatchAgent("daily")
-            a.brew()
+            patch.PatchAgent("daily").brew()
         finally:
             patch.run, patch.log_change = saved
-        self.assertFalse(any("upgrade" in c or c[:2] == ["open", "-a"] for c in calls))
-        self.assertEqual(a.r.level, lib.INFO)
+        self.assertFalse(any("upgrade" in c for c in calls))
+
+    def test_docker_desktop_uses_own_updater(self):
+        calls, versions = [], iter([("4.101.0", "4.102.0"), ("4.102.0", "")])
+        saved = patch.run, patch.log_change, patch.docker_desktop_update, patch.k8s_ready, patch.wait_until
+        patch.run = lambda cmd, **kw: (calls.append(cmd), (0, ""))[1]
+        patch.log_change, patch.k8s_ready = (lambda *a, **k: None), (lambda: True)
+        patch.docker_desktop_update = lambda: next(versions)
+        patch.wait_until = lambda check, *a, **k: check()
+        try:
+            a = patch.PatchAgent("daily")
+            a.docker_desktop()
+        finally:
+            patch.run, patch.log_change, patch.docker_desktop_update, patch.k8s_ready, patch.wait_until = saved
+        self.assertIn(["docker", "desktop", "update", "--quiet"], calls)
+        self.assertEqual(a.r.level, lib.OK)
 
 
 if __name__ == "__main__":

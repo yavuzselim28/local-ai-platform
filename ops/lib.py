@@ -275,3 +275,15 @@ def notify(title: str, message: str, subtitle: str = "") -> None:
     if subtitle:
         script += f' subtitle "{esc(subtitle)}"'
     run(["osascript", "-e", script], timeout=10)
+
+
+def docker_desktop_update() -> tuple[str, str]:
+    """(installed, available) Docker Desktop version via its own CLI; available is "" if up to date/unknown.
+
+    Not via brew: the cask needs sudo (privileged helper), the built-in updater does not."""
+    rc, out = run(["docker", "version", "--format", "{{.Server.Platform.Name}}"], timeout=20)
+    m = re.search(r"Docker Desktop ([\d.]+)", out) if rc == 0 else None
+    installed = m.group(1) if m else ""
+    rc, out = run(["docker", "desktop", "update", "--check-only"], timeout=60)
+    m = re.search(r"Docker Desktop ([\d.]+) is available", out) if rc == 0 else None
+    return installed, (m.group(1) if m and installed and m.group(1) != installed else "")

@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 import shutil
 
-from lib import (ARGO_APPS, WEBUI_APP, WEBUI_NS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, OK, WARN, REPO_DIR, Result, Update, argo_app, http_json,
+from lib import (ARGO_APPS, WEBUI_APP, WEBUI_NS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, OK, WARN, REPO_DIR, Result, Update, argo_app, docker_desktop_update, http_json,
                  http_status, load_state, run, save_state, version_kind)
 
 DISK_WARN_GB, DISK_FAIL_GB = 50, 15
@@ -224,9 +224,12 @@ def check_updates(r: Result, k8s_ok: bool) -> None:
         d = json.loads(out)
         for f in d.get("formulae", []):
             _add_update(r, f"brew: {f['name']}", f["installed_versions"][-1], f["current_version"])
-        for c in d.get("casks", []):
+        for c in [c for c in d.get("casks", []) if c["name"] != "docker-desktop"]:   # see below
             _add_update(r, f"brew cask: {c['name']}", c["installed_versions"][-1] if isinstance(c["installed_versions"], list)
                         else str(c["installed_versions"]), c["current_version"])
+    current, latest = docker_desktop_update()   # its own updater, brew's record of it can be stale
+    if latest:
+        _add_update(r, "Docker Desktop", current, latest)
     rc, cur = run([str(__import__("pathlib").Path.home() / ".local/pipx/venvs/mlx-lm/bin/python"), "-c",
                    "import mlx_lm; print(mlx_lm.__version__)"], timeout=30)
     pypi = http_json("https://pypi.org/pypi/mlx-lm/json")

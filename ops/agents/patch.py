@@ -1,7 +1,7 @@
 """Patch agent: applies updates — per component: check → back up → update → verify → roll back if needed.
 
 One run (daily) updates everything:
-  brew formulae and casks (incl. Docker Desktop — afterwards Docker/Kubernetes are started and awaited),
+  brew formulae and casks, Docker Desktop (its own updater, no sudo; then waits for Docker/Kubernetes),
   Open WebUI (GitOps: DB backup → commit → ArgoCD → verify, else git revert) if Kubernetes is up,
   mlx-lm, MemPalace (always with backup), ArgoCD and ingress-nginx:
   patches always; minor/major versions automatically if the scout (model) read the release notes
@@ -26,7 +26,7 @@ from pathlib import Path
 
 from lib import (WEBUI_APP, WEBUI_NS, ENV, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
                  WARN, REPO_DIR, STATE_DIR, WEBUI_VALUES, Result, Update, argo_app, argo_refresh, gitops_push,
-                 gitops_revert, http_json, http_status, load_state, log_change, run, save_state, version_kind)
+                 gitops_revert, docker_desktop_update, http_json, http_status, load_state, log_change, run, save_state, version_kind)
 from agents.health import _gh_releases, _image_tag
 from agents.scout import CACHE_VERSION, assess, auto_ok, model_ready
 
@@ -145,12 +145,9 @@ class PatchAgent:
         d = json.loads(out)
         formulae = [f["name"] for f in d.get("formulae", []) if not f.get("pinned")]
         casks = [c["name"] for c in d.get("casks", [])]
-        # The Docker Desktop cask needs sudo (privileged helper). Without a password brew still quits Docker first,
-        # so every pod restarts and the update fails anyway (2026-12-14) → only try when sudo works without asking.
-        if "docker-desktop" in casks and not self.dry_run and run(["sudo", "-n", "true"], timeout=10)[0] != 0:
-            casks.remove("docker-desktop")
-            self.r.add("Brew", "Docker Desktop", INFO, "Update verfügbar, braucht aber dein Passwort — einmal im "
-                       "Terminal: brew upgrade --cask docker-desktop")
+        # Docker Desktop: never via brew — the cask needs sudo, and without a password brew still quits Docker first,
+        # so every pod restarted and the update failed anyway (2026-12-14). docker_desktop() uses its own updater.
+        casks = [c for c in casks if c != "docker-desktop"]
         if not formulae and not casks:
             return self.r.add("Brew", "Pakete", OK, "alles aktuell")
         for label, names, flag in (("Formeln", formulae, "--formula"), ("Apps", casks, "--cask")):
@@ -164,11 +161,28 @@ class PatchAgent:
                        "" if rc == 0 else out[-200:])
             self.r.add("Brew", label, OK if rc == 0 else WARN,
                        f"aktualisiert: {', '.join(names)}" if rc == 0 else f"Fehler: {out[-200:]}")
-        if "docker-desktop" in casks and not self.dry_run:   # brew quit Docker — start it even if the update failed
+
+    # ── Docker Desktop ────────────────────────────────────────
+    def docker_desktop(self) -> None:
+        """Built-in updater (no sudo); Docker restarts → wait for the new version and Kubernetes."""
+        current, latest = docker_desktop_update()
+        if not current:
+            return self.r.add("Docker Desktop", "Version", INFO, "läuft nicht — Update-Prüfung übersprungen")
+        if not latest:
+            return self.r.add("Docker Desktop", "Version", OK, f"aktuell ({current})")
+        self.act(f"Docker Desktop {current} → {latest} (eigener Updater, Docker startet neu)")
+        if self.dry_run:
+            return
+        rc, out = run(["docker", "desktop", "update", "--quiet"], timeout=1800)
+        ok = rc == 0 and wait_until(lambda: docker_desktop_update()[0] == latest and k8s_ready(), 900, 15)
+        if not k8s_ready():   # e.g. the updater failed after quitting Docker
             run(["open", "-a", "Docker"], timeout=30)
-            ok = wait_until(k8s_ready, 600, 10)
-            self.r.add("Docker", "nach Update", OK if ok else FAIL,
-                       "Docker + Kubernetes wieder bereit" if ok else "Kubernetes nach Docker-Update nicht bereit")
+            wait_until(k8s_ready, 600, 10)
+        log_change("Docker Desktop", current, latest, "auto", "ok" if ok else "fehlgeschlagen", "" if ok else out[-200:])
+        self.r.add("Docker Desktop", "Update", OK if ok else WARN,
+                   f"{current} → {latest}, Docker + Kubernetes wieder bereit" if ok else
+                   f"Update auf {latest} fehlgeschlagen (Kubernetes {'bereit' if k8s_ready() else 'NICHT bereit'}): "
+                   f"{out[-150:]}")
 
     # ── Open WebUI ────────────────────────────────────────────
     def backup_webui_db(self) -> Path | None:
@@ -490,6 +504,7 @@ class PatchAgent:
     # ── Flow ──────────────────────────────────────────────────
     def run(self) -> Result:
         self.brew()
+        self.docker_desktop()
         if not k8s_ready():   # Docker Desktop not running: try again on the next run
             self.r.add("Kubernetes", "API", INFO, "nicht bereit — Open WebUI/Kubernetes-Updates übersprungen")
         else:
