@@ -3,7 +3,7 @@
 #   ./memory/install.sh            installieren / aktualisieren
 #   ./memory/install.sh --remove   Dienst entfernen (Palast-Daten in ~/.mempalace bleiben)
 set -euo pipefail
-VERSION="3.12.0"                                   # Updates macht der Patch-Agent (sonntags) mit Test + Rollback
+VERSION="3.12.0"                                   # Updates macht der Patch-Agent (täglich) mit Test + Rollback
 PYTHON="/opt/homebrew/opt/python@3.13/bin/python3.13"   # 3.15 hat noch nicht alle Wheels (onnxruntime …)
 LABEL="com.yavuz.mempalace"
 DIR="$(cd "$(dirname "$0")" && pwd)"

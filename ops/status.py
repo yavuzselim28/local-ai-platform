@@ -37,7 +37,7 @@ def prev_run(cal: dict, now: datetime) -> datetime:
 
 
 def schedule(kind: str) -> dict:
-    """StartCalendarInterval of the launchd job ops-<kind> (daily/weekly)."""
+    """StartCalendarInterval of the launchd job ops-<kind>."""
     plist = OPS_DIR / "launchd" / f"com.yavuz.ops-{kind}.plist"
     return plistlib.loads(plist.read_bytes()).get("StartCalendarInterval", {})
 
@@ -92,8 +92,7 @@ def latest_report() -> list[str]:
 def show() -> None:
     print(f"{B}🛠  Ops-Team{R}\n")
     print(f"{B}Zeitpläne{R}")
-    for kind in ("daily", "weekly"):
-        print(job_info(kind))
+    print(job_info("daily"))
     print(f"\n{B}Neuester Bericht{R} {D}({REPORT_DIR / 'latest.md'}){R}")
     print("\n".join(latest_report()))
     reports = sorted((p for p in REPORT_DIR.glob("20*.md")), reverse=True)[:5]

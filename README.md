@@ -206,7 +206,7 @@ LaunchAgent on loopback only and stores every exchange verbatim (wing `chats`, r
 - Inspect and clean up with `ai-memory` (`scripts/memory_cli.py`): overview, `list`, `search "…"`, `show ID`,
   `delete ID`, `forget "topic"` (pick matches by number), `clear` (everything, backup first),
   `purge` (rebuilds the palace so traces of deleted memories are gone from disk too).
-  Backups: weekly by the patch agent (`~/Backups/mempalace-*.tar.gz`).
+  Backups: on every (daily) run of the patch agent (`~/Backups/mempalace-*.tar.gz`).
 
 ### Web Search (SearXNG)
 SearXNG runs in the cluster (`k8s/searxng.yaml`, namespace `search`, only reachable inside the cluster).
@@ -224,13 +224,13 @@ Port 8443, not 443: Docker Desktop binds `*:443` for the ingress-nginx LoadBalan
 ## Ops Agents
 
 A small "ops team" keeps the local setup patched and healthy. Fixed, tested procedures do the work;
-the local LLM only summarizes. Scheduled via launchd (daily 9:30, weekly Sunday 10:00, and on login
+the local LLM only summarizes. Scheduled via launchd (daily 9:30, and on login
 to catch up runs missed while the Mac was off).
 
 | Agent | Task |
 |-------|------|
 | Health | Docker/K8s, pod restarts, disk/swap/RAM, AI stack incl. memory, repo state, available updates — read-only |
-| Patch | Daily: Homebrew, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`). Weekly: Docker Desktop, mlx-lm (tested via test stack), MemPalace (backup every week; update → check → rollback of version and data), ArgoCD/ingress-nginx: patches always, minor/major versions automatically when the scout finds nothing affecting this setup, otherwise queued for `ops approve` (y/n) — all with rollback |
+| Patch | One daily run: Homebrew incl. Docker Desktop, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`), mlx-lm (tested via test stack), MemPalace (backup every run; update → check → rollback of version and data), ArgoCD/ingress-nginx: patches always, minor/major versions automatically when the scout finds nothing affecting this setup, otherwise queued for `ops approve` (y/n) — all with rollback |
 | Scout | Reads release notes between installed and latest version with the local model: security fixes, breaking changes, and whether they affect the configuration actually in use |
 | Reporter | Markdown report + macOS notification |
 
@@ -238,8 +238,8 @@ to catch up runs missed while the Mac was off).
 ops status                                   # overview (also: ops-status)
 ai-report                                    # what the agents did since you last looked + latest report
 ops approve                                  # review queued major updates, approve with y/n
-ops patch --weekly --dry-run                 # what Sunday's run would do
-./ops/install-launchd.sh                     # install schedules
+ops patch --dry-run                          # what the daily run would do
+./ops/install-launchd.sh                     # install the schedule
 ```
 
 Details: [ops/README.md](ops/README.md)

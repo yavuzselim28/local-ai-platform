@@ -116,7 +116,7 @@ class TestMemPalacePatch(unittest.TestCase):
         def fake_ok():   # healthy, unless the new version is installed (and not rolled back) and is meant to fail
             installed = [c[-1] for c in self.commands if c[0] == "pipx"]
             return (healthy_after_update or not installed or installed[-1] == "mempalace==3.12.0"), "detail"
-        a = patch.PatchAgent("weekly")
+        a = patch.PatchAgent("daily")
         a._mempalace_ok = fake_ok
         return a
 
@@ -305,7 +305,7 @@ class TestK8sUpdates(unittest.TestCase):
     def agent(self, assessment, apply_ok=True, current="v1.12.7"):
         patch.k8s_versions = lambda name: (current, ["v1.15.1", "v1.15.0", "v1.12.8", "v1.12.7"])
         patch.assess = lambda u: assessment
-        a = patch.PatchAgent("weekly")
+        a = patch.PatchAgent("daily")
         def fake_apply(name, cur, target, trigger, ass=None):
             self.applied.append((cur, target, trigger))
             return apply_ok
@@ -456,36 +456,46 @@ class TestAutoSchedule(unittest.TestCase):
 
     def test_plists_have_schedules(self):
         from status import schedule
-        self.assertEqual(schedule("weekly"), self.WEEKLY)
         self.assertEqual(schedule("daily"), self.DAILY)
 
 
 class TestPatchModes(unittest.TestCase):
-    """Open WebUI runs daily; the weekly-only components only on Sunday."""
-    def calls(self, mode, k8s=True):
-        a = patch.PatchAgent(mode, dry_run=True)
+    """One daily run updates everything (no separate Sunday run since 2026-12-14)."""
+    def calls(self, k8s=True):
+        a = patch.PatchAgent("daily", dry_run=True)
         seen = []
         for name in ("brew", "openwebui", "kubernetes", "mlxlm", "mempalace"):
             setattr(a, name, lambda n=name: seen.append(n))
         orig_ready, orig_run = patch.k8s_ready, patch.run
         patch.k8s_ready, patch.run = (lambda: k8s), (lambda *x, **k: (0, ""))
-        orig_wait, patch.wait_until = patch.wait_until, (lambda *x, **k: False)
         try:
             a.run()
         finally:
-            patch.k8s_ready, patch.run, patch.wait_until = orig_ready, orig_run, orig_wait
+            patch.k8s_ready, patch.run = orig_ready, orig_run
         return seen, a.r
 
-    def test_daily_updates_webui(self):
-        self.assertEqual(self.calls("daily")[0], ["brew", "openwebui"])
+    def test_daily_runs_everything(self):
+        self.assertEqual(self.calls()[0], ["brew", "openwebui", "kubernetes", "mlxlm", "mempalace"])
 
-    def test_weekly_runs_everything(self):
-        self.assertEqual(self.calls("weekly")[0], ["brew", "openwebui", "kubernetes", "mlxlm", "mempalace"])
-
-    def test_daily_without_k8s_is_only_info(self):
-        seen, r = self.calls("daily", k8s=False)
-        self.assertEqual(seen, ["brew"])
+    def test_without_k8s_skips_k8s_parts_as_info(self):
+        seen, r = self.calls(k8s=False)
+        self.assertEqual(seen, ["brew", "mlxlm", "mempalace"])
         self.assertEqual(r.level, lib.INFO)
+
+    def test_docker_desktop_not_deferred(self):
+        calls = []
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:2] == ["brew", "outdated"]:
+                return 0, json.dumps({"formulae": [], "casks": [{"name": "docker-desktop"}]})
+            return 0, ""
+        saved = patch.run, patch.log_change, patch.wait_until
+        patch.run, patch.log_change, patch.wait_until = fake_run, (lambda *a, **k: None), (lambda *a, **k: True)
+        try:
+            patch.PatchAgent("daily").brew()
+        finally:
+            patch.run, patch.log_change, patch.wait_until = saved
+        self.assertTrue(any("upgrade" in c and "docker-desktop" in c for c in calls))
 
 
 if __name__ == "__main__":

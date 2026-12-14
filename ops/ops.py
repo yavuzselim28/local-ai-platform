@@ -8,12 +8,12 @@
   python3 ops/ops.py health              # Zustand + verfügbare Updates prüfen, Bericht + Benachrichtigung
   python3 ops/ops.py health --no-ai      # ohne KI-Zusammenfassung
   python3 ops/ops.py health --quiet      # ohne macOS-Benachrichtigung (nur Bericht)
-  python3 ops/ops.py patch --daily       # Brew-Updates (ohne Docker Desktop) + Open WebUI, danach Health-Check
-  python3 ops/ops.py patch --weekly      # zusätzlich Docker Desktop, mlx-lm, MemPalace, K8s-Patches
-  python3 ops/ops.py patch --weekly --dry-run   # nur anzeigen, was passieren würde
+  python3 ops/ops.py patch               # alles aktualisieren: Brew (inkl. Docker Desktop), Open WebUI, ArgoCD,
+                                         # ingress-nginx, mlx-lm, MemPalace — danach Health-Check
+  python3 ops/ops.py patch --dry-run     # nur anzeigen, was passieren würde
   … --auto                               # (launchd) nur laufen, wenn seit dem letzten Termin noch keiner lief
 
-launchd startet die Läufe zum Termin UND bei jeder Anmeldung, jeweils mit --auto: so werden Läufe
+launchd startet den Lauf täglich um 9:30 UND bei jeder Anmeldung, jeweils mit --auto: so werden Läufe
 nachgeholt, die verpasst wurden, weil der Mac ausgeschaltet war — ohne doppelt zu laufen.
 
 Berichte: ops/reports/ (latest.md = neuester). Zustand: ops/state/. Beides nicht im Git.
@@ -39,8 +39,7 @@ from agents.scout import run_scout            # noqa: E402
 
 # --auto: a run is due if none happened since the most recent scheduled time (launchd plist). A run up to
 # AUTO_LEAD before it counts as done (catch-up at login 9:00 → the 9:30 run is skipped). Unlike a minimum gap,
-# a manual run during the week does not swallow the next Sunday run, and a late catch-up (22:00) doesn't
-# swallow the next morning's run.
+# a late catch-up (22:00) doesn't swallow the next morning's run.
 AUTO_LEAD = timedelta(hours=1)
 
 
@@ -63,9 +62,7 @@ def wait_for_docker(seconds: int = 180) -> None:
 def main() -> int:
     p = argparse.ArgumentParser(prog="ops", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", nargs="?", default="status", choices=["status", "health", "patch", "approve", "report"])
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--daily", action="store_const", const="daily", dest="mode")
-    mode.add_argument("--weekly", action="store_const", const="weekly", dest="mode")
+    p.add_argument("--daily", action="store_true", help=argparse.SUPPRESS)   # old flag, same as plain "patch"
     p.add_argument("--dry-run", action="store_true", help="nur anzeigen, was der Patch-Agent tun würde")
     p.add_argument("--no-ai", action="store_true", help="ohne KI-Zusammenfassung")
     p.add_argument("--quiet", action="store_true", help="ohne macOS-Benachrichtigung")
@@ -86,7 +83,7 @@ def main() -> int:
     if a.command == "approve":
         return approve(a)
 
-    mode = a.mode or "daily"
+    mode = "daily"
     if a.auto and a.command == "patch":
         from status import schedule
         last = load_state("lastrun").get(mode)
@@ -99,9 +96,9 @@ def main() -> int:
 
     with Lock():
         if a.command == "patch":
-            results = [PatchAgent(a.mode or "daily", dry_run=a.dry_run).run(),
+            results = [PatchAgent(mode, dry_run=a.dry_run).run(),
                        run_health(with_updates=True)]   # state after the updates
-            name = f"patch-{a.mode or 'daily'}" + ("-dryrun" if a.dry_run else "")
+            name = "patch" + ("-dryrun" if a.dry_run else "")
         else:
             results = [run_health(with_updates=not a.no_updates)]
             name = "health"

@@ -16,7 +16,6 @@
 		<string>/opt/homebrew/bin/python3</string>
 		<string>/Users/yavuztopcu/mac-setup/ops/ops.py</string>
 		<string>patch</string>
-		<string>--daily</string>
 		<string>--auto</string>
 	</array>
 	<key>RunAtLoad</key>

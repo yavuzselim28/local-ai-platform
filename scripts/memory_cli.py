@@ -214,7 +214,7 @@ def cmd_purge(a):
         return print("Abgebrochen.")
     drop_backups = bool(backups) and confirm(
         f"Auch die {len(backups)} alten Backups in ~/Backups löschen? Sie enthalten frühere Stände "
-        "(danach gibt es bis Sonntag kein Backup).", "ja")
+        "(danach gibt es bis zum nächsten Ops-Lauf kein Backup).", "ja")
     palace = PALACE_DB.parent
     before = {p.name for p in palace.parent.glob("palace.pre-rebuild-*")}
     service_stop()

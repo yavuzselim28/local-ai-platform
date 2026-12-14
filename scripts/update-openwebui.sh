@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # update-openwebui — Open WebUI auf die neueste Version bringen, per GitOps:
 # Version in charts/open-webui/values.yaml setzen → commit + push → ArgoCD rollt aus → warten, bis sie läuft.
-# Ohne DB-Backup und ohne automatischen Rollback — das macht sonntags der Patch-Agent (ops patch --weekly).
+# Ohne DB-Backup und ohne automatischen Rollback — das macht täglich der Patch-Agent (ops patch).
 # Zurück auf die alte Version: git revert <commit> && git push  (ArgoCD spielt den alten Stand ein).
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 set -euo pipefail

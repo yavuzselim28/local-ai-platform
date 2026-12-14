@@ -1,13 +1,12 @@
 """Patch agent: applies updates — per component: check → back up → update → verify → roll back if needed.
 
-Modes:
-  daily   brew formulae and casks (without Docker Desktop — its update restarts Docker/Kubernetes),
-          Open WebUI (GitOps: DB backup → commit → ArgoCD → verify, else git revert) if Kubernetes is up
-  weekly  additionally Docker Desktop, mlx-lm,
-          MemPalace (always with backup), ArgoCD and ingress-nginx:
-          patches always; minor/major versions automatically if the scout (model) read the release notes
-          and nothing affects this setup — otherwise queued for "ops approve" (a human decides with y/n).
-          If the model isn't running, it is started briefly for the assessment.
+One run (daily) updates everything:
+  brew formulae and casks (incl. Docker Desktop — afterwards Docker/Kubernetes are started and awaited),
+  Open WebUI (GitOps: DB backup → commit → ArgoCD → verify, else git revert) if Kubernetes is up,
+  mlx-lm, MemPalace (always with backup), ArgoCD and ingress-nginx:
+  patches always; minor/major versions automatically if the scout (model) read the release notes
+  and nothing affects this setup — otherwise queued for "ops approve" (a human decides with y/n).
+  If the model isn't running, it is started briefly for the assessment.
 
 Every applied (or rolled back) change ends up in ops/state/changes.jsonl (ai-report --changes).
 dry_run=True only shows what would happen.
@@ -146,10 +145,6 @@ class PatchAgent:
         d = json.loads(out)
         formulae = [f["name"] for f in d.get("formulae", []) if not f.get("pinned")]
         casks = [c["name"] for c in d.get("casks", [])]
-        deferred = [c for c in casks if c == "docker-desktop" and self.mode != "weekly"]
-        casks = [c for c in casks if c not in deferred]
-        if deferred:
-            self.r.add("Brew", "Docker Desktop", INFO, "Update verfügbar — wird sonntags eingespielt (startet Docker neu)")
         if not formulae and not casks:
             return self.r.add("Brew", "Pakete", OK, "alles aktuell")
         for label, names, flag in (("Formeln", formulae, "--formula"), ("Apps", casks, "--cask")):
@@ -489,18 +484,11 @@ class PatchAgent:
     # ── Flow ──────────────────────────────────────────────────
     def run(self) -> Result:
         self.brew()
-        weekly = self.mode == "weekly"
-        if weekly and not k8s_ready():  # e.g. Sunday morning: Docker Desktop not started yet
-            run(["open", "-a", "Docker"], timeout=30)
-            wait_until(k8s_ready, 300, 10)
-        if not k8s_ready():
-            self.r.add("Kubernetes", "API", FAIL if weekly else INFO,
-                       "nicht bereit — Open WebUI" + ("/Kubernetes" if weekly else "") + "-Updates übersprungen")
+        if not k8s_ready():   # Docker Desktop not running: try again on the next run
+            self.r.add("Kubernetes", "API", INFO, "nicht bereit — Open WebUI/Kubernetes-Updates übersprungen")
         else:
             self.openwebui()
-            if weekly:
-                self.kubernetes()
-        if weekly:
-            self.mlxlm()
-            self.mempalace()
+            self.kubernetes()
+        self.mlxlm()
+        self.mempalace()
         return self.r
