@@ -132,6 +132,11 @@ class PatchAgent:
     # ── Brew ──────────────────────────────────────────────────
     def brew(self) -> None:
         if not self.dry_run:
+            # Upgrades below run with HOMEBREW_NO_INSTALL_CLEANUP: otherwise brew deletes the old Cellar version
+            # of python@3.x while this very process runs on it (crash of 2026-12-10: "unknown encoding: idna",
+            # no report for 4 days). The old versions are removed here instead, one run later, when this
+            # process already runs on the new interpreter.
+            run(["brew", "cleanup"], timeout=600)
             rc, out = run(["brew", "update", "--quiet"], timeout=600)
             if rc != 0:
                 return self.r.add("Brew", "update", WARN, f"brew update fehlgeschlagen: {out[-150:]}")
@@ -153,7 +158,7 @@ class PatchAgent:
             self.act(f"brew upgrade {flag} {' '.join(names)}")
             if self.dry_run:
                 continue
-            rc, out = run(["brew", "upgrade", flag, *names], timeout=1800)
+            rc, out = run(["env", "HOMEBREW_NO_INSTALL_CLEANUP=1", "brew", "upgrade", flag, *names], timeout=1800)
             log_change(f"Brew ({label})", "", ", ".join(names), "auto", "ok" if rc == 0 else "fehlgeschlagen",
                        "" if rc == 0 else out[-200:])
             self.r.add("Brew", label, OK if rc == 0 else WARN,

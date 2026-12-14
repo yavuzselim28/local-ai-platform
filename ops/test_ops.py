@@ -204,6 +204,24 @@ class TestRobustness(unittest.TestCase):
         rc, out = lib.run("echo kaputt >&2; exit 3", stderr=False)
         self.assertEqual((rc, out), (3, "kaputt"))
 
+    def test_brew_upgrade_keeps_running_interpreter(self):
+        """Crash of 2026-12-10: brew upgraded python@3.15 and deleted the Cellar this process ran from."""
+        calls = []
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if cmd[:2] == ["brew", "outdated"]:
+                return 0, json.dumps({"formulae": [{"name": "python@3.15"}], "casks": []})
+            return 0, ""
+        saved_run, saved_log = patch.run, patch.log_change
+        patch.run, patch.log_change = fake_run, lambda *a, **k: None
+        try:
+            patch.PatchAgent("daily").brew()
+        finally:
+            patch.run, patch.log_change = saved_run, saved_log
+        upgrade = next(c for c in calls if "upgrade" in c)
+        self.assertIn("HOMEBREW_NO_INSTALL_CLEANUP=1", upgrade)
+        self.assertLess(calls.index(["brew", "cleanup"]), calls.index(upgrade))
+
     def test_crashing_check_becomes_warning(self):
         names = ("check_docker_k8s", "check_memory_disk", "check_ai_stack", "check_repo")
         saved = {n: getattr(health, n) for n in names}

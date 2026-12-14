@@ -27,6 +27,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import time                                    # noqa: E402
+import traceback                               # noqa: E402 — imported up front: a crash can come from a vanished stdlib
 from datetime import datetime, timedelta       # noqa: E402
 from lib import (FAIL, LEVEL_ORDER, REPORT_DIR, WARN, Lock, load_state, notify, pending_approvals,  # noqa: E402
                  run, save_state)
@@ -170,7 +171,6 @@ EXIT_CRASH = 3
 
 def crash_report(argv: list[str]) -> str:
     """Write a report even on a crash — otherwise latest.md silently shows the old state."""
-    import traceback
     stamp = time.strftime("%Y-%m-%d_%H%M")
     md = (f"# Ops-Bericht {time.strftime('%d.%m.%Y %H:%M')} — 💥 ABGESTÜRZT\n\n"
           f"Befehl: `ops {' '.join(argv)}`\n\n"
@@ -187,7 +187,6 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception:  # noqa: BLE001
-        import traceback
         traceback.print_exc()
         try:
             path = crash_report(sys.argv[1:])
