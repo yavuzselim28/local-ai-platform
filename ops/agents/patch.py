@@ -502,6 +502,15 @@ class PatchAgent:
         return ok
 
     # ── Flow ──────────────────────────────────────────────────
+    # ── Secrets ───────────────────────────────────────────────
+    def rotation(self) -> None:
+        """Gateway key older than ROTATE_AFTER_DAYS → rotate without downtime (agents/rotate.py)."""
+        from agents.rotate import COMPONENT, Rotator
+        try:
+            Rotator(self.r, dry_run=self.dry_run).run_if_due()
+        except Exception as e:   # a rotation bug must not cost the rest of the run its report
+            self.r.add("Secrets", COMPONENT, FAIL, f"Rotations-Agent abgestürzt: {type(e).__name__}: {e}")
+
     def run(self) -> Result:
         self.brew()
         self.docker_desktop()
@@ -510,6 +519,7 @@ class PatchAgent:
         else:
             self.openwebui()
             self.kubernetes()
+            self.rotation()
         self.mlxlm()
         self.mempalace()
         return self.r

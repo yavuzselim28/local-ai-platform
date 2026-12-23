@@ -1,0 +1,68 @@
+"""API keys the gateway accepts (config.gateway_key*). Standard library only.
+
+The key file holds one key per line; the first is the current one (what local clients send), further lines are
+also accepted. That lets a rotation switch keys without downtime (ops/agents/rotate.py): new + old are valid
+while Open WebUI moves over, then only the new one. The file is re-read when it changes, so no restart is needed.
+No file (or an empty one) means no key is demanded — only for a single-user box, see README.
+"""
+from __future__ import annotations
+
+import hmac
+import logging
+import os
+import threading
+
+log = logging.getLogger("gateway.auth")
+
+
+def parse_keys(text: str) -> tuple[str, ...]:
+    """Keys from the file content: one per line, blank lines and # comments ignored, order kept."""
+    return tuple(line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+
+
+class KeyRing:
+    """Valid keys, either fixed (static, e.g. QWEN_GATEWAY_KEY) or from a file that is re-read on change."""
+
+    def __init__(self, path: str | None = None, static: tuple[str, ...] = ()):
+        self.path, self.static = path, tuple(k for k in static if k)
+        self._lock = threading.Lock()
+        self._stamp: tuple[int, int] | None = None   # (mtime_ns, size) of the file content in _keys
+        self._keys: tuple[str, ...] = ()
+
+    def keys(self) -> tuple[str, ...]:
+        if self.static or not self.path:
+            return self.static
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            stamp = None
+        except OSError as e:          # unreadable: keep the last known keys rather than opening up
+            log.warning("Schlüsseldatei nicht lesbar (%s) — behalte die bisherigen Schlüssel", e)
+            return self._keys
+        else:
+            stamp = (st.st_mtime_ns, st.st_size)
+        with self._lock:
+            if stamp != self._stamp:
+                if stamp is None:
+                    keys: tuple[str, ...] = ()
+                else:
+                    try:
+                        with open(self.path) as f:
+                            keys = parse_keys(f.read())
+                    except OSError as e:
+                        log.warning("Schlüsseldatei nicht lesbar (%s) — behalte die bisherigen Schlüssel", e)
+                        return self._keys
+                if keys != self._keys:
+                    log.info("Gateway-Schlüssel neu geladen: %d gültig%s", len(keys),
+                             "" if keys else " — Gateway ohne Schlüssel")
+                self._stamp, self._keys = stamp, keys
+            return self._keys
+
+    @property
+    def required(self) -> bool:
+        return bool(self.keys())
+
+    def valid(self, given: str) -> bool:
+        """Constant-time comparison against every valid key (no early exit that leaks which one matched)."""
+        given_b = given.encode()
+        return any([hmac.compare_digest(given_b, k.encode()) for k in self.keys()])

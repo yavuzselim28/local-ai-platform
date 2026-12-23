@@ -233,7 +233,7 @@ def log_change(component: str, current: str, target: str, trigger: str, result: 
                assessment: dict | None = None) -> None:
     """Every change an agent applies (or attempts) as one JSON line in ops/state/changes.jsonl.
 
-    trigger: "auto" | "freigegeben";  result: "ok" | "zurückgerollt" | "fehlgeschlagen"."""
+    trigger: "auto" | "freigegeben" | "manuell";  result: "ok" | "zurückgerollt" | "fehlgeschlagen"."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     entry = {"time": datetime.now().isoformat(timespec="seconds"), "component": component, "from": current,
              "to": target, "trigger": trigger, "result": result, "detail": detail[:300]}

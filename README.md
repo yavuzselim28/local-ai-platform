@@ -207,12 +207,13 @@ unless search results are already in the conversation. Measured: easy questions 
 The coder only gets research tools (web search, fetch URL, uploaded files) out of Open WebUI's ~39 built-in tools.
 Statistics per request (routing, time to first token, thinking, triage decisions): `ai-stats`.
 
-**API key (optional).** Without a key the gateway is open, which is fine on a single-user Mac: it only listens on
-127.0.0.1 and the loopback alias. On a box shared by several people, put a key in
-`~/Library/Application Support/ai-gateway/api-key` (or `QWEN_GATEWAY_KEY`) and restart the gateway: every request
-except `/health` then needs `Authorization: Bearer <key>` (Open WebUI's OCR sends `token <key>`), otherwise 401.
-ai-chat, the ops agents and the live tests read the same file. In the cluster the key comes from a secret
-(`openWebui.gatewayKeySecret` in the chart, used as `$(GATEWAY_KEY)`), never from git.
+**API key.** Every request except `/health` needs `Authorization: Bearer <key>` (Open WebUI's OCR sends
+`token <key>`), otherwise 401 — so the user header for per-user memory can be trusted. The key file
+`~/Library/Application Support/ai-gateway/api-key` holds one key per line (first = current, all accepted) and is
+re-read on change, no restart. ai-chat, the ops agents and the live tests send its first line; Open WebUI gets the
+key from the SOPS secret (`openWebui.gatewayKeySecret`, `$(GATEWAY_KEY)`) and stores it in its database. Without a
+key file the gateway is open (single-user Mac only). **Rotation:** automatically every 90 days or `ops rotate`,
+without downtime — [docs/runbooks/secret-rotation.md](docs/runbooks/secret-rotation.md).
 
 ### Memory (MemPalace, :8765)
 
@@ -262,6 +263,7 @@ to catch up runs missed while the Mac was off).
 |-------|------|
 | Health | Docker/K8s, pod restarts, disk/swap/RAM, AI stack incl. memory, repo state, available updates — read-only |
 | Patch | One daily run: Homebrew incl. Docker Desktop, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`), mlx-lm (tested via test stack), MemPalace (backup every run; update → check → rollback of version and data), ArgoCD/ingress-nginx: patches always, minor/major versions automatically when the scout finds nothing affecting this setup, otherwise queued for `ops approve` (y/n) — all with rollback |
+| Rotation | Gateway API key: every 90 days in the patch run or `ops rotate`, without downtime (key file new+old → SOPS commit → ArgoCD → Open WebUI admin API → chat check → old key rejected), rollback on every step, only fingerprints in reports |
 | Scout | Reads release notes between installed and latest version with the local model: security fixes, breaking changes, and whether they affect the configuration actually in use |
 | Reporter | Markdown report + macOS notification |
 

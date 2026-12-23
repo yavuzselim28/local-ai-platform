@@ -1,0 +1,402 @@
+"""Rotation agent: replaces the gateway API key without downtime, every ROTATE_AFTER_DAYS or on demand (ops rotate).
+
+The key is used in four places; the order below keeps every chat working at every moment, and each step that
+fails undoes the ones before it:
+
+  1. key file (~/Library/Application Support/ai-gateway/api-key): "new\\nold" — the gateway accepts both
+     (re-read on change, scripts/gateway/auth.py), local clients already send the new one
+  2. git: secrets/gateway-key.enc.yaml re-encrypted with SOPS (public keys only, no passphrase) → commit + push
+  3. cluster: ArgoCD app "secrets" syncs the secret (checked; Open WebUI only reads it on a fresh database)
+  4. Open WebUI: connection to the gateway + OCR token via its admin API (both live in its database)
+     → checked with a real chat through Open WebUI
+  5. key file: only "new" — the old key is rejected from now on (checked)
+
+Secrets never appear in logs, reports, the change history or process arguments — only short fingerprints
+(sha256, 8 hex digits). The Open WebUI admin API key is read from the macOS keychain (see docs/runbooks).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Protocol
+
+from lib import (ENV, FAIL, INFO, OK, REPO_DIR, WARN, Result, argo_refresh, gitops_push, gitops_revert,
+                 load_state, log_change, run, save_state)
+
+COMPONENT = "Gateway-Schlüssel"
+ROTATE_AFTER_DAYS = int(os.environ.get("OPS_ROTATE_AFTER_DAYS", "90"))
+SECRET_FILE = REPO_DIR / "secrets" / "gateway-key.enc.yaml"
+SECRET_NAME, SECRET_NAMESPACE = "gateway-key", "ai"
+GATEWAY_URL = "http://127.0.0.1:8083"
+GATEWAY_CONNECTION = ":8083"            # Open WebUI connection that points to the gateway (by its base URL)
+WEBUI_URL = "http://localhost:3000"
+WEBUI_TOKEN_SERVICE = "ai-ops-openwebui-admin"   # macOS keychain item with the Open WebUI admin API key
+WEBUI_CHECK_MODEL = "qwen-fast"
+STATE = "rotation"                      # ops/state/rotation.json: {"gateway-key": {"rotated": iso, "commit": …}}
+SYNC_TIMEOUT_S = 180
+
+SECRET_TEMPLATE = """\
+# Gateway API key (scripts/gateway/config.py, key_ring) — rotated by the ops agent (ops/agents/rotate.py),
+# see docs/runbooks/secret-rotation.md. On a new Mac:
+#   sops -d --extract '["stringData"]["api-key"]' secrets/gateway-key.enc.yaml > ~/Library/Application\\ Support/ai-gateway/api-key
+# Open WebUI reads it via openWebui.gatewayKeySecret: gateway-key in charts/open-webui/values.yaml.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {name}
+  namespace: {namespace}
+type: Opaque
+stringData:
+  api-key: {value}
+"""
+
+
+def fingerprint(secret: str) -> str:
+    """Short, non-reversible label for a secret in logs and reports."""
+    return hashlib.sha256(secret.encode()).hexdigest()[:8] if secret else "—"
+
+
+# ── Building blocks (each replaceable in tests) ─────────────────
+class KeyFile:
+    """The gateway's key file: one key per line, first = current. Written atomically, readable by the owner only."""
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+
+    def read(self) -> list[str]:
+        try:
+            text = self.path.read_text()
+        except FileNotFoundError:
+            return []
+        return [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+
+    def write(self, keys: list[str]) -> None:
+        tmp = self.path.with_name(f".{self.path.name}.tmp{os.getpid()}")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write("".join(f"{k}\n" for k in keys))
+        os.replace(tmp, self.path)
+
+    def age_days(self) -> float | None:
+        try:
+            return (time.time() - self.path.stat().st_mtime) / 86400
+        except FileNotFoundError:
+            return None
+
+
+class WebUI(Protocol):
+    def gateway_key(self) -> str: ...
+    def ocr_token(self) -> str: ...
+    def set_gateway_key(self, key: str) -> None: ...
+    def set_ocr_token(self, key: str) -> None: ...
+    def chat_ok(self) -> bool: ...
+
+
+class WebUIError(RuntimeError):
+    pass
+
+
+class OpenWebUI:
+    """Minimal client for the Open WebUI admin API (0.14): the gateway connection's key and the OCR token."""
+
+    def __init__(self, url: str, token: str, timeout: float = 20, chat_timeout: float = 180):
+        self.url, self.token, self.timeout, self.chat_timeout = url.rstrip("/"), token, timeout, chat_timeout
+
+    def _call(self, path: str, data: dict | None = None, timeout: float | None = None) -> dict:
+        req = urllib.request.Request(
+            self.url + path, data=json.dumps(data).encode() if data is not None else None,
+            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            raise WebUIError(f"{path}: HTTP {e.code}") from None
+        except (OSError, ValueError) as e:
+            raise WebUIError(f"{path}: {e}") from None
+
+    def _openai(self) -> tuple[dict, int]:
+        cfg = self._call("/openai/config")
+        urls = cfg.get("OPENAI_API_BASE_URLS") or []
+        idx = [i for i, u in enumerate(urls) if GATEWAY_CONNECTION in u]
+        if len(idx) != 1:
+            raise WebUIError(f"Verbindung zum Gateway ({GATEWAY_CONNECTION}) nicht eindeutig gefunden")
+        return cfg, idx[0]
+
+    def gateway_key(self) -> str:
+        cfg, i = self._openai()
+        keys = cfg.get("OPENAI_API_KEYS") or []
+        return keys[i] if i < len(keys) else ""
+
+    def set_gateway_key(self, key: str) -> None:
+        cfg, i = self._openai()
+        keys = list(cfg.get("OPENAI_API_KEYS") or [])
+        keys += [""] * (len(cfg["OPENAI_API_BASE_URLS"]) - len(keys))
+        keys[i] = key
+        self._call("/openai/config/update", {   # the endpoint replaces the whole list → send everything back
+            "ENABLE_OPENAI_API": cfg.get("ENABLE_OPENAI_API"), "OPENAI_API_BASE_URLS": cfg["OPENAI_API_BASE_URLS"],
+            "OPENAI_API_KEYS": keys, "OPENAI_API_CONFIGS": cfg.get("OPENAI_API_CONFIGS") or {}})
+
+    def ocr_token(self) -> str:
+        return self._call("/api/v1/retrieval/config").get("PADDLEOCR_VL_TOKEN") or ""
+
+    def set_ocr_token(self, key: str) -> None:
+        self._call("/api/v1/retrieval/config/update", {"PADDLEOCR_VL_TOKEN": key})   # partial update
+
+    def chat_ok(self) -> bool:
+        """A real chat through Open WebUI → gateway → model. "ping" is too short to be filed in memory."""
+        try:
+            r = self._call("/api/chat/completions", {"model": WEBUI_CHECK_MODEL, "stream": False, "max_tokens": 5,
+                                                     "messages": [{"role": "user", "content": "ping"}]},
+                           timeout=self.chat_timeout)
+        except WebUIError:
+            return False
+        return bool(r.get("choices"))
+
+
+def keychain_get(service: str) -> str:
+    """Secret from the login keychain ("" if missing). Runs as the logged-in user, also under launchd."""
+    rc, out = run(["security", "find-generic-password", "-s", service, "-w"], timeout=10, stderr=False)
+    return out.strip() if rc == 0 else ""
+
+
+def secret_yaml(value: str) -> str:
+    return SECRET_TEMPLATE.format(name=SECRET_NAME, namespace=SECRET_NAMESPACE, value=value)
+
+
+def sops_encrypt(value: str) -> str:
+    """Encrypted secret file for the new value, by the rules in .sops.yaml (public keys only, no passphrase).
+    The plaintext goes through stdin — never onto disk or into process arguments."""
+    p = subprocess.run(["sops", "--encrypt", "--filename-override", str(SECRET_FILE.relative_to(REPO_DIR)),
+                        "--input-type", "yaml", "--output-type", "yaml", "/dev/stdin"],
+                       input=secret_yaml(value), capture_output=True, text=True, timeout=60, cwd=REPO_DIR, env=ENV)
+    if p.returncode != 0 or "ENC[" not in p.stdout:
+        raise RuntimeError(f"sops: {(p.stderr or p.stdout).strip()[-200:]}")
+    return p.stdout
+
+
+def gateway_status(key: str) -> int | None:
+    """HTTP status of an authenticated gateway request with this key (None = gateway unreachable)."""
+    req = urllib.request.Request(f"{GATEWAY_URL}/v1/models", headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except OSError:
+        return None
+
+
+def cluster_secret_fingerprint() -> str:
+    rc, out = run(["kubectl", "-n", SECRET_NAMESPACE, "get", "secret", SECRET_NAME, "-o",
+                   "jsonpath={.data.api-key}"], timeout=20, stderr=False)
+    if rc != 0 or not out:
+        return ""
+    return fingerprint(base64.b64decode(out).decode())
+
+
+def wait_for_cluster(expected_fp: str, timeout: float = SYNC_TIMEOUT_S) -> bool:
+    argo_refresh("secrets")
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if cluster_secret_fingerprint() == expected_fp:
+            return True
+        time.sleep(5)
+    return False
+
+
+def wait_for_gateway(key: str, expected: int, timeout: float = 10) -> bool:
+    deadline = time.time() + timeout
+    while True:
+        if gateway_status(key) == expected:
+            return True
+        if time.time() > deadline:
+            return False
+        time.sleep(0.5)
+
+
+# ── Rotation ────────────────────────────────────────────────────
+@dataclass
+class Deps:
+    """Everything the rotation touches outside its own logic — real implementations by default."""
+    key_file: KeyFile
+    webui: Callable[[], WebUI | None]                  # None = no admin API key available
+    encrypt: Callable[[str], str] = sops_encrypt
+    push: Callable[[Path, Callable[[str], str], str], tuple[bool, str]] = gitops_push
+    revert: Callable[[str, str], tuple[bool, str]] = gitops_revert
+    cluster_synced: Callable[[str], bool] = wait_for_cluster
+    gateway_accepts: Callable[[str, int], bool] = wait_for_gateway
+    new_key: Callable[[], str] = field(default=lambda: secrets.token_hex(32))
+    secret_file: Path = SECRET_FILE
+
+
+def default_deps() -> Deps:
+    sys.path.insert(0, str(REPO_DIR / "scripts"))
+    from gateway import config
+    token = keychain_get(WEBUI_TOKEN_SERVICE)
+    return Deps(key_file=KeyFile(config.GATEWAY_KEY_FILE), webui=lambda: OpenWebUI(WEBUI_URL, token) if token else None)
+
+
+class Rotator:
+    def __init__(self, r: Result, deps: Deps | None = None, dry_run: bool = False,
+                 after_days: int = ROTATE_AFTER_DAYS):
+        self.r, self.deps, self.dry_run, self.after_days = r, deps or default_deps(), dry_run, after_days
+
+    def act(self, text: str) -> None:
+        self.r.actions.append(("[Probelauf] würde: " if self.dry_run else "") + text)
+
+    # ── when ──────────────────────────────────────────────────
+    def age_days(self) -> float | None:
+        """Days since the last rotation (state), else since the key file was written; None = no key."""
+        if not self.deps.key_file.read():
+            return None
+        rotated = load_state(STATE).get(SECRET_NAME, {}).get("rotated")
+        if rotated:
+            return (datetime.now() - datetime.fromisoformat(rotated)).total_seconds() / 86400
+        return self.deps.key_file.age_days()
+
+    def run_if_due(self) -> bool:
+        age = self.age_days()
+        if age is None:
+            self.r.add("Secrets", COMPONENT, INFO, "Gateway ohne Schlüssel — nichts zu rotieren")
+            return True
+        if age < self.after_days:
+            self.r.add("Secrets", COMPONENT, OK, f"{age:.0f} Tage alt, Rotation in {self.after_days - age:.0f} Tagen")
+            return True
+        return self.rotate("auto", reason=f"{age:.0f} Tage alt (Grenze {self.after_days})")
+
+    # ── how ───────────────────────────────────────────────────
+    def rotate(self, trigger: str, reason: str = "von Hand angestoßen") -> bool:
+        """Full rotation with rollback. True = rotated (or dry run passed its checks)."""
+        d = self.deps
+        old = (d.key_file.read() or [""])[0]
+        if not old:
+            self.r.add("Secrets", COMPONENT, INFO, "Gateway ohne Schlüssel — nichts zu rotieren")
+            return False
+        webui = d.webui()
+        if webui is None:
+            return self._skip(f"fällig ({reason}), aber kein Open-WebUI-Admin-Schlüssel im Schlüsselbund "
+                              f"({WEBUI_TOKEN_SERVICE}) — siehe docs/runbooks/secret-rotation.md")
+        try:   # precondition: everything uses the same key, otherwise a rotation would break something
+            in_sync = webui.gateway_key() == old and webui.ocr_token() == old
+        except WebUIError as e:
+            return self._skip(f"Open WebUI nicht erreichbar oder Admin-Schlüssel ungültig ({e})")
+        if not in_sync:
+            return self._skip("Open WebUI nutzt einen anderen Schlüssel als das Gateway — erst angleichen")
+        if not d.gateway_accepts(old, 200):
+            return self._skip("Gateway nimmt den aktuellen Schlüssel nicht an (läuft es? ai-start)")
+
+        self.act(f"{COMPONENT} rotieren ({reason}): {fingerprint(old)} → neu, ohne Ausfall")
+        if self.dry_run:
+            self.r.add("Secrets", COMPONENT, OK, "Probelauf: Voraussetzungen erfüllt, Rotation möglich")
+            return True
+
+        new = d.new_key()
+        fp_old, fp_new = fingerprint(old), fingerprint(new)
+        label = f"{fp_old} → {fp_new}"
+
+        # 1. gateway accepts new + old
+        d.key_file.write([new, old])
+        if not d.gateway_accepts(new, 200):
+            d.key_file.write([old])
+            return self._failed(label, trigger, "Gateway nimmt den neuen Schlüssel nicht an — alter bleibt", back=True)
+
+        # 2. git (source of truth)
+        try:
+            encrypted = d.encrypt(new)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            d.key_file.write([old])
+            return self._failed(label, trigger, f"Verschlüsseln fehlgeschlagen ({e}) — alter Schlüssel bleibt", back=True)
+        ok, commit = d.push(d.secret_file, lambda _old_text: encrypted,
+                            f"chore(secrets): rotate gateway key {label} (Ops-Agent)")
+        if not ok:
+            d.key_file.write([old])
+            return self._failed(label, trigger, f"{commit} — alter Schlüssel bleibt", back=True)
+
+        # 3. cluster (informational: Open WebUI reads the secret only on a fresh database)
+        synced = d.cluster_synced(fp_new)
+
+        # 4. Open WebUI
+        try:
+            webui.set_gateway_key(new)
+            webui.set_ocr_token(new)
+            switched = webui.gateway_key() == new and webui.ocr_token() == new and webui.chat_ok()
+            problem = "Chat über Open WebUI mit dem neuen Schlüssel schlug fehl"
+        except WebUIError as e:
+            switched, problem = False, f"Open WebUI: {e}"
+        if not switched:
+            return self._undo_webui(webui, old, commit, label, trigger, problem)
+
+        # 5. only the new key from now on
+        d.key_file.write([new])
+        old_rejected = d.gateway_accepts(old, 401)
+
+        save_state(STATE, {**load_state(STATE), SECRET_NAME: {"rotated": datetime.now().isoformat(timespec="seconds"),
+                                                              "commit": commit[:12], "fingerprint": fp_new}})
+        notes = [] if synced else ["Secret im Cluster noch nicht synchron (ArgoCD-App secrets prüfen)"]
+        if not old_rejected:
+            notes.append("alter Schlüssel wird noch angenommen — Gateway prüfen")
+        level = OK if not notes else WARN
+        self.r.add("Secrets", COMPONENT, level, f"rotiert {label} (Commit {commit[:7]}), Open WebUI umgestellt"
+                   + (f" — {'; '.join(notes)}" if notes else ""))
+        log_change(COMPONENT, fp_old, fp_new, trigger, "ok", f"Commit {commit[:7]}; {reason}"
+                   + (f"; {'; '.join(notes)}" if notes else ""))
+        return True
+
+    # ── outcomes ──────────────────────────────────────────────
+    def _skip(self, why: str) -> bool:
+        self.r.add("Secrets", COMPONENT, WARN, f"Rotation nicht möglich: {why}")
+        return False
+
+    def _failed(self, label: str, trigger: str, why: str, back: bool) -> bool:
+        self.r.add("Secrets", COMPONENT, WARN if back else FAIL, f"Rotation {label} abgebrochen: {why}")
+        log_change(COMPONENT, label.split(" → ")[0], label.split(" → ")[1], trigger,
+                   "zurückgerollt" if back else "fehlgeschlagen", why)
+        return False
+
+    def _undo_webui(self, webui: WebUI, old: str, commit: str, label: str, trigger: str, problem: str) -> bool:
+        """Open WebUI did not take the new key: put everything back on the old one (it is still accepted)."""
+        def restore(get: Callable[[], str], put: Callable[[str], None]) -> None:
+            try:   # only what really changed — a setting that failed to change needs no reset
+                if get() == old:
+                    return
+            except WebUIError:
+                pass
+            put(old)
+
+        undone = []
+        for name, step in (("Open WebUI", lambda: (restore(webui.gateway_key, webui.set_gateway_key),
+                                                   restore(webui.ocr_token, webui.set_ocr_token))),
+                           ("Commit", lambda: self._revert(commit, label))):
+            try:
+                step()
+                undone.append(name)
+            except (WebUIError, RuntimeError) as e:
+                problem += f"; {name} NICHT zurückgesetzt ({e})"
+        self.deps.key_file.write([old])
+        back = undone == ["Open WebUI", "Commit"]
+        return self._failed(label, trigger, f"{problem} — zurück auf den alten Schlüssel"
+                            + ("" if back else " (unvollständig, bitte prüfen!)"), back=back)
+
+    def _revert(self, commit: str, label: str) -> None:
+        ok, out = self.deps.revert(commit, f"revert: gateway key rotation {label} (Ops-Agent, Rollback)")
+        if not ok:
+            raise RuntimeError(out)
+
+
+def run_rotation(force: bool = False, dry_run: bool = False) -> Result:
+    """Entry point for ops.py: due check (or forced rotation) as its own report section."""
+    r = Result(agent="rotation" + (" (Probelauf)" if dry_run else ""))
+    rot = Rotator(r, dry_run=dry_run)
+    rot.rotate("manuell") if force else rot.run_if_due()
+    return r

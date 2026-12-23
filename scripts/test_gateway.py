@@ -709,15 +709,66 @@ class TestThinkBudget(unittest.TestCase):
         self.assertEqual([m["id"] for m in listed["data"]], ["qwen-auto", "qwen-coder", "qwen-fast"])
 
 
+class TestKeyRing(unittest.TestCase):
+    """Several valid keys from a file that is re-read on change: rotation without restart or downtime."""
+    def setUp(self):
+        from gateway.auth import KeyRing
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "api-key")
+        self.ring = KeyRing(self.path)
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write(self, text):
+        with open(self.path, "w") as f:
+            f.write(text)
+        os.utime(self.path, ns=(time.time_ns(), time.time_ns() + 1))   # make sure the change is seen
+
+    def test_no_file_means_no_key_required(self):
+        self.assertFalse(self.ring.required)
+
+    def test_first_line_current_all_lines_valid(self):
+        from gateway.auth import parse_keys
+        self.assertEqual(parse_keys("# Kommentar\n neu \n\nalt\n"), ("neu", "alt"))
+        self.write("neu\nalt\n")
+        self.assertTrue(self.ring.valid("neu") and self.ring.valid("alt"))
+        self.assertFalse(self.ring.valid("anders") or self.ring.valid(""))
+
+    def test_change_is_picked_up_without_restart(self):
+        self.write("alt\n")
+        self.assertTrue(self.ring.valid("alt"))
+        with self.assertLogs("gateway.auth", "INFO"):
+            self.write("neu\n")
+            self.assertTrue(self.ring.valid("neu"))
+        self.assertFalse(self.ring.valid("alt"))
+
+    def test_static_keys_ignore_the_file(self):
+        from gateway.auth import KeyRing
+        self.write("aus-datei\n")
+        ring = KeyRing(self.path, static=("fest",))
+        self.assertEqual(ring.keys(), ("fest",))
+
+    def test_current_key_for_clients_is_the_first_line(self):
+        from unittest import mock
+        self.write("neu\nalt\n")
+        with mock.patch.dict(os.environ, {"QWEN_GATEWAY_KEY_FILE": self.path}):
+            os.environ.pop("QWEN_GATEWAY_KEY", None)
+            with mock.patch.object(config, "GATEWAY_KEY_FILE", self.path):
+                self.assertEqual(config.gateway_key(), "neu")
+                self.assertEqual(config.auth_headers(), {"Authorization": "Bearer neu"})
+
+
 class TestGatewayKey(unittest.TestCase):
     """With a key configured, nothing but /health works without it (user headers are only trusted then)."""
     KEY = "geheim-123"
 
     def setUp(self):
+        from gateway.auth import KeyRing
         from gateway.server import App, GatewayServer
         self.tmp = tempfile.TemporaryDirectory()
         stats = StatsWriter(os.path.join(self.tmp.name, "s.jsonl"), max_bytes=1_000_000)
-        self.gateway = GatewayServer(("127.0.0.1", 0), App(stats=stats, api_key=self.KEY))
+        self.gateway = GatewayServer(("127.0.0.1", 0), App(stats=stats, keys=KeyRing(static=(self.KEY,))))
         threading.Thread(target=self.gateway.serve_forever, args=(0.02,), daemon=True).start()
 
     def tearDown(self):

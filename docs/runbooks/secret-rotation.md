@@ -1,0 +1,80 @@
+# Secret Rotation: Gateway API Key
+
+## What
+The gateway API key (Open WebUI → gateway) is replaced by the ops agent (`ops/agents/rotate.py`):
+- **automatically** in the daily patch run once it is older than 90 days (`OPS_ROTATE_AFTER_DAYS`)
+- **on demand** with `ops rotate`, e.g. right after a suspected leak
+
+There is no downtime: chats keep working during the whole rotation.
+
+## How it works
+The key lives in four places. The agent changes them in this order, and every step that fails undoes the
+steps before it:
+
+| Step | Where | What happens |
+|------|-------|--------------|
+| 1 | Key file `~/Library/Application Support/ai-gateway/api-key` | `new` + `old`. The gateway accepts both (re-read on change, no restart). Local clients send `new` |
+| 2 | Git `secrets/gateway-key.enc.yaml` | Re-encrypted with SOPS. Encrypting needs only public keys, so no passphrase. Then commit + push |
+| 3 | Cluster secret `ai/gateway-key` | ArgoCD app `secrets` syncs it. Checked, but only a warning if it lags: Open WebUI reads it on a fresh database only |
+| 4 | Open WebUI database | Gateway connection key + OCR token set via the admin API, then checked with a real chat through Open WebUI |
+| 5 | Key file | Only `new`. The old key is rejected from now on (checked) |
+
+Secrets never show up in logs, reports, `ai-report --changes` or process arguments. Only fingerprints appear
+(first 8 hex digits of the SHA-256).
+
+## One-time setup
+The agent needs an Open WebUI admin API key so it can change the two settings in step 4.
+
+1. **Allow API keys, restricted to what the agent needs.** In Open WebUI: Admin Panel → Settings → General:
+   - *Enable API Keys*: on
+   - *API Key Endpoint Restrictions*: on
+   - *Allowed Endpoints*:
+     `/openai/config,/openai/config/update,/api/v1/retrieval/config,/api/v1/retrieval/config/update,/api/chat/completions`
+2. **Create the key** as the admin user: Settings → Account → API Keys → create. It starts with `sk-`.
+3. **Store it in the login keychain.** Copy the key to the clipboard, then:
+   ```bash
+   security add-generic-password -U -a ops -s ai-ops-openwebui-admin -w "$(pbpaste)" && pbcopy </dev/null
+   ```
+   Also keep the key in the password manager.
+4. **Check**: `python3 ops/ops.py rotate --dry-run` should report "Voraussetzungen erfüllt".
+
+## Operations
+```bash
+python3 ops/ops.py rotate --dry-run    # check the preconditions only, change nothing
+python3 ops/ops.py rotate              # rotate now
+ai-report --changes                    # history: when, which fingerprints, which commit
+cat ops/state/rotation.json            # last rotation (time, commit, fingerprint)
+```
+The daily patch report shows the key's age under **Secrets** (`… Tage alt, Rotation in … Tagen`).
+
+## When something goes wrong
+The agent rolls back on its own and reports **⚠️ abgebrochen … zurückgerollt**. Everything is back on the old
+key, nothing to do. Typical causes:
+
+| Report says | Cause | Fix |
+|-------------|-------|-----|
+| `kein Open-WebUI-Admin-Schlüssel im Schlüsselbund` | Setup step 3 missing | Do the one-time setup |
+| `Admin-Schlüssel ungültig (HTTP 401/403)` | Key deleted/expired, or endpoint not allowed | New key (setup 2–3), check the allowed endpoints |
+| `Open WebUI nutzt einen anderen Schlüssel als das Gateway` | Someone changed one side by hand | Set both Open WebUI fields to the first line of the key file |
+| `git push fehlgeschlagen: …` | Pre-push hook, network | Fix the cause, then `ops rotate` |
+
+**❌ "unvollständig, bitte prüfen!"** means the rollback itself failed. The key file is always back on the old
+key. Check these two things by hand:
+1. Open WebUI (Admin → Settings → Connections `…:8083`, and Documents → token) must hold the **first line** of
+   the key file.
+2. `git log -3 -- secrets/gateway-key.enc.yaml`: if the rotation commit is not reverted, run
+   `git revert <commit> && git push`.
+
+## Emergency: key leaked
+Run `python3 ops/ops.py rotate` right away. Afterwards the leaked key is rejected (HTTP 401).
+
+## New Mac / restore
+The key file comes from git (needs your personal GPG passphrase):
+```bash
+sops -d --extract '["stringData"]["api-key"]' secrets/gateway-key.enc.yaml > ~/Library/Application\ Support/ai-gateway/api-key
+chmod 600 ~/Library/Application\ Support/ai-gateway/api-key
+```
+
+## Not covered
+- The Open WebUI admin API key itself: rotate it by hand (setup steps 2–3) when needed.
+- GPG keys (SOPS recipients): see the README section *Secrets: SOPS + GnuPG*.

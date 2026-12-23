@@ -125,18 +125,22 @@ GATEWAY_KEY_FILE = os.path.expanduser(os.environ.get(
     "QWEN_GATEWAY_KEY_FILE", "~/Library/Application Support/ai-gateway/api-key"))
 
 
-def gateway_key() -> str:
-    """API key the gateway demands (QWEN_GATEWAY_KEY, else the file GATEWAY_KEY_FILE, outside the repo).
-    Empty: no key needed — only for a single-user box where the gateway is reachable from the Mac alone.
-    Set: every request except /health needs "Authorization: Bearer <key>" (OCR from Open WebUI: "token <key>");
+def key_ring():
+    """Keys the gateway accepts (gateway/auth.py): QWEN_GATEWAY_KEY (fixed), else the file GATEWAY_KEY_FILE outside
+    the repo — one key per line, first = current, re-read on change (rotation without restart, ops/agents/rotate.py).
+    No key: no key needed — only for a single-user box where the gateway is reachable from the Mac alone.
+    With keys: every request except /health needs "Authorization: Bearer <key>" (OCR from Open WebUI: "token <key>");
     only then may the user header (X-OpenWebUI-User-Id) be trusted on a box shared by several people."""
+    from .auth import KeyRing
     if os.environ.get("QWEN_GATEWAY_KEY") is not None:
-        return os.environ["QWEN_GATEWAY_KEY"].strip()
-    try:
-        with open(GATEWAY_KEY_FILE) as f:
-            return f.read().strip()
-    except OSError:
-        return ""
+        return KeyRing(static=(os.environ["QWEN_GATEWAY_KEY"].strip(),))
+    return KeyRing(GATEWAY_KEY_FILE)
+
+
+def gateway_key() -> str:
+    """The current key (first line), "" if none — what local clients send."""
+    keys = key_ring().keys()
+    return keys[0] if keys else ""
 
 
 def auth_headers() -> dict:

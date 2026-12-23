@@ -11,6 +11,8 @@
   python3 ops/ops.py patch               # alles aktualisieren: Brew (inkl. Docker Desktop), Open WebUI, ArgoCD,
                                          # ingress-nginx, mlx-lm, MemPalace — danach Health-Check
   python3 ops/ops.py patch --dry-run     # nur anzeigen, was passieren würde
+  python3 ops/ops.py rotate              # Gateway-Schlüssel sofort rotieren, ohne Ausfall (sonst alle 90 Tage im
+                                         # Patch-Lauf; --dry-run prüft nur die Voraussetzungen)
   … --auto                               # (launchd) nur laufen, wenn seit dem letzten Termin noch keiner lief
 
 launchd startet den Lauf täglich um 9:30 UND bei jeder Anmeldung, jeweils mit --auto: so werden Läufe
@@ -34,6 +36,7 @@ from lib import (FAIL, LEVEL_ORDER, REPORT_DIR, WARN, Lock, load_state, notify, 
 from agents.health import run_health          # noqa: E402
 from agents.patch import PatchAgent           # noqa: E402
 from agents.reporter import report            # noqa: E402
+from agents.rotate import run_rotation        # noqa: E402
 from agents.scout import run_scout            # noqa: E402
 
 
@@ -61,7 +64,8 @@ def wait_for_docker(seconds: int = 180) -> None:
 
 def main() -> int:
     p = argparse.ArgumentParser(prog="ops", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", nargs="?", default="status", choices=["status", "health", "patch", "approve", "report"])
+    p.add_argument("command", nargs="?", default="status", choices=["status", "health", "patch", "approve", "report",
+                                                                    "rotate"])
     p.add_argument("--daily", action="store_true", help=argparse.SUPPRESS)   # old flag, same as plain "patch"
     p.add_argument("--dry-run", action="store_true", help="nur anzeigen, was der Patch-Agent tun würde")
     p.add_argument("--no-ai", action="store_true", help="ohne KI-Zusammenfassung")
@@ -99,11 +103,14 @@ def main() -> int:
             results = [PatchAgent(mode, dry_run=a.dry_run).run(),
                        run_health(with_updates=True)]   # state after the updates
             name = "patch" + ("-dryrun" if a.dry_run else "")
+        elif a.command == "rotate":
+            results = [run_rotation(force=True, dry_run=a.dry_run)]
+            name = "rotate" + ("-dryrun" if a.dry_run else "")
         else:
             results = [run_health(with_updates=not a.no_updates)]
             name = "health"
         updates = [u for r in results for u in r.updates]
-        if updates:
+        if updates and a.command != "rotate":
             results.append(run_scout(updates, use_ai=not a.no_ai))
         path = report(results, use_ai=not a.no_ai, send_notification=not a.quiet, name=name)
         if a.command == "patch" and not a.dry_run:

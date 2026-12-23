@@ -13,7 +13,6 @@ Standard library only; deliberately no framework for a local single-user service
 from __future__ import annotations
 
 import argparse
-import hmac
 import http.client
 import itertools
 import json
@@ -28,6 +27,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config
+from .auth import KeyRing
 from .coder import OnDemandModel
 from .guard import (CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop, first_token_kind,
                     reasoning_delta)
@@ -56,7 +56,7 @@ class App:
     started: float = field(default_factory=time.time)
     gate: PrefillGate = field(default_factory=PrefillGate)   # chats take priority over background tasks
     watchdog: DailyWatchdog | None = None                   # restarts a hung Daily (production only)
-    api_key: str = ""                                       # "" = no key needed (config.gateway_key)
+    keys: KeyRing = field(default_factory=KeyRing)          # no keys = no key needed (config.key_ring)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,11 +80,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorized(self) -> bool:
         """True if no key is configured or the request carries it; otherwise answers 401 itself."""
-        key = self.app.api_key
-        if not key:
+        if not self.app.keys.required:
             return True
         scheme, _, given = (self.headers.get("Authorization") or "").strip().partition(" ")
-        if scheme.lower() in ("bearer", "token") and hmac.compare_digest(given.strip().encode(), key.encode()):
+        if scheme.lower() in ("bearer", "token") and given.strip() and self.app.keys.valid(given.strip()):
             return True
         log.warning("Anfrage ohne gültigen Schlüssel abgewiesen: %s %s von %s", self.command, self.path,
                     self.client_address[0])
@@ -468,7 +467,7 @@ def build_app() -> App:
     stats = StatsWriter(config.STATS_FILE, config.STATS_MAX_BYTES)
     app = App(stats=stats, memory=MemoryClient(config.MEMORY_URL, blocks=BlockStore(config.MEMORY_BLOCKS_FILE))
                                     if config.memory_enabled() else None,
-              watchdog=DailyWatchdog(config.DAILY.port), api_key=config.gateway_key())
+              watchdog=DailyWatchdog(config.DAILY.port), keys=config.key_ring())
     if config.coder_on_demand():
         def start_coder():
             return subprocess.Popen(config.server_cmd(config.CODER), stdout=open(config.CODER_LOG, "a"),
