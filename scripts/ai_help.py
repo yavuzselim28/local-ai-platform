@@ -3,6 +3,7 @@
 
   ai-help          alle Befehle mit Beschreibung und den wichtigsten Aufrufen (Spickzettel)
   ai-help NAME     ausführliche Hilfe eines Befehls (ruft "NAME --help" auf, startet nichts)
+  ai-help NAME UNTERBEFEHL   Hilfe zu einem Unterbefehl, z. B. ai-help ops rotate
 
 Quelle ist dotfiles/.zshrc:
   alias name="befehl"   # Beschreibung
@@ -80,7 +81,7 @@ def overview() -> None:
               f"Zeilen aus {DOTFILE.relative_to(REPO)} übernehmen, dann: source ~/.zshrc")
 
 
-def details(name: str) -> int:
+def details(name: str, sub: list[str] | None = None) -> int:
     rows = {n: (cmd, desc) for _, rs in parse(DOTFILE) for n, cmd, desc, _ in rs}
     if name not in rows:
         sys.exit(f"Unbekannter Befehl: {name} — ai-help zeigt alle")
@@ -91,7 +92,8 @@ def details(name: str) -> int:
         words = shlex.split(rows[words[0]][0]) + words[1:]
         if not desc or desc.startswith("="):
             desc = rows[chain[-1]][1]
-    print(f"{BOLD}{name}{RESET} — {desc}\n{DIM}→ {' '.join(words)}{RESET}\n", flush=True)
+    words += [w for w in (sub or []) if not w.startswith("-")]   # ai-help ops rotate → ops rotate --help
+    print(f"{BOLD}{' '.join([name, *(sub or [])])}{RESET} — {desc}\n{DIM}→ {' '.join(words)}{RESET}\n", flush=True)
     return subprocess.run([os.path.expanduser(w) for w in words] + ["--help"]).returncode
 
 
@@ -99,6 +101,6 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
         print(__doc__.strip())
     elif len(sys.argv) > 1:
-        sys.exit(details(sys.argv[1]))
+        sys.exit(details(sys.argv[1], sys.argv[2:]))
     else:
         overview()

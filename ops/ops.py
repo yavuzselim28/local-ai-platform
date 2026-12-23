@@ -63,24 +63,116 @@ def wait_for_docker(seconds: int = 180) -> None:
         time.sleep(10)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="ops", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", nargs="?", default="status", choices=["status", "health", "patch", "approve", "report",
-                                                                    "rotate", "admin-key"])
-    p.add_argument("--daily", action="store_true", help=argparse.SUPPRESS)   # old flag, same as plain "patch"
-    p.add_argument("--dry-run", action="store_true", help="nur anzeigen, was der Patch-Agent tun würde")
-    p.add_argument("--no-ai", action="store_true", help="ohne KI-Zusammenfassung")
-    p.add_argument("--quiet", action="store_true", help="ohne macOS-Benachrichtigung")
-    p.add_argument("--no-updates", action="store_true", help="Update-Prüfung überspringen (schneller)")
-    p.add_argument("--auto", action="store_true", help="nur laufen, wenn der letzte Lauf lange genug her ist (launchd)")
-    p.add_argument("--yes", action="store_true", help="approve: alle vorgemerkten Updates ohne Rückfrage einspielen")
-    p.add_argument("--changes", action="store_true", help="report: Änderungshistorie statt Bericht")
-    p.add_argument("--days", type=int, default=30, help="report --changes: Zeitraum in Tagen (Standard 30)")
+OVERVIEW = """\
+Ops-Team: prüft, patcht und rotiert Secrets — täglich 9:30 von selbst (und beim Anmelden nachgeholt).
+Hilfe zu einem Befehl: ops BEFEHL --help  (oder ai-help ops BEFEHL)
+
+Nachschauen
+  ops                    Überblick: Zeitpläne, letzte Läufe, neuester Bericht (= ops status)
+  ops report             Bericht + was die Agenten seit deinem letzten Blick getan haben
+  ops report --changes   Änderungshistorie
+
+Prüfen und aktualisieren
+  ops health             Zustand + verfügbare Updates jetzt prüfen
+  ops patch              alles aktualisieren (macht der tägliche Lauf ohnehin)
+  ops approve            vorgemerkte große Updates ansehen und mit y/n freigeben
+
+Secrets
+  ops rotate             Gateway-Schlüssel sofort tauschen, ohne Ausfall (bei Verdacht auf ein Leck)
+  ops admin-key          neuen Open-WebUI-Admin-Schlüssel aus der Zwischenablage hinterlegen
+
+Berichte: ops/reports/ (latest.md) · Exit-Code: 0 ok, 1 Warnung, 2 Fehler, 3 abgestürzt"""
+
+# command → (one-line summary, details for "ops BEFEHL --help", options)
+NO_AI = ("--no-ai", "ohne KI-Zusammenfassung im Bericht")
+QUIET = ("--quiet", "ohne macOS-Benachrichtigung")
+COMMANDS = {
+    "status": ("Überblick: Zeitpläne, letzte Läufe, neuester Bericht",
+               "Zeigt nur an, ändert nichts. Auch: ops-status, ops ohne Befehl.", []),
+    "report": ("Bericht + was die Agenten seit deinem letzten Blick getan haben",
+               "Beispiele:\n  ops report                       neuester Bericht\n"
+               "  ops report --changes             was wurde wann warum geändert (30 Tage)\n"
+               "  ops report --changes --days 7    nur die letzten 7 Tage",
+               [("--changes", "Änderungshistorie statt Bericht"),
+                ("--days", "Zeitraum für --changes in Tagen (Standard 30)")]),
+    "health": ("Zustand + verfügbare Updates prüfen",
+               "Docker/Kubernetes, Pods, Speicher, KI-Stack, Secrets, Repo, Updates — nur lesen, ändert nichts.",
+               [NO_AI, QUIET, ("--no-updates", "Update-Prüfung überspringen (schneller)")]),
+    "patch": ("alles aktualisieren, danach Health-Check",
+              "Brew (inkl. Docker Desktop), Open WebUI, ArgoCD, ingress-nginx, mlx-lm, MemPalace und — wenn\n"
+              "fällig — die Rotation des Gateway-Schlüssels. Jeder Schritt mit Rollback. Läuft täglich 9:30 von selbst.",
+              [("--dry-run", "nur anzeigen, was passieren würde"), NO_AI, QUIET,
+               ("--auto", "nur laufen, wenn der heutige Termin noch nicht lief (für launchd)")]),
+    "approve": ("vorgemerkte große Updates ansehen und freigeben",
+                "Neben-/Hauptversionen, bei denen der Scout etwas Relevantes fand, warten hier auf dein y/n.",
+                [("--yes", "alle vorgemerkten Updates ohne Rückfrage einspielen"),
+                 ("--dry-run", "nur anzeigen, was passieren würde"), NO_AI]),
+    "rotate": ("Gateway-Schlüssel sofort tauschen, ohne Ausfall",
+               "Sonst automatisch alle 90 Tage im Patch-Lauf. Bei Verdacht auf ein Leck sofort ausführen.\n"
+               "Ablauf, Fehlerbilder, Notfall: docs/runbooks/secret-rotation.md",
+               [("--dry-run", "nur prüfen, ob eine Rotation jetzt klappen würde"), NO_AI, QUIET]),
+    "admin-key": ("Open-WebUI-Admin-Schlüssel aus der Zwischenablage hinterlegen",
+                  "Den Schlüssel in Open WebUI mit dem Kopier-Symbol kopieren, dann: ops admin-key\n"
+                  "Wird geprüft (Format, Open WebUI nimmt ihn an), im Schlüsselbund gespeichert, Zwischenablage geleert.\n"
+                  "Ein ungültiger Wert überschreibt nie den bisherigen Schlüssel.", []),
+}
+
+
+class HelpFormat(argparse.RawDescriptionHelpFormatter):
+    def add_usage(self, usage, actions, groups, prefix=None):
+        super().add_usage(usage, actions, groups, prefix="Aufruf: ")
+
+
+class OpsParser(argparse.ArgumentParser):
+    """German errors with a pointer to the help (argparse's own are English)."""
+    WORDS = (("unrecognized arguments:", "unbekannte Option:"), ("invalid choice:", "unbekannter Befehl:"),
+             ("expected one argument", "Wert fehlt"), ("invalid int value:", "keine Zahl:"),
+             ("(choose from", "(möglich:"), (", maybe you meant", " — meintest du"), ("argument command: ", ""),
+             ("argument ", ""))
+
+    def error(self, message: str):
+        for en, de in self.WORDS:
+            message = message.replace(en, de)
+        self.exit(2, f"{self.prog}: {message}\nHilfe: {self.prog} --help\n")
+
+
+def _parser(**kw) -> argparse.ArgumentParser:
+    p = OpsParser(add_help=False, formatter_class=HelpFormat, **kw)
+    p._optionals.title = "Optionen"
+    p.add_argument("-h", "--help", action="help", help="diese Hilfe")
     return p
 
 
+def build_parser() -> argparse.ArgumentParser:
+    p = _parser(prog="ops", usage="ops [BEFEHL] [OPTIONEN]", description=OVERVIEW)
+    # every option has a default here, so the dispatch can read any of them whatever the command
+    p.set_defaults(command="status", dry_run=False, no_ai=False, quiet=False, no_updates=False, auto=False,
+                   yes=False, changes=False, days=30, daily=False)
+    sub = p.add_subparsers(dest="command", help=argparse.SUPPRESS)
+    for name, (summary, details, options) in COMMANDS.items():
+        c = sub.add_parser(name, add_help=False, formatter_class=HelpFormat,
+                           prog=f"ops {name}", usage=f"ops {name}" + (" [OPTIONEN]" if options else ""),
+                           description=f"{summary}\n\n{details}")
+        c._optionals.title = "Optionen"
+        c.add_argument("-h", "--help", action="help", help="diese Hilfe")
+        for flag, text in options:
+            if flag == "--days":
+                c.add_argument(flag, type=int, default=30, metavar="N", help=text)
+            else:
+                c.add_argument(flag, action="store_true", help=text)
+        if name == "patch":
+            c.add_argument("--daily", action="store_true", help=argparse.SUPPRESS)   # old flag, same as "patch"
+    return p
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    a = build_parser().parse_args(argv)
+    a.command = a.command or "status"   # plain "ops" = overview
+    return a
+
+
 def main() -> int:
-    a = build_parser().parse_args()
+    a = parse_args()
     if a.command == "status":   # read-only, no lock
         from status import show
         show()

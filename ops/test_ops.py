@@ -530,6 +530,38 @@ class TestPatchModes(unittest.TestCase):
         self.assertEqual(a.r.level, lib.OK)
 
 
+class TestCli(unittest.TestCase):
+    """ops CLI: same calls as before (launchd: "patch --auto"), German per-command help and errors."""
+
+    def parse(self, *args):
+        from ops import parse_args
+        return parse_args(list(args))
+
+    def test_calls_and_defaults(self):
+        self.assertEqual(self.parse().command, "status")
+        a = self.parse("patch", "--auto")
+        self.assertEqual((a.command, a.auto, a.dry_run, a.no_ai), ("patch", True, False, False))
+        a = self.parse("report", "--changes", "--days", "7")
+        self.assertEqual((a.changes, a.days), (True, 7))
+        self.assertEqual(self.parse("health").no_updates, False)   # dispatch reads options of other commands too
+
+    def test_each_command_has_its_own_help(self):
+        from ops import COMMANDS, build_parser
+        for name in COMMANDS:
+            out = io.StringIO()
+            with self.subTest(name=name), contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
+                build_parser().parse_args([name, "--help"])
+            self.assertEqual(e.exception.code, 0)
+            self.assertIn(f"Aufruf: ops {name}", out.getvalue())
+            self.assertNotIn("show this help", out.getvalue())
+
+    def test_options_belong_to_their_command(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            self.parse("report", "--yes")
+        self.assertIn("unbekannte Option: --yes", err.getvalue())
+
+
 class TestHelpExamples(unittest.TestCase):
     """Every "ops …" example in the ai-help cheat sheet (dotfiles/.zshrc) must be a valid call."""
 
