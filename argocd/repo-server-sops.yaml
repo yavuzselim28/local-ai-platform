@@ -1,0 +1,69 @@
+# SOPS + GnuPG for ArgoCD: the repo server decrypts secrets/*.enc.yaml with KSOPS while it renders the manifests.
+# Not synced by ArgoCD (outside argocd/apps/). Applied by scripts/sops-setup.sh with server-side apply and its own
+# field manager "sops-setup", so the ops agents' ArgoCD updates (server-side apply of the upstream install.yaml)
+# leave these fields alone.
+# Needs the secret argocd/sops-gpg (key private.asc = the box's private GPG key). It is never in git;
+# scripts/sops-setup.sh creates it from the local keyring.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: argocd-repo-server
+  namespace: argocd
+spec:
+  template:
+    spec:
+      volumes:
+        - name: custom-tools          # ksops + its kustomize, copied in by install-ksops
+          emptyDir: {}
+        - name: sops-gpg-key          # the private key (secret, read-only)
+          secret:
+            secretName: sops-gpg
+        - name: sops-gnupg            # GnuPG home with the imported key (gpg must be able to write there)
+          emptyDir: {}
+      initContainers:
+        - name: install-ksops
+          image: viaductoss/ksops:v4.5.1
+          command: ["/usr/local/bin/ksops", "install", "--with-kustomize", "/custom-tools"]
+          volumeMounts:
+            - mountPath: /custom-tools
+              name: custom-tools
+        - name: import-gpg-key        # the ArgoCD image ships gpg; any gpg 2.x would do
+          image: quay.io/argoproj/argocd:v3.6.7
+          command: ["sh", "-c", "mkdir -m 700 -p /sops-gnupg/home && gpg --batch --import /sops-gpg-key/private.asc"]
+          env:
+            - name: GNUPGHOME
+              value: /sops-gnupg/home   # own subdirectory: the emptyDir itself belongs to root, gpg wants 700
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+          volumeMounts:
+            - mountPath: /sops-gpg-key
+              name: sops-gpg-key
+              readOnly: true
+            - mountPath: /sops-gnupg
+              name: sops-gnupg
+      containers:
+        - name: argocd-repo-server
+          env:
+            - name: GNUPGHOME         # used by sops/ksops; ArgoCD's own commit verification uses ARGOCD_GNUPGHOME
+              value: /sops-gnupg/home
+          volumeMounts:
+            - mountPath: /usr/local/bin/kustomize
+              name: custom-tools
+              subPath: kustomize
+            - mountPath: /usr/local/bin/ksops
+              name: custom-tools
+              subPath: ksops
+            - mountPath: /sops-gnupg
+              name: sops-gnupg
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+data:
+  kustomize.buildOptions: --enable-alpha-plugins --enable-exec   # KSOPS runs as a kustomize exec plugin

@@ -64,6 +64,7 @@ cd ~/mac-setup && ./setup-mac.sh
 ```
 local-ai-platform/          # cloned to ~/mac-setup
 ├── charts/open-webui/values.yaml   # Helm values for Open WebUI
+├── secrets/                 # SOPS-encrypted secrets, decrypted by ArgoCD (KSOPS)
 ├── k8s/
 │   ├── open-webui-ingress.yaml   # Ingress chat.local → Open WebUI
 │   └── searxng.yaml                  # SearXNG web search (namespace search)
@@ -125,6 +126,18 @@ a commit + push; a rollback is `git revert` + push. Bootstrap once: `kubectl app
 ingress-nginx and ArgoCD itself are upstream manifests, kept up to date by the patch agent.
 
 > Open WebUI stores its model connections in its database; change them under Admin Settings → Connections.
+
+### Secrets: SOPS + GnuPG
+Secrets live in git too, encrypted with [SOPS](https://github.com/getsops/sops): only the values are encrypted
+(AES-256-GCM), names and structure stay readable. `.sops.yaml` says which GPG key may decrypt which path. ArgoCD's
+app `secrets` renders `secrets/` with [KSOPS](https://github.com/viaduct-ai/kustomize-sops) and decrypts on the fly.
+
+- The private key is the one thing not in git: it sits in the local GnuPG keyring and in the secret
+  `argocd/sops-gpg`. `scripts/sops-setup.sh` creates both (idempotent) and patches the repo server
+  (`argocd/repo-server-sops.yaml`, server-side apply with its own field manager, so ArgoCD updates keep it).
+- Edit a secret: `sops secrets/gateway-key.enc.yaml`. New one: write the plain YAML, `sops -e -i` it, add it to
+  `secrets/secret-generator.yaml`.
+- Several clusters: one key pair per cluster and one rule per path, so each decrypts only its own secrets.
 
 ---
 
