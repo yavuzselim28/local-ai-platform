@@ -15,6 +15,8 @@ jobs:
           python-version: "3.13"
       - name: Gateway tests
         run: python3 scripts/test_gateway.py
+      - name: CLI tests (ai)
+        run: python3 scripts/test_ai_cli.py
       - name: Ops tests
         working-directory: ops
         run: python3 -m unittest discover -p "test_*.py"

@@ -52,10 +52,14 @@ def print_first_token(reqs):
               + (f", Median {statistics.median(held):.1f} s" if held else "") + f"{RESET}")
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ai-stats", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--days", type=float, default=7)
-    a = p.parse_args()
+    p.add_argument("--days", type=float, default=7, help="Zeitraum in Tagen (Standard 7)")
+    return p
+
+
+def main():
+    a = build_parser().parse_args()
     since = time.time() - a.days * 86400
     if not os.path.exists(FILE):
         print(f"Noch keine Statistik ({FILE}). Sie entsteht, sobald das Gateway Anfragen bekommt.")

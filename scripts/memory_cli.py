@@ -259,7 +259,7 @@ def cmd_clear(a):
     print(f"{DIM}Reste bleiben in der Datenbankdatei und im Backup, bis 'ai-memory purge' läuft.{RESET}")
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ai-memory", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("list", help="auflisten (neueste zuerst)")
@@ -283,7 +283,11 @@ def main():
     s.set_defaults(fn=cmd_clear)
     s = sub.add_parser("purge", help="Reste gelöschter Erinnerungen endgültig entfernen")
     s.set_defaults(fn=cmd_purge)
-    a = p.parse_args()
+    return p
+
+
+def main():
+    a = build_parser().parse_args()
     (a.fn if a.cmd else cmd_overview)(a)
 
 

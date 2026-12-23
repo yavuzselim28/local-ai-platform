@@ -7,6 +7,7 @@ fail=0
 step() { printf "▸ %-28s" "$1"; shift; if out=$("$@" 2>&1); then echo "✓"; else echo "✗"; echo "$out" | tail -25; fail=1; fi; }
 
 step "Gateway-Tests" python3 scripts/test_gateway.py
+step "CLI-Tests (ai)" python3 scripts/test_ai_cli.py
 step "Ops-Tests" bash -c "cd ops && python3 -m unittest discover -p 'test_*.py'"
 if command -v ruff >/dev/null; then step "Code-Prüfung (ruff)" ruff check ops scripts
 elif command -v pipx >/dev/null; then step "Code-Prüfung (ruff)" pipx run ruff check ops scripts

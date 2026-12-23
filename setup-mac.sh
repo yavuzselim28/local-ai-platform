@@ -24,14 +24,9 @@ code --install-extension hashicorp.terraform
 code --install-extension redhat.vscode-yaml
 code --install-extension redhat.vscode-openshift-connector
 
-# Aliases
-echo 'alias chat-local="~/mac-setup/scripts/start.sh"' >> ~/.zshrc
-echo 'alias ai-start="~/mac-setup/scripts/ai-start.sh"' >> ~/.zshrc
-echo 'alias ai-qwen-mlx="~/mac-setup/scripts/ai-qwen.sh"' >> ~/.zshrc
-echo 'alias ai-chat="python3 ~/mac-setup/scripts/chat.py"' >> ~/.zshrc
-echo 'alias ai-help="python3 ~/mac-setup/scripts/ai_help.py"' >> ~/.zshrc
-echo 'alias ai-remote="python3 ~/mac-setup/scripts/ai_remote.py"' >> ~/.zshrc
-echo 'alias ai-memory="python3 ~/mac-setup/scripts/memory_cli.py"' >> ~/.zshrc
+# "ai": one command for everything (ai help), the old names as aliases, tab completion
+mkdir -p ~/.local/bin && ln -sf ~/mac-setup/scripts/ai.py ~/.local/bin/ai
+grep -q 'scripts/completion/ai.zsh' ~/.zshrc 2>/dev/null || python3 ~/mac-setup/scripts/ai.py __aliases >> ~/.zshrc
 
 # checks before every git push (tests + lint), see scripts/git-hooks/pre-push
 git -C ~/mac-setup config core.hooksPath scripts/git-hooks
