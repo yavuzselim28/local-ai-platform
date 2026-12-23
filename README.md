@@ -132,11 +132,16 @@ Secrets live in git too, encrypted with [SOPS](https://github.com/getsops/sops):
 (AES-256-GCM), names and structure stay readable. `.sops.yaml` says which GPG key may decrypt which path. ArgoCD's
 app `secrets` renders `secrets/` with [KSOPS](https://github.com/viaduct-ai/kustomize-sops) and decrypts on the fly.
 
-- The private key is the one thing not in git: it sits in the local GnuPG keyring and in the secret
-  `argocd/sops-gpg`. `scripts/sops-setup.sh` creates both (idempotent) and patches the repo server
-  (`argocd/repo-server-sops.yaml`, server-side apply with its own field manager, so ArgoCD updates keep it).
+- Two keys, as in a team: your **personal key with passphrase** for editing on the Mac (sops asks for the
+  passphrase in a pinentry-mac window), and the **box key without passphrase** for ArgoCD. The box key's private part
+  is not in the Mac's keyring, only in the secret `argocd/sops-gpg` and in the password manager — a copy of the Mac's
+  files alone cannot open `secrets/`.
+- `scripts/sops-setup.sh` (idempotent) creates the secret — from the password manager via the clipboard, or a new key
+  for a new box — and patches the repo server (`argocd/repo-server-sops.yaml`, server-side apply with its own field
+  manager, so ArgoCD updates keep it).
 - Edit a secret: `sops secrets/gateway-key.enc.yaml`. New one: write the plain YAML, `sops -e -i` it, add it to
-  `secrets/secret-generator.yaml`.
+  `secrets/secret-generator.yaml`. Add or remove a person: fingerprint in `.sops.yaml`, then
+  `sops updatekeys secrets/*.enc.yaml` — and on removal also change the secrets themselves.
 - Several clusters: one key pair per cluster and one rule per path, so each decrypts only its own secrets.
 
 ---

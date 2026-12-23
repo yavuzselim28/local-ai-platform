@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
 # SOPS + GnuPG for ArgoCD, idempotent (safe to run again, e.g. after reinstalling ArgoCD or Docker Desktop):
-#   1. GPG key "argocd-sops (…)" in the local keyring — created without passphrase if missing (the repo server
-#      must decrypt unattended). Its fingerprint must be the one in .sops.yaml.
-#   2. Secret argocd/sops-gpg with the private key (piped straight into the cluster, never written to disk or git).
-#   3. Repo server with KSOPS + the key (argocd/repo-server-sops.yaml, server-side apply as "sops-setup").
+#   1. Secret argocd/sops-gpg with the private part of the box key "argocd-sops (…)" (no passphrase: the repo server
+#      must decrypt unattended). That private key is NOT kept in the Mac's keyring — only in the cluster and in the
+#      password manager. If the secret is missing, copy the key from the password manager first (it is read from
+#      the clipboard, checked against the fingerprint and the clipboard is cleared).
+#      No key at all yet (new box): a new one is made in a throwaway keyring and put on the clipboard for the
+#      password manager; its public part goes into the keyring — add the fingerprint to .sops.yaml.
+#   2. Repo server with KSOPS + the key (argocd/repo-server-sops.yaml, server-side apply as "sops-setup").
+# Editing secrets on the Mac uses your personal key with passphrase (.sops.yaml lists both).
 # Usage: scripts/sops-setup.sh [key name]   (default: "argocd-sops (local-ai-platform lab)")
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 set -euo pipefail
@@ -11,22 +15,42 @@ cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 NAME="${1:-argocd-sops (local-ai-platform lab)}"
 command -v sops >/dev/null && command -v gpg >/dev/null || { echo "✗ sops/gpg fehlen: brew install sops gnupg"; exit 1; }
 
-fpr() { gpg --list-secret-keys --with-colons "$NAME" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }
-if [ -z "$(fpr)" ]; then
-  gpg --batch --passphrase '' --quick-gen-key "$NAME" default default never
-  echo "✓ GPG-Schlüssel erzeugt: $(fpr) — in .sops.yaml eintragen und die Secrets neu verschlüsseln (sops updatekeys)"
-fi
-FPR=$(fpr)
-grep -q "$FPR" .sops.yaml || echo "⚠ $FPR steht nicht in .sops.yaml — ArgoCD kann die Secrets dann nicht entschlüsseln"
+key_fpr() { gpg --batch --show-keys --with-colons 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }   # of a key on stdin
+FPR=$(gpg --list-keys --with-colons "$NAME" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}')
+CLUSTER_FPR=$(kubectl -n argocd get secret sops-gpg -o jsonpath='{.data.private\.asc}' 2>/dev/null | base64 -d | key_fpr || true)
 
-gpg --batch --armor --export-secret-keys "$FPR" | kubectl -n argocd create secret generic sops-gpg \
-  --from-file=private.asc=/dev/stdin --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-kubectl -n argocd label secret sops-gpg app.kubernetes.io/part-of=argocd --overwrite >/dev/null
-echo "✓ Secret argocd/sops-gpg"
+store() {   # private key on stdin → secret argocd/sops-gpg
+  kubectl -n argocd create secret generic sops-gpg --from-file=private.asc=/dev/stdin --dry-run=client -o yaml \
+    | kubectl apply -f - >/dev/null
+  kubectl -n argocd label secret sops-gpg app.kubernetes.io/part-of=argocd --overwrite >/dev/null
+}
+
+if [ -z "$FPR" ] && [ -z "$CLUSTER_FPR" ]; then          # new box: make the key, never in the real keyring
+  T=$(mktemp -d); chmod 700 "$T"; trap 'gpgconf --homedir "$T" --kill gpg-agent 2>/dev/null; rm -rf "$T"' EXIT
+  GNUPGHOME=$T gpg --batch --passphrase '' --quick-gen-key "$NAME" default default never 2>/dev/null
+  GNUPGHOME=$T gpg --batch --armor --export "$NAME" | gpg --batch --import 2>/dev/null
+  GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | store
+  GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | pbcopy
+  FPR=$(gpg --list-keys --with-colons "$NAME" | awk -F: '/^fpr/{print $10; exit}')
+  echo "✓ Neuer Schlüssel $FPR → Secret argocd/sops-gpg"
+  echo "  Der private Schlüssel liegt in der Zwischenablage: JETZT in den Passwortmanager einfügen, dann: pbcopy </dev/null"
+  echo "  Danach $FPR in .sops.yaml eintragen und: sops updatekeys secrets/*.enc.yaml"
+elif [ -n "$FPR" ] && [ "$CLUSTER_FPR" = "$FPR" ]; then
+  echo "✓ Secret argocd/sops-gpg vorhanden ($FPR)"
+else
+  [ -n "$FPR" ] || { echo "✗ Öffentlicher Schlüssel \"$NAME\" fehlt im Schlüsselbund (gpg --import)"; exit 1; }
+  CLIP_FPR=$(pbpaste | key_fpr || true)
+  if ! pbpaste | grep -q "BEGIN PGP PRIVATE KEY BLOCK" || [ "$CLIP_FPR" != "$FPR" ]; then
+    echo "✗ Secret argocd/sops-gpg fehlt oder passt nicht. Kopiere den privaten Schlüssel $FPR aus dem"
+    echo "  Passwortmanager (Eintrag \"GPG argocd-sops\", Notizen: BEGIN … END PRIVATE KEY BLOCK) und starte erneut."
+    exit 1
+  fi
+  pbpaste | store; pbcopy </dev/null
+  echo "✓ Secret argocd/sops-gpg aus dem Passwortmanager angelegt ($FPR), Zwischenablage geleert"
+fi
+grep -q "$FPR" .sops.yaml || echo "⚠ $FPR steht nicht in .sops.yaml — ArgoCD kann die Secrets dann nicht entschlüsseln"
 
 kubectl apply --server-side --field-manager=sops-setup -f argocd/repo-server-sops.yaml >/dev/null
 kubectl -n argocd rollout restart deploy/argocd-repo-server >/dev/null   # re-imports a changed key
 kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=180s >/dev/null
 echo "✓ Repo-Server mit KSOPS ($(kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- kustomize version))"
-echo "  Sichere den privaten Schlüssel (ohne ihn ist secrets/ nicht mehr lesbar):"
-echo "  gpg --armor --export-secret-keys $FPR > <sicherer Ort>"
