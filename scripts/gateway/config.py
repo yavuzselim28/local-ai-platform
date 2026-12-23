@@ -105,6 +105,27 @@ def coder_tools_enabled() -> bool:
     return os.environ.get("QWEN_CODER_TOOLS") == "1"
 
 
+MEMORY_OWNER_FILE = os.path.expanduser(os.environ.get(
+    "QWEN_MEMORY_OWNER_FILE", "~/Library/Application Support/ai-gateway/memory-owner"))
+
+
+def memory_owner() -> str:
+    """Open WebUI user id whose memories stay in the shared wing "chats" (QWEN_MEMORY_OWNER, else the file
+    MEMORY_OWNER_FILE, outside the repo). Empty: every Open WebUI user gets an own wing."""
+    if os.environ.get("QWEN_MEMORY_OWNER") is not None:
+        return os.environ["QWEN_MEMORY_OWNER"].strip()
+    try:
+        with open(MEMORY_OWNER_FILE) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def memory_require_user() -> bool:
+    """QWEN_MEMORY_REQUIRE_USER=1: requests without an Open WebUI user get no memory (box shared by several people)."""
+    return os.environ.get("QWEN_MEMORY_REQUIRE_USER") == "1"
+
+
 def memory_enabled() -> bool:
     """Recall memories and file chats (QWEN_MEMORY=0 disables both)."""
     return os.environ.get("QWEN_MEMORY", "1") == "1"

@@ -30,7 +30,7 @@ from . import config
 from .coder import OnDemandModel
 from .guard import (CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop, first_token_kind,
                     reasoning_delta)
-from .memory import BlockStore, MemoryClient, memory_wanted
+from .memory import WING, BlockStore, MemoryClient, memory_wing
 from .ocr import layout_parsing
 from .policies import (TRIAGE_MARKER, TRIAGE_PEEK_CHARS, after_think_cut, needs_care, prepare_request,
                        triage_request)
@@ -121,17 +121,19 @@ class Handler(BaseHTTPRequestHandler):
             if held and target != wanted:
                 held.end()
                 held = None
-            memory = self.app.memory if memory_wanted(self.headers) else None
+            wing = memory_wing(self.headers, config.memory_owner(), config.memory_require_user())
+            memory = self.app.memory if wing else None
             thinking = how != "aufgabe" and requested not in config.NO_THINKING_MODELS
             prepared = prepare_request(body, target, config.coder_tools_enabled(), thinking=thinking)
             new_hits = 0
             if memory:   # after prepare: blocks go to the user messages as the model sees them
-                prepared.body["messages"], new_hits = memory.enrich(prepared.body.get("messages") or [])
+                prepared.body["messages"], new_hits = memory.enrich(prepared.body.get("messages") or [], wing)
             stream = bool(prepared.body.get("stream"))
-            log.info("%s → %s (%s, stream=%s, msgs=%d, tools=%d%s%s)", requested, target, how, stream,
+            log.info("%s → %s (%s, stream=%s, msgs=%d, tools=%d%s%s%s)", requested, target, how, stream,
                      len(prepared.body.get("messages") or []), len(prepared.body.get("tools") or []),
                      f", {prepared.tools_stripped} tools entfernt" if prepared.tools_stripped else "",
-                     f", {new_hits} Erinnerungen" if new_hits else "")
+                     f", {new_hits} Erinnerungen" if new_hits else "",
+                     f", Gedächtnis {wing}" if wing and wing != WING else "")
             # Self-assessment (qwen-auto → Daily, streamed only): first ask without thinking whether thinking is needed.
             # Also for research follow-ups in image chats: without it every search round thought first (2026-12-08:
             # 6 rounds, 5.5 min, budget hit twice; triaged tool rounds take ~4 s)
@@ -165,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
                     first_token()
             answer = result.pop("answer")
             saved = bool(memory and result["status"] == 200 and not result["error"] and not result["loop_guard"]
-                         and memory.remember(body.get("messages") or [], answer, target))
+                         and memory.remember(body.get("messages") or [], answer, target, wing))
             self.app.stats.write(event="request", model=requested, target=target, how=how, stream=stream,
                                  msgs=len(body.get("messages") or []), tools_stripped=bool(prepared.tools_stripped),
                                  memory="on" if memory else "off", memory_hits=new_hits, memory_saved=saved,

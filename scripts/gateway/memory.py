@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 import urllib.error
@@ -32,7 +33,9 @@ from .routing import is_background_task, text_of
 
 log = logging.getLogger("gateway.memory")
 
-WING = "chats"                 # all chats of the local AI; room = target (daily/coder)
+WING = "chats"                 # chats of the owner and of local clients without a user; room = target (daily/coder)
+USER_WING_PREFIX = "chats-"    # every other Open WebUI user gets an own wing: memories never cross between users
+USER_HEADER = "X-OpenWebUI-User-Id"   # sent by Open WebUI with ENABLE_FORWARD_USER_INFO_HEADERS=True
 MAX_DISTANCE = 0.45            # cosine distance; measured 2026-12-02: relevant 0.22–0.31, irrelevant ≥ 0.55
 MAX_HITS = 3
 HIT_CHARS = 700                # per memory in the prompt
@@ -50,6 +53,25 @@ MEMORY_FOOTER = "[Ende der Erinnerungen]"
 
 def memory_wanted(headers) -> bool:
     return (headers.get(OFF_HEADER) or "").strip().lower() != "off"
+
+
+def user_id(headers) -> str:
+    """Open WebUI user id from the request, reduced to safe characters ("" = no user)."""
+    return re.sub(r"[^A-Za-z0-9-]", "", headers.get(USER_HEADER) or "")[:64].strip("-")
+
+
+def memory_wing(headers, owner: str = "", require_user: bool = False) -> str | None:
+    """Wing for this request's memories, or None = no memory at all.
+
+    The owner (QWEN_MEMORY_OWNER) and local clients without a user (ai-chat, scripts) share WING, so memories
+    filed before the split stay reachable. Every other user gets USER_WING_PREFIX + id. require_user: requests
+    without a user get no memory (several users)."""
+    if not memory_wanted(headers):
+        return None
+    uid = user_id(headers)
+    if not uid:
+        return None if require_user else WING
+    return WING if uid == owner else USER_WING_PREFIX + uid
 
 
 def last_user_text(messages: list[dict]) -> str:
@@ -94,8 +116,11 @@ def with_memories(messages: list[dict], blocks: dict[int, str]) -> list[dict]:
     return msgs
 
 
-def block_key(text: str) -> str:
-    return hashlib.sha256(text.strip().encode()).hexdigest()
+def block_key(text: str, wing: str = WING) -> str:
+    """Key of a stored block. Per wing, otherwise two users asking the same question would share memories;
+    WING keeps the old key so blocks stored before the split stay valid."""
+    scoped = text.strip() if wing == WING else f"{wing}\0{text.strip()}"
+    return hashlib.sha256(scoped.encode()).hexdigest()
 
 
 class BlockStore:
@@ -115,8 +140,8 @@ class BlockStore:
             except (OSError, ValueError) as e:
                 log.warning("Gedächtnis-Blöcke nicht lesbar (%s) — beginne leer", e)
 
-    def get(self, text: str) -> str | None:
-        key = block_key(text)
+    def get(self, text: str, wing: str = WING) -> str | None:
+        key = block_key(text, wing)
         with self._lock:
             entry = self._data.pop(key, None)
             if entry is None or time.time() - entry[1] > self.ttl_s:
@@ -125,10 +150,11 @@ class BlockStore:
             self._data[key] = entry          # move to the end (recently used)
             return entry[0]
 
-    def put(self, text: str, block: str) -> None:
+    def put(self, text: str, block: str, wing: str = WING) -> None:
+        key = block_key(text, wing)
         with self._lock:
-            self._data.pop(block_key(text), None)
-            self._data[block_key(text)] = [block, time.time()]
+            self._data.pop(key, None)
+            self._data[key] = [block, time.time()]
             while len(self._data) > self.max_entries:
                 del self._data[next(iter(self._data))]
             snapshot = json.dumps(self._data)
@@ -184,7 +210,7 @@ class MemoryClient:
             return False
 
     # ── Enrich (cache-stable) ─────────────────────────────────
-    def enrich(self, messages: list[dict]) -> tuple[list[dict], int]:
+    def enrich(self, messages: list[dict], wing: str = WING) -> tuple[list[dict], int]:
         """Message list with memory blocks + number of NEW hits (for the last user message).
         Earlier user messages get exactly the block they got when they were asked; the last one gets its stored
         block (regenerate) or a new search — without hits already shown in this chat and within the chat budget."""
@@ -195,16 +221,16 @@ class MemoryClient:
             return messages, 0
         blocks: dict[int, str] = {}
         for i in users[:-1]:
-            block = self.blocks.get(text_of(messages[i].get("content")))
+            block = self.blocks.get(text_of(messages[i].get("content")), wing)
             if block:
                 blocks[i] = block
         last, question = users[-1], text_of(messages[users[-1]].get("content"))
-        block, new_hits = self.blocks.get(question), 0
+        block, new_hits = self.blocks.get(question, wing), 0
         if block is None:
             shown = "\n".join(blocks.values())
             budget = MAX_CHAT_MEMORY_CHARS - len(shown)
             chosen = []
-            found = self._recall(messages)
+            found = self._recall(messages, wing)
             for m in found or []:
                 line = memory_line(m)
                 if line in shown:
@@ -216,24 +242,24 @@ class MemoryClient:
                 budget -= cost
             block, new_hits = format_block(chosen), len(chosen)
             if question.strip() and found is not None:   # search failed → try again next time
-                self.blocks.put(question, block)
+                self.blocks.put(question, block, wing)
         if block:
             blocks[last] = block
         return with_memories(messages, blocks), new_hits
 
     # ── Recall ────────────────────────────────────────────────
-    def recall(self, messages: list[dict]) -> list[Memory]:
+    def recall(self, messages: list[dict], wing: str = WING) -> list[Memory]:
         """Hits for the last user message. Anything already in the current conversation is not repeated."""
-        return self._recall(messages) or []
+        return self._recall(messages, wing) or []
 
-    def _recall(self, messages: list[dict]) -> list[Memory] | None:
+    def _recall(self, messages: list[dict], wing: str = WING) -> list[Memory] | None:
         """Like recall, but None if the search failed."""
         query = last_user_text(messages)
         if not query or is_background_task(messages):
             return []
         try:
             res = self.call("mempalace_search", {"query": query[:QUERY_CHARS], "limit": MAX_HITS + 2,
-                                                 "wing": WING, "max_distance": MAX_DISTANCE},
+                                                 "wing": wing, "max_distance": MAX_DISTANCE},
                             self.search_timeout)
         except (OSError, ValueError, KeyError, RuntimeError) as e:
             log.warning("Gedächtnis-Suche fehlgeschlagen: %s", e)
@@ -251,13 +277,13 @@ class MemoryClient:
         return hits[:MAX_HITS]
 
     # ── Filing (background, one write request at a time) ─
-    def remember(self, messages: list[dict], answer: str, room: str) -> bool:
+    def remember(self, messages: list[dict], answer: str, room: str, wing: str = WING) -> bool:
         """Files question + answer without delaying the answer to the client. False = skipped."""
         question = last_user_text(messages)
         if is_background_task(messages) or len(question) < MIN_SAVE_CHARS or not answer.strip():
             return False
         try:
-            self._queue.put_nowait((room, exchange_text(question, answer.strip())))
+            self._queue.put_nowait((wing, room, exchange_text(question, answer.strip())))
         except queue.Full:
             log.warning("Gedächtnis-Warteschlange voll — Austausch nicht abgelegt")
             return False
@@ -271,9 +297,9 @@ class MemoryClient:
 
     def _run(self) -> None:
         while True:
-            room, content = self._queue.get()
+            wing, room, content = self._queue.get()
             try:
-                self.call("mempalace_add_drawer", {"wing": WING, "room": room, "content": content,
+                self.call("mempalace_add_drawer", {"wing": wing, "room": room, "content": content,
                                                    "added_by": "ai-gateway"}, self.write_timeout)
             except (OSError, ValueError, KeyError, RuntimeError) as e:
                 log.warning("Gedächtnis-Ablage fehlgeschlagen: %s", e)

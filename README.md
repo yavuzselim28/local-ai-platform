@@ -201,6 +201,12 @@ LaunchAgent on loopback only and stores every exchange verbatim (wing `chats`, r
   tasks (titles, tags, follow-ups) and one-word messages are skipped.
 - **Why the gateway and not MCP tools in Open WebUI:** local models call tools unreliably, and 47 tool
   schemas would bloat every prompt.
+- **One memory per user:** Open WebUI sends the user id (`ENABLE_FORWARD_USER_INFO_HEADERS`, header
+  `X-OpenWebUI-User-Id`); every user gets an own wing `chats-<id>`, so memories never cross between people
+  sharing the box. The owner keeps the wing `chats`: put their Open WebUI user id in
+  `~/Library/Application Support/ai-gateway/memory-owner` (or `QWEN_MEMORY_OWNER`). Requests without a user
+  (ai-chat, scripts) use `chats` too; `QWEN_MEMORY_REQUIRE_USER=1` gives them no memory instead. The header is
+  trusted, so the gateway must only be reachable from Open WebUI and the Mac itself. `ai-memory` shows only `chats`.
 - If MemPalace is down, chats simply run without memory. Off switch: `QWEN_MEMORY=0`; per request the header
   `X-Qwen-Memory: off` (used by the live tests and the ops agents, so their traffic never lands in memory).
 - Inspect and clean up with `ai-memory` (`scripts/memory_cli.py`): overview, `list`, `search "…"`, `show ID`,

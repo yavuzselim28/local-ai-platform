@@ -15,7 +15,7 @@ from gateway.coder import CoderManager                             # noqa: E402
 from gateway.guard import closing_events, content_delta, detect_loop  # noqa: E402
 from gateway.memory import (MAX_CHAT_MEMORY_CHARS, MAX_DISTANCE, MEMORY_FOOTER, MEMORY_HEADER,  # noqa: E402
                             OFF_HEADER, WING, BlockStore, Memory, MemoryClient, format_block, is_background_task,
-                            memory_wanted, with_memories)
+                            USER_HEADER, block_key, memory_wanted, memory_wing, with_memories)
 from gateway.policies import LANG_HINT, date_hint, prepare_request, with_system_hint  # noqa: E402
 from gateway.routing import FORCED, choose_target, has_images, pick_target, route  # noqa: E402
 from gateway.stats import StatsWriter                              # noqa: E402
@@ -812,6 +812,56 @@ class TestMemory(unittest.TestCase):
         self.assertIs(with_memories(msgs, {1: ""}), msgs)
         parts = with_memories([img_msg()], {0: block})[0]["content"]
         self.assertEqual(parts[0], {"type": "text", "text": block})
+
+
+class TestMemoryPerUser(unittest.TestCase):
+    """Memories of one Open WebUI user must never reach another (several people share the box)."""
+    OWNER, OTHER = "8e922b82-aaaa", "1f00c0de-bbbb"
+
+    def setUp(self):
+        self.palace = FakePalace()
+        self.dir = tempfile.TemporaryDirectory()
+        self.mem = MemoryClient(self.palace.url, blocks=BlockStore(os.path.join(self.dir.name, "b.json")))
+
+    def tearDown(self):
+        self.palace.close()
+        self.dir.cleanup()
+
+    def test_wing_per_user(self):
+        self.assertEqual(memory_wing({}, self.OWNER), WING)                        # ai-chat, scripts
+        self.assertEqual(memory_wing({USER_HEADER: self.OWNER}, self.OWNER), WING)  # old memories stay
+        self.assertEqual(memory_wing({USER_HEADER: self.OTHER}, self.OWNER), "chats-" + self.OTHER)
+        self.assertEqual(memory_wing({USER_HEADER: self.OTHER}, ""), "chats-" + self.OTHER)
+        self.assertIsNone(memory_wing({USER_HEADER: self.OTHER, OFF_HEADER: "off"}, self.OWNER))
+
+    def test_require_user_means_no_memory_without_user(self):
+        self.assertIsNone(memory_wing({}, self.OWNER, require_user=True))
+        self.assertEqual(memory_wing({USER_HEADER: self.OTHER}, "", require_user=True), "chats-" + self.OTHER)
+
+    def test_user_id_is_sanitized(self):
+        self.assertEqual(memory_wing({USER_HEADER: "../chats x;"}, ""), "chats-chatsx")
+        self.assertEqual(memory_wing({USER_HEADER: "-- __ --"}, ""), WING)   # nothing usable left = no user
+
+    def test_search_and_filing_use_the_users_wing(self):
+        wing = "chats-" + self.OTHER
+        self.mem.recall([{"role": "user", "content": "Welche Suppe mag ich?"}], wing)
+        self.assertTrue(self.mem.remember([{"role": "user", "content": "Ich mag Linsensuppe sehr."}], "Ok", "daily", wing))
+        self.mem.flush()
+        self.assertEqual([a["wing"] for _, a in self.palace.calls], [wing, wing])
+
+    def test_same_question_does_not_share_stored_block(self):
+        msgs = [{"role": "user", "content": "Was habe ich letzte Woche erzählt?"}]
+        self.palace.results = [hit("Nutzer: Projekt Müller\n\nAssistent: notiert")]
+        out_a, _ = self.mem.enrich(msgs, "chats-a")
+        self.palace.results = []
+        out_b, _ = self.mem.enrich(msgs, "chats-b")
+        self.assertIn("Müller", out_a[0]["content"])
+        self.assertEqual(out_b, msgs, "Nutzer B darf den gespeicherten Block von A nicht bekommen")
+
+    def test_owner_keeps_old_block_keys(self):
+        import hashlib
+        self.assertEqual(block_key(" Frage "), hashlib.sha256(b"Frage").hexdigest())
+        self.assertNotEqual(block_key("Frage", "chats-x"), block_key("Frage"))
 
 
 class TestMemoryBlocks(unittest.TestCase):
