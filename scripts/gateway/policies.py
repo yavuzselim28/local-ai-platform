@@ -7,6 +7,8 @@
   - no thinking: Open WebUI background tasks (title, tags, follow-ups) and the qwen-fast model.
     Measured 2026-12-04: title with
     thinking 22.9 s / 376 tokens, without 1.4 s / 17 tokens, same result — with thinking they slowed parallel chats
+  - who the assistant is (IDENTITY_HINT): a local AI on this machine — asked "where are you from?" it said
+    "from the cloud" (2026-12-23), wrong for a model that runs locally
   - today's date in the system message, plus a rule to check dated sources against it (2026-12-05: without it the
     model called a release three weeks ago "upcoming" and gave the wrong weekday). Date only, no time: the system message changes once a day, so the prompt cache stays
     valid all day.
@@ -28,6 +30,14 @@ TOOL_KEYS = ("tools", "tool_choice", "parallel_tool_calls")
 # web search + read page (current docs/APIs/error messages) and read uploaded files
 CODER_TOOLS = frozenset({"search_web", "fetch_url", "list_chat_files", "view_file", "grep_chat_files",
                          "query_chat_files"})
+
+
+# Fixed text (no date, no names): keeps the system message stable, so the prompt cache stays valid.
+# Honest about web search: search terms and fetched pages do go out to the internet.
+IDENTITY_HINT = ("Du bist ein KI-Assistent, der vollständig lokal auf diesem Rechner läuft — auf offenen Qwen-Modellen, "
+                 "ohne Cloud-Dienst. Gespräche und Dokumente werden nur hier verarbeitet und gespeichert. Nur wenn du "
+                 "die Websuche oder eine Webseite nutzt, gehen Suchbegriffe bzw. Adressen ins Internet. Wenn jemand "
+                 "fragt, wer oder wo du bist, sag das so.")
 
 
 WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
@@ -133,7 +143,8 @@ def prepare_request(body: dict, target: str, coder_tools: bool = False, thinking
     """Returns a NEW request; the original stays unchanged."""
     m = TARGETS[target]
     out = {**body, "model": m.hf_id}
-    out["messages"] = with_system_hint(body.get("messages") or [], date_hint(today or datetime.date.today()))
+    out["messages"] = with_system_hint(with_system_hint(body.get("messages") or [], IDENTITY_HINT),
+                                       date_hint(today or datetime.date.today()))
     for k, v in m.request_sampling.items():
         out.setdefault(k, v)
     if not thinking:   # an explicit client setting (enable_thinking) is kept

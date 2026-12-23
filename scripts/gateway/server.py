@@ -143,7 +143,18 @@ class Handler(BaseHTTPRequestHandler):
                 held = None
             wing = memory_wing(self.headers, config.memory_owner(), config.memory_require_user())
             memory = self.app.memory if wing else None
-            thinking = how != "aufgabe" and requested not in config.NO_THINKING_MODELS
+            msgs = body.get("messages") or []
+            last_user_i = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
+            # If tool results already follow the question (web search), the model has fresh data → no safety net
+            fresh_data = any(m.get("role") == "tool" for m in msgs[last_user_i + 1:])
+            careful = (last_user_i >= 0 and not fresh_data
+                       and needs_care(text_of(msgs[last_user_i].get("content"))))
+            # qwen-fast never thinks — except for questions about the current state ("lebt … noch?"): answered from
+            # memory without thinking they were out of date (2026-12-23). The thinking path searches first.
+            fast_safety = requested in config.NO_THINKING_MODELS and how != "aufgabe" and careful
+            thinking = how != "aufgabe" and (requested not in config.NO_THINKING_MODELS or fast_safety)
+            if fast_safety:
+                log.info("🧭 %s: Frage zum aktuellen Stand → denkt nach (Sicherheitsnetz)", requested)
             prepared = prepare_request(body, target, config.coder_tools_enabled(), thinking=thinking)
             new_hits = 0
             if memory:   # after prepare: blocks go to the user messages as the model sees them
@@ -160,12 +171,6 @@ class Handler(BaseHTTPRequestHandler):
             triage = (triage_request(prepared.body) if how in ("auto", "recherche") and target == "daily" and stream
                       and thinking
                       and config.auto_triage() else None)
-            msgs = body.get("messages") or []
-            last_user_i = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
-            # If tool results already follow the question (web search), the model has fresh data → no safety net
-            fresh_data = any(m.get("role") == "tool" for m in msgs[last_user_i + 1:])
-            careful = (last_user_i >= 0 and not fresh_data
-                       and needs_care(text_of(msgs[last_user_i].get("content"))))
             prep_s = round(time.time() - t0, 2)   # memory recall + model start if needed, before the model computes
             waited = None
             if how == "aufgabe":
@@ -192,7 +197,8 @@ class Handler(BaseHTTPRequestHandler):
                                  msgs=len(body.get("messages") or []), tools_stripped=bool(prepared.tools_stripped),
                                  memory="on" if memory else "off", memory_hits=new_hits, memory_saved=saved,
                                  seconds=round(time.time() - t0, 2), prep_s=prep_s,
-                                 **({"deferred_s": waited} if waited is not None else {}), **result)
+                                 **({"deferred_s": waited} if waited is not None else {}),
+                                 **({"fast_safety": True} if fast_safety else {}), **result)
         finally:
             if held:
                 held.end()

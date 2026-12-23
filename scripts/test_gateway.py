@@ -16,7 +16,7 @@ from gateway.guard import closing_events, content_delta, detect_loop  # noqa: E4
 from gateway.memory import (MAX_CHAT_MEMORY_CHARS, MAX_DISTANCE, MEMORY_FOOTER, MEMORY_HEADER,  # noqa: E402
                             OFF_HEADER, WING, BlockStore, Memory, MemoryClient, format_block, is_background_task,
                             USER_HEADER, block_key, memory_wanted, memory_wing, with_memories)
-from gateway.policies import LANG_HINT, date_hint, prepare_request, with_system_hint  # noqa: E402
+from gateway.policies import IDENTITY_HINT, LANG_HINT, date_hint, prepare_request, with_system_hint  # noqa: E402
 from gateway.routing import FORCED, choose_target, has_images, pick_target, route  # noqa: E402
 from gateway.stats import StatsWriter                              # noqa: E402
 
@@ -245,10 +245,17 @@ class TestPrepareRequest(unittest.TestCase):
         self.assertTrue(date_hint(day).startswith("Heute ist Samstag, der 5. Dezember 2026. "))
         msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "x"}]
         p = prepare_request({"messages": msgs}, "daily", today=day)
-        self.assertEqual(p.body["messages"][0]["content"], "S\n\n" + date_hint(day))
+        self.assertEqual(p.body["messages"][0]["content"], "S\n\n" + IDENTITY_HINT + "\n\n" + date_hint(day))
         self.assertEqual(msgs[0]["content"], "S", "Eingabe darf nicht verändert werden")
         again = prepare_request({"messages": msgs}, "daily", today=day)
         self.assertEqual(again.body["messages"], p.body["messages"], "gleicher Tag → gleicher Prompt (Cache)")
+
+    def test_identity_hint_for_every_model(self):
+        for target in ("daily", "coder", "vision"):
+            p = prepare_request({"messages": [{"role": "user", "content": "Woher kommst du?"}]}, target)
+            system = p.body["messages"][0]["content"]
+            self.assertIn("lokal auf diesem Rechner", system, target)
+            self.assertNotIn("Cloud-Dienst nutzt", system)
 
     def test_input_is_not_mutated(self):
         body = {"model": "qwen-auto", "messages": [{"role": "system", "content": "S"}], "tools": TOOLS}
@@ -683,6 +690,12 @@ class TestThinkBudget(unittest.TestCase):
         self.assertEqual(row["triage"], "netz")
         self.assertIn("Gedanke 0", text)                         # thorough path (thinks)
         self.assertNotIn('"content": "Antwort"', text.split("Gedanke 0")[0])   # direct answer never sent
+
+    def test_qwen_fast_thinks_for_current_state_questions(self):
+        text, took, row = self.chat("qwen-fast", "Lebt Warren Buffett noch?")
+        self.assertIsNot((self.fake.bodies[0].get("chat_template_kwargs") or {}).get("enable_thinking"), False)
+        self.assertTrue(row.get("fast_safety"))
+        self.assertIn("Gedanke 0", text)                          # thorough path
 
     def test_qwen_fast_never_thinks(self):
         text, took, row = self.chat("qwen-fast")
