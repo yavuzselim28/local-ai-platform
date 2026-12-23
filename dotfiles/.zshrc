@@ -38,7 +38,7 @@ alias update-openwebui="~/mac-setup/scripts/update-openwebui.sh"  # Open WebUI s
 alias update-all="~/mac-setup/scripts/update-all.sh"              # Brew + Open WebUI sofort aktualisieren (sonst macht's der Patch-Agent)
 
 # ── Ops-Agenten ──────────────────────────────────────────────
-alias ops="python3 ~/mac-setup/ops/ops.py"                        # Ops-Team: prüft und patcht automatisch (täglich 9:30, So 10:00)
+alias ops="python3 ~/mac-setup/ops/ops.py"                        # Ops-Team: prüft, patcht, rotiert Secrets (täglich 9:30); ops rotate = sofort
 #   ops status                      Zeitpläne, letzte Läufe, neuester Bericht
 #   ops health                      Zustand + verfügbare Updates jetzt prüfen
 #   ops patch --weekly --dry-run    zeigen, was sonntags passieren würde

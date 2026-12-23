@@ -36,12 +36,12 @@ The agent needs an Open WebUI admin API key so it can change the two settings in
    security add-generic-password -U -a ops -s ai-ops-openwebui-admin -w "$(pbpaste)" && pbcopy </dev/null
    ```
    Also keep the key in the password manager.
-4. **Check**: `python3 ops/ops.py rotate --dry-run` should report "Voraussetzungen erfüllt".
+4. **Check**: `ops rotate --dry-run` should report "Voraussetzungen erfüllt".
 
 ## Operations
 ```bash
-python3 ops/ops.py rotate --dry-run    # check the preconditions only, change nothing
-python3 ops/ops.py rotate              # rotate now
+ops rotate --dry-run    # check the preconditions only, change nothing
+ops rotate              # rotate now
 ai-report --changes                    # history: when, which fingerprints, which commit
 cat ops/state/rotation.json            # last rotation (time, commit, fingerprint)
 ```
@@ -66,7 +66,7 @@ key. Check these two things by hand:
    `git revert <commit> && git push`.
 
 ## Emergency: key leaked
-Run `python3 ops/ops.py rotate` right away. Afterwards the leaked key is rejected (HTTP 401).
+Run `ops rotate` right away. Afterwards the leaked key is rejected (HTTP 401).
 
 ## New Mac / restore
 The key file comes from git (needs your personal GPG passphrase):
