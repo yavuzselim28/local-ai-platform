@@ -38,7 +38,7 @@ tmux() {
 fpath=($HOME/.docker/completions $fpath)
 autoload -Uz compinit
 (( ${+_comps[docker]} )) || compinit
-[ -f ~/mac-setup/scripts/completion/ai.zsh ] && source ~/mac-setup/scripts/completion/ai.zsh   # Tab-Vervollständigung für ai
+[ -f ~/mac-setup/scripts/completion/ai.zsh ] && source ~/mac-setup/scripts/completion/ai.zsh   # tab completion for ai
 
 # ── Lokale Secrets / Overrides ───────────────────────────────
 [ -f ~/.zshrc.local ] && source ~/.zshrc.local

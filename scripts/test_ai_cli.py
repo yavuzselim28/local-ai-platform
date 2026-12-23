@@ -18,7 +18,9 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO / "ops"))
+os.environ["AI_LANG"] = "en"   # independent of the user's saved language; i18n tests set their own
 import ai  # noqa: E402
+import i18n  # noqa: E402
 
 
 def parser_tree(p: argparse.ArgumentParser) -> tuple[set[str], dict[str, set[str]]]:
@@ -109,12 +111,12 @@ class TestDispatch(unittest.TestCase):
     def test_unknown_command_suggests(self):
         kind, _, msg = self.plan("opps")
         self.assertEqual(kind, "error")
-        self.assertIn("meintest du ops?", msg[0])
+        self.assertIn("did you mean ops?", msg[0])
 
     def test_unknown_subcommand_of_wrapper_suggests(self):
         kind, _, msg = self.plan("models mxl")
         self.assertEqual(kind, "error")
-        self.assertIn("meintest du mlx?", msg[0])
+        self.assertIn("did you mean mlx?", msg[0])
 
     def test_command_without_target_shows_its_help(self):
         kind, fn, _ = self.plan("update")
@@ -168,6 +170,80 @@ class TestCompletion(unittest.TestCase):
     def test_completion_file_is_generated(self):
         self.assertEqual((HERE / "completion/ai.zsh").read_text(), ai.ZSH,
                          "neu erzeugen: python3 scripts/ai.py completion zsh > scripts/completion/ai.zsh")
+
+
+TRANSLATED_FILES = ("scripts/ai.py", "ops/ops.py", "ops/cli_spec.py")
+
+
+def marked_texts() -> list[str]:
+    """Every literal in _("…") or N_("…") in the translated files — the same rule gettext's xgettext uses."""
+    import ast
+    seen: list[str] = []
+    for f in TRANSLATED_FILES:
+        for node in ast.walk(ast.parse((REPO / f).read_text())):
+            if (isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("_", "N_") and node.args
+                    and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+                if node.args[0].value not in seen:
+                    seen.append(node.args[0].value)
+    return seen
+
+
+class TestI18n(unittest.TestCase):
+    """English in the code, German in scripts/locale/de.json — complete, current and with the same placeholders."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = {k: os.environ.get(k) for k in ("AI_LANG", "XDG_CONFIG_HOME")}
+        os.environ["XDG_CONFIG_HOME"] = self.tmp.name
+        os.environ.pop("AI_LANG", None)
+
+    def tearDown(self):
+        for k, v in self.env.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        self.tmp.cleanup()
+
+    def test_catalog_is_complete_and_current(self):
+        de, texts = i18n.catalog("de"), marked_texts()
+        self.assertGreater(len(texts), 100)
+        self.assertEqual([t for t in texts if t not in de], [], "fehlt in scripts/locale/de.json")
+        self.assertEqual([t for t in de if t not in texts], [], "veraltet in scripts/locale/de.json")
+
+    def test_placeholders_match(self):
+        import string
+        fields = lambda s: sorted(f for _l, f, _s, _c in string.Formatter().parse(s) if f)  # noqa: E731
+        for en, de in i18n.catalog("de").items():
+            with self.subTest(text=en[:40]):
+                self.assertEqual(fields(en), fields(de))
+
+    def test_language_choice(self):
+        self.assertEqual(i18n.lang(), "en", "Standard ist Englisch")
+        i18n.set_lang("de")
+        self.assertEqual(i18n.lang(), "de", "gespeicherte Einstellung")
+        os.environ["AI_LANG"] = "en"
+        self.assertEqual(i18n.lang(), "en", "AI_LANG geht vor")
+        os.environ["AI_LANG"] = "fr"
+        self.assertEqual(i18n.lang(), "de", "unbekannte Sprache → Einstellung")
+
+    def test_config_command_saves_language(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ai.main(["config", "lang", "de"]), 0)
+        self.assertEqual(i18n.lang(), "de")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ai.main(["config", "lang", "xx"]), 2)
+
+    def test_every_help_renders_in_both_languages(self):
+        for code in i18n.LANGS:
+            os.environ["AI_LANG"] = code
+            texts = [ai.overview(color=False)] + [ai.help_command(c, color=False) for c in ai.REGISTRY] + \
+                    [ai.help_sub(c, s, color=False) for c in ai.REGISTRY for s in c.subs]
+            from ops import build_parser
+            texts.append(build_parser().format_help())
+            with self.subTest(lang=code):
+                self.assertTrue(all(texts))
+        self.assertIn("Unterbefehle", ai.help_command(ai.COMMANDS["ops"], color=False))
+        self.assertIn("Aufruf: ops", build_parser().format_help())
 
 
 class TestShellSetup(unittest.TestCase):

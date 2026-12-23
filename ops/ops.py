@@ -39,7 +39,9 @@ from agents.patch import PatchAgent           # noqa: E402
 from agents.reporter import report            # noqa: E402
 from agents.rotate import run_rotation        # noqa: E402
 from agents.scout import run_scout            # noqa: E402
-from cli_spec import COMMANDS                 # noqa: E402
+from cli_spec import COMMANDS, GROUPS         # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
+from i18n import _, lang                     # noqa: E402
 
 
 # --auto: a run is due if none happened since the most recent scheduled time (launchd plist). A run up to
@@ -64,68 +66,59 @@ def wait_for_docker(seconds: int = 180) -> None:
         time.sleep(10)
 
 
-OVERVIEW = """\
-Ops-Team: prüft, patcht und rotiert Secrets — täglich 9:30 von selbst (und beim Anmelden nachgeholt).
-Hilfe zu einem Befehl: ops BEFEHL --help  (oder ai-help ops BEFEHL)
+def overview() -> str:
+    """ops --help: short overview grouped by task (built from cli_spec, so it matches the commands)."""
+    width = max(len(f"ops {n}") for _title, names in GROUPS for n in names) + 2
+    lines = [_("Ops team: checks, patches and rotates secrets — daily at 9:30 by itself (caught up at login)."),
+             _("Help for a command: ops COMMAND --help  (or: ai help ops COMMAND)")]
+    for title, names in GROUPS:
+        lines += ["", _(title)] + [f"  {'ops ' + n:<{width}} {_(COMMANDS[n][0])}" for n in names]
+    lines += ["", _("Reports: ops/reports/ (latest.md) · exit code: 0 ok, 1 warning, 2 error, 3 crashed")]
+    return "\n".join(lines)
 
-Nachschauen
-  ops                    Überblick: Zeitpläne, letzte Läufe, neuester Bericht (= ops status)
-  ops report             Bericht + was die Agenten seit deinem letzten Blick getan haben
-  ops report --changes   Änderungshistorie
-
-Prüfen und aktualisieren
-  ops health             Zustand + verfügbare Updates jetzt prüfen
-  ops patch              alles aktualisieren (macht der tägliche Lauf ohnehin)
-  ops approve            vorgemerkte große Updates ansehen und mit y/n freigeben
-
-Secrets
-  ops rotate             Gateway-Schlüssel sofort tauschen, ohne Ausfall (bei Verdacht auf ein Leck)
-  ops admin-key          neuen Open-WebUI-Admin-Schlüssel aus der Zwischenablage hinterlegen
-
-Berichte: ops/reports/ (latest.md) · Exit-Code: 0 ok, 1 Warnung, 2 Fehler, 3 abgestürzt"""
 
 class HelpFormat(argparse.RawDescriptionHelpFormatter):
     def add_usage(self, usage, actions, groups, prefix=None):
-        super().add_usage(usage, actions, groups, prefix="Aufruf: ")
+        super().add_usage(usage, actions, groups, prefix=_("usage: "))
 
 
 class OpsParser(argparse.ArgumentParser):
-    """German errors with a pointer to the help (argparse's own are English)."""
-    WORDS = (("unrecognized arguments:", "unbekannte Option:"), ("invalid choice:", "unbekannter Befehl:"),
-             ("expected one argument", "Wert fehlt"), ("invalid int value:", "keine Zahl:"),
-             ("(choose from", "(möglich:"), (", maybe you meant", " — meintest du"), ("argument command: ", ""),
-             ("argument ", ""))
+    """Errors with a pointer to the help; in German, argparse's English wording is translated."""
+    GERMAN = (("unrecognized arguments:", "unbekannte Option:"), ("invalid choice:", "unbekannter Befehl:"),
+              ("expected one argument", "Wert fehlt"), ("invalid int value:", "keine Zahl:"),
+              ("(choose from", "(möglich:"), (", maybe you meant", " — meintest du"))
 
     def error(self, message: str):
-        for en, de in self.WORDS:
-            message = message.replace(en, de)
-        self.exit(2, f"{self.prog}: {message}\nHilfe: {self.prog} --help\n")
+        message = message.replace("argument command: ", "").replace("argument ", "")
+        if lang() == "de":
+            for en, de in self.GERMAN:
+                message = message.replace(en, de)
+        self.exit(2, f"{self.prog}: {message}\n" + _("Help: {prog} --help").format(prog=self.prog) + "\n")
 
 
-def _parser(**kw) -> argparse.ArgumentParser:
-    p = OpsParser(add_help=False, formatter_class=HelpFormat, **kw)
-    p._optionals.title = "Optionen"
-    p.add_argument("-h", "--help", action="help", help="diese Hilfe")
-    return p
+def _help_args(p: argparse.ArgumentParser) -> None:
+    p._optionals.title = _("options")
+    p.add_argument("-h", "--help", action="help", help=_("show this help"))
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = _parser(prog="ops", usage="ops [BEFEHL] [OPTIONEN]", description=OVERVIEW)
+    p = OpsParser(prog="ops", usage="ops " + _("[COMMAND] [OPTIONS]"), description=overview(), add_help=False,
+                  formatter_class=HelpFormat)
+    _help_args(p)
     # every option has a default here, so the dispatch can read any of them whatever the command
     p.set_defaults(command="status", dry_run=False, no_ai=False, quiet=False, no_updates=False, auto=False,
                    yes=False, changes=False, days=30, daily=False)
     sub = p.add_subparsers(dest="command", help=argparse.SUPPRESS)
     for name, (summary, details, options) in COMMANDS.items():
-        c = sub.add_parser(name, add_help=False, formatter_class=HelpFormat,
-                           prog=f"ops {name}", usage=f"ops {name}" + (" [OPTIONEN]" if options else ""),
-                           description=f"{summary}\n\n{details}")
-        c._optionals.title = "Optionen"
-        c.add_argument("-h", "--help", action="help", help="diese Hilfe")
+        c = sub.add_parser(name, add_help=False, formatter_class=HelpFormat, prog=f"ops {name}",
+                           usage=f"ops {name}" + (" " + _("[OPTIONS]") if options else ""),
+                           description=f"{_(summary)}\n\n{_(details)}")
+        _help_args(c)
         for flag, text in options:
             if flag == "--days":
-                c.add_argument(flag, type=int, default=30, metavar="N", help=text)
+                c.add_argument(flag, type=int, default=30, metavar="N", help=_(text))
             else:
-                c.add_argument(flag, action="store_true", help=text)
+                c.add_argument(flag, action="store_true", help=_(text))
         if name == "patch":
             c.add_argument("--daily", action="store_true", help=argparse.SUPPRESS)   # old flag, same as "patch"
     return p

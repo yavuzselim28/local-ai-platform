@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ["AI_LANG"] = "en"   # CLI help/errors in the default language, whatever the user saved
 import lib                                   # noqa: E402
 from lib import FAIL, OK, WARN, Result, Update, version_kind  # noqa: E402
 import agents.health as health               # noqa: E402
@@ -552,14 +553,21 @@ class TestCli(unittest.TestCase):
             with self.subTest(name=name), contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
                 build_parser().parse_args([name, "--help"])
             self.assertEqual(e.exception.code, 0)
-            self.assertIn(f"Aufruf: ops {name}", out.getvalue())
-            self.assertNotIn("show this help", out.getvalue())
+            self.assertIn(f"usage: ops {name}", out.getvalue())
 
     def test_options_belong_to_their_command(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
             self.parse("report", "--yes")
-        self.assertIn("unbekannte Option: --yes", err.getvalue())
+        self.assertIn("unrecognized arguments: --yes", err.getvalue())
+        os.environ["AI_LANG"] = "de"
+        try:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+                self.parse("report", "--yes")
+            self.assertIn("unbekannte Option: --yes", err.getvalue())
+        finally:
+            os.environ["AI_LANG"] = "en"
 
 
 if __name__ == "__main__":

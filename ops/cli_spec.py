@@ -1,36 +1,51 @@
 """Commands of the ops CLI — shared by ops.py (argparse, help) and the ai CLI (scripts/ai.py: overview,
-help, tab completion). Plain data, no imports: the ai CLI reads it on every TAB."""
+help, tab completion). Plain data without imports: the ai CLI reads it on every TAB.
 
-# command → (one-line summary, details for "ops BEFEHL --help", options)
-NO_AI = ("--no-ai", "ohne KI-Zusammenfassung im Bericht")
-QUIET = ("--quiet", "ohne macOS-Benachrichtigung")
+Texts are English and marked with N_() for translation; they are translated where they are shown
+(scripts/i18n.py, catalog scripts/locale/de.json)."""
+
+
+def N_(text: str) -> str:   # translation marker (same as i18n.N_, kept local: this module imports nothing)
+    return text
+
+
+NO_AI = ("--no-ai", N_("no AI summary in the report"))
+QUIET = ("--quiet", N_("no macOS notification"))
+DRY_RUN = ("--dry-run", N_("only show what would happen"))
+
+# command → (one-line summary, details for "ops COMMAND --help", options)
 COMMANDS = {
-    "status": ("Überblick: Zeitpläne, letzte Läufe, neuester Bericht",
-               "Zeigt nur an, ändert nichts. Auch: ops-status, ops ohne Befehl.", []),
-    "report": ("Bericht + was die Agenten seit deinem letzten Blick getan haben",
-               "Beispiele:\n  ops report                       neuester Bericht\n"
-               "  ops report --changes             was wurde wann warum geändert (30 Tage)\n"
-               "  ops report --changes --days 7    nur die letzten 7 Tage",
-               [("--changes", "Änderungshistorie statt Bericht"),
-                ("--days", "Zeitraum für --changes in Tagen (Standard 30)")]),
-    "health": ("Zustand + verfügbare Updates prüfen",
-               "Docker/Kubernetes, Pods, Speicher, KI-Stack, Secrets, Repo, Updates — nur lesen, ändert nichts.",
-               [NO_AI, QUIET, ("--no-updates", "Update-Prüfung überspringen (schneller)")]),
-    "patch": ("alles aktualisieren, danach Health-Check",
-              "Brew (inkl. Docker Desktop), Open WebUI, ArgoCD, ingress-nginx, mlx-lm, MemPalace und — wenn\n"
-              "fällig — die Rotation des Gateway-Schlüssels. Jeder Schritt mit Rollback. Läuft täglich 9:30 von selbst.",
-              [("--dry-run", "nur anzeigen, was passieren würde"), NO_AI, QUIET,
-               ("--auto", "nur laufen, wenn der heutige Termin noch nicht lief (für launchd)")]),
-    "approve": ("vorgemerkte große Updates ansehen und freigeben",
-                "Neben-/Hauptversionen, bei denen der Scout etwas Relevantes fand, warten hier auf dein y/n.",
-                [("--yes", "alle vorgemerkten Updates ohne Rückfrage einspielen"),
-                 ("--dry-run", "nur anzeigen, was passieren würde"), NO_AI]),
-    "rotate": ("Gateway-Schlüssel sofort tauschen, ohne Ausfall",
-               "Sonst automatisch alle 90 Tage im Patch-Lauf. Bei Verdacht auf ein Leck sofort ausführen.\n"
-               "Ablauf, Fehlerbilder, Notfall: docs/runbooks/secret-rotation.md",
-               [("--dry-run", "nur prüfen, ob eine Rotation jetzt klappen würde"), NO_AI, QUIET]),
-    "admin-key": ("Open-WebUI-Admin-Schlüssel aus der Zwischenablage hinterlegen",
-                  "Den Schlüssel in Open WebUI mit dem Kopier-Symbol kopieren, dann: ops admin-key\n"
-                  "Wird geprüft (Format, Open WebUI nimmt ihn an), im Schlüsselbund gespeichert, Zwischenablage geleert.\n"
-                  "Ein ungültiger Wert überschreibt nie den bisherigen Schlüssel.", []),
+    "status": (N_("overview: schedules, last runs, latest report"),
+               N_("Only shows, changes nothing. Also: ops-status, or ops without a command."), []),
+    "report": (N_("report + what the agents did since you last looked"),
+               N_("Examples:\n  ops report                       latest report\n"
+                  "  ops report --changes             what changed when and why (30 days)\n"
+                  "  ops report --changes --days 7    only the last 7 days"),
+               [("--changes", N_("change history instead of the report")),
+                ("--days", N_("period for --changes in days (default 30)"))]),
+    "health": (N_("check state + available updates"),
+               N_("Docker/Kubernetes, pods, storage, AI stack, secrets, repo, updates — read-only, changes nothing."),
+               [NO_AI, QUIET, ("--no-updates", N_("skip the update check (faster)"))]),
+    "patch": (N_("update everything, then a health check"),
+              N_("Brew (incl. Docker Desktop), Open WebUI, ArgoCD, ingress-nginx, mlx-lm, MemPalace and — when\n"
+                 "due — the gateway key rotation. Every step with rollback. Runs daily at 9:30 by itself."),
+              [DRY_RUN, NO_AI, QUIET, ("--auto", N_("only run if today's scheduled run has not happened (launchd)"))]),
+    "approve": (N_("review and approve queued major updates"),
+                N_("Minor/major versions where the scout found something relevant wait here for your y/n."),
+                [("--yes", N_("apply all queued updates without asking")), DRY_RUN, NO_AI]),
+    "rotate": (N_("replace the gateway key now, without downtime"),
+               N_("Otherwise automatic every 90 days in the patch run. Run it right away if you suspect a leak.\n"
+                  "Flow, failures, emergency: docs/runbooks/secret-rotation.md"),
+               [("--dry-run", N_("only check whether a rotation would work now")), NO_AI, QUIET]),
+    "admin-key": (N_("store the Open WebUI admin key from the clipboard"),
+                  N_("Copy the key in Open WebUI with the copy icon, then: ops admin-key\n"
+                     "It is checked (format, accepted by Open WebUI), stored in the keychain, the clipboard cleared.\n"
+                     "An invalid value never replaces the current key."), []),
 }
+
+# overview of "ops --help", grouped by task
+GROUPS = (
+    (N_("Look"), ("status", "report")),
+    (N_("Check and update"), ("health", "patch", "approve")),
+    (N_("Secrets"), ("rotate", "admin-key")),
+)

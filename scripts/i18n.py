@@ -1,0 +1,73 @@
+"""Tiny gettext-style translation for the CLIs (standard library only).
+
+English is the source language: texts are written in English in the code and wrapped in _("…") where they
+are shown, or N_("…") where they are only defined (data tables) and translated later with _(). Translations
+live in scripts/locale/<lang>.json as {"English text": "translated text"}; a missing entry falls back to
+English. The tests (scripts/test_ai_cli.py) check that every wrapped text has a translation.
+
+Language, first match wins:
+  1. AI_LANG=de|en           for one call or a shell
+  2. ai config lang de|en    saved in ~/.config/ai/config.json
+  3. English
+"""
+from __future__ import annotations
+
+import json
+import os
+from functools import lru_cache
+from pathlib import Path
+
+LANGS = ("en", "de")
+DEFAULT = "en"
+LOCALE_DIR = Path(__file__).resolve().parent / "locale"
+
+
+def config_file() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "ai" / "config.json"
+
+
+def _config() -> dict:
+    try:
+        return json.loads(config_file().read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def lang() -> str:
+    env = os.environ.get("AI_LANG", "").strip().lower()[:2]
+    if env in LANGS:
+        return env
+    saved = str(_config().get("lang", "")).lower()
+    return saved if saved in LANGS else DEFAULT
+
+
+def set_lang(value: str) -> None:
+    if value not in LANGS:
+        raise ValueError(value)
+    cfg = {**_config(), "lang": value}
+    path = config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2) + "\n")
+    os.replace(tmp, path)
+
+
+@lru_cache(maxsize=None)
+def catalog(code: str) -> dict[str, str]:
+    if code == DEFAULT:
+        return {}
+    try:
+        return json.loads((LOCALE_DIR / f"{code}.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _(text: str) -> str:
+    """Translate text into the current language (English stays as it is)."""
+    return catalog(lang()).get(text, text) if text else text
+
+
+def N_(text: str) -> str:
+    """Mark a text for translation without translating it now (data tables); translate with _() when shown."""
+    return text
