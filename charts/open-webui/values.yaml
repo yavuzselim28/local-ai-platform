@@ -19,13 +19,13 @@ openWebui:
   #   kubectl -n ai create secret generic gateway-key --from-file=api-key=<key file>
   # Open WebUI reads OPENAI_API_KEYS only on a fresh database; otherwise set the key in
   # Admin → Settings → Connections.
-  gatewayKeySecret: ""
+  gatewayKeySecret: gateway-key   # from secrets/gateway-key.enc.yaml (SOPS, ArgoCD app "secrets")
   env:
     OPENAI_API_BASE_URL: "http://10.254.254.254:8000/v1"
     OPENAI_API_KEY: "dummy"
     # Connections: 8000 = vllm-swift (ai-qwen-vllm), 8081 = Qwen3.8 Daily, 8082 = Qwen3-Coder, 8083 = qwen-auto AI-Gateway (alle via ai-qwen-mlx)
     OPENAI_API_BASE_URLS: "http://10.254.254.254:8000/v1;http://10.254.254.254:8081/v1;http://10.254.254.254:8082/v1;http://10.254.254.254:8083/v1"
-    OPENAI_API_KEYS: "dummy;dummy;dummy;dummy"
+    OPENAI_API_KEYS: "dummy;dummy;dummy;$(GATEWAY_KEY)"   # 4th = gateway (needs its key)
   # More environment variables for Open WebUI (name: value)
   extraEnv:
     # Text recognition for scanned PDFs and images: otherwise Open WebUI reads PDFs without OCR (scan → empty).
@@ -35,7 +35,7 @@ openWebui:
     # gewinnt gegen die Variable. Hier wirken sie nur bei frischer DB; sonst Admin → Einstellungen → Dokumente.
     CONTENT_EXTRACTION_ENGINE: "paddleocr_vl"
     PADDLEOCR_VL_BASE_URL: "http://10.254.254.254:8083"
-    PADDLEOCR_VL_TOKEN: "local"   # Pflichtfeld in Open WebUI; das Gateway ist nur lokal erreichbar
+    PADDLEOCR_VL_TOKEN: "$(GATEWAY_KEY)"   # sent as "token <key>" to the gateway
     # Sends the user id (X-OpenWebUI-User-Id) to the gateway: every user gets an own memory wing,
     # memories never cross between users (scripts/gateway/memory.py, memory_wing).
     ENABLE_FORWARD_USER_INFO_HEADERS: "True"
