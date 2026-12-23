@@ -225,7 +225,7 @@ class TestRobustness(unittest.TestCase):
         self.assertLess(calls.index(["brew", "cleanup"]), calls.index(upgrade))
 
     def test_crashing_check_becomes_warning(self):
-        names = ("check_docker_k8s", "check_memory_disk", "check_ai_stack", "check_repo")
+        names = ("check_docker_k8s", "check_memory_disk", "check_ai_stack", "check_secrets", "check_repo")
         saved = {n: getattr(health, n) for n in names}
         def boom(r):
             raise ValueError("Extra data")

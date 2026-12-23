@@ -261,7 +261,7 @@ to catch up runs missed while the Mac was off).
 
 | Agent | Task |
 |-------|------|
-| Health | Docker/K8s, pod restarts, disk/swap/RAM, AI stack incl. memory, repo state, available updates — read-only |
+| Health | Docker/K8s, pod restarts, disk/swap/RAM, AI stack incl. memory, secrets (rotation ready: admin key valid, Open WebUI in sync), repo state, available updates — read-only |
 | Patch | One daily run: Homebrew incl. Docker Desktop, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`), mlx-lm (tested via test stack), MemPalace (backup every run; update → check → rollback of version and data), ArgoCD/ingress-nginx: patches always, minor/major versions automatically when the scout finds nothing affecting this setup, otherwise queued for `ops approve` (y/n) — all with rollback |
 | Rotation | Gateway API key: every 90 days in the patch run or `ops rotate`, without downtime (key file new+old → SOPS commit → ArgoCD → Open WebUI admin API → chat check → old key rejected), rollback on every step, only fingerprints in reports |
 | Scout | Reads release notes between installed and latest version with the local model: security fixes, breaking changes, and whether they affect the configuration actually in use |

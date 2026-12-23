@@ -45,7 +45,13 @@ ops rotate              # rotate now
 ai-report --changes                    # history: when, which fingerprints, which commit
 cat ops/state/rotation.json            # last rotation (time, commit, fingerprint)
 ```
-The daily patch report shows the key's age under **Secrets** (`… Tage alt, Rotation in … Tagen`).
+The daily report shows under **Secrets → Rotation** whether the next rotation could run: admin key valid, Open WebUI in sync with the gateway, key age. A deleted or replaced admin key therefore shows up as ⚠️ the next day, not when a rotation is due.
+
+**Replaced the admin key?** Copy the new one with the copy icon (not the masked dots), then:
+```bash
+security add-generic-password -U -a ops -s ai-ops-openwebui-admin -w "$(pbpaste | tr -d '[:space:]')" && pbcopy </dev/null
+ops rotate --dry-run   # should report "Voraussetzungen erfüllt"
+```
 
 ## When something goes wrong
 The agent rolls back on its own and reports **⚠️ abgebrochen … zurückgerollt**. Everything is back on the old

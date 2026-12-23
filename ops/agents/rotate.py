@@ -247,6 +247,43 @@ def default_deps() -> Deps:
     return Deps(key_file=KeyFile(config.GATEWAY_KEY_FILE), webui=lambda: OpenWebUI(WEBUI_URL, token) if token else None)
 
 
+def readiness(deps: Deps, key: str) -> tuple[str, WebUI | None]:
+    """Can a rotation run right now? Read-only: "" = ready (with the Open WebUI client), else the reason.
+    Shared by the rotation's precondition and the daily health check, so both always agree."""
+    webui = deps.webui()
+    if webui is None:
+        return (f"kein Open-WebUI-Admin-Schlüssel im Schlüsselbund ({WEBUI_TOKEN_SERVICE}) — "
+                "siehe docs/runbooks/secret-rotation.md"), None
+    try:   # everything must use the same key, otherwise a rotation would break something
+        in_sync = webui.gateway_key() == key and webui.ocr_token() == key
+    except WebUIError as e:
+        hint = (" — neuen Admin-Schlüssel in den Schlüsselbund (docs/runbooks/secret-rotation.md)"
+                if any(c in str(e) for c in ("HTTP 401", "HTTP 403")) else "")
+        return f"Open WebUI nicht erreichbar oder Admin-Schlüssel ungültig ({e}){hint}", None
+    if not in_sync:
+        return "Open WebUI nutzt einen anderen Schlüssel als das Gateway — erst angleichen", None
+    if not deps.gateway_accepts(key, 200):
+        return "Gateway nimmt den aktuellen Schlüssel nicht an (läuft es? ai-start)", None
+    return "", webui
+
+
+def check_rotation_ready(r: Result, deps: Deps | None = None) -> None:
+    """Daily health check: is the next rotation (90-day or emergency "ops rotate") able to run?
+    Finds a deleted/replaced admin key or a hand-edited Open WebUI the next day, not after 90 days."""
+    deps = deps or default_deps()
+    key = (deps.key_file.read() or [""])[0]
+    if not key:
+        r.add("Secrets", "Rotation", INFO, "Gateway ohne Schlüssel — nichts zu rotieren")
+        return
+    why, _ = readiness(deps, key)
+    if why:
+        r.add("Secrets", "Rotation", WARN, f"nicht bereit: {why}")
+        return
+    age = Rotator(Result(agent="probe"), deps).age_days() or 0
+    r.add("Secrets", "Rotation", OK, f"bereit (Admin-Schlüssel gültig, Open WebUI synchron) — Gateway-Schlüssel "
+          f"{age:.0f} Tage alt, nächste Rotation in {max(ROTATE_AFTER_DAYS - age, 0):.0f} Tagen")
+
+
 class Rotator:
     def __init__(self, r: Result, deps: Deps | None = None, dry_run: bool = False,
                  after_days: int = ROTATE_AFTER_DAYS):
@@ -283,18 +320,9 @@ class Rotator:
         if not old:
             self.r.add("Secrets", COMPONENT, INFO, "Gateway ohne Schlüssel — nichts zu rotieren")
             return False
-        webui = d.webui()
-        if webui is None:
-            return self._skip(f"fällig ({reason}), aber kein Open-WebUI-Admin-Schlüssel im Schlüsselbund "
-                              f"({WEBUI_TOKEN_SERVICE}) — siehe docs/runbooks/secret-rotation.md")
-        try:   # precondition: everything uses the same key, otherwise a rotation would break something
-            in_sync = webui.gateway_key() == old and webui.ocr_token() == old
-        except WebUIError as e:
-            return self._skip(f"Open WebUI nicht erreichbar oder Admin-Schlüssel ungültig ({e})")
-        if not in_sync:
-            return self._skip("Open WebUI nutzt einen anderen Schlüssel als das Gateway — erst angleichen")
-        if not d.gateway_accepts(old, 200):
-            return self._skip("Gateway nimmt den aktuellen Schlüssel nicht an (läuft es? ai-start)")
+        why, webui = readiness(d, old)
+        if why or webui is None:
+            return self._skip(f"{why} ({reason})")
 
         self.act(f"{COMPONENT} rotieren ({reason}): {fingerprint(old)} → neu, ohne Ausfall")
         if self.dry_run:

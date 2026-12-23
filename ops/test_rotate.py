@@ -20,7 +20,8 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib                                   # noqa: E402
 from lib import FAIL, INFO, OK, WARN, Result  # noqa: E402
-from agents.rotate import Deps, KeyFile, OpenWebUI, Rotator, WebUIError, fingerprint, secret_yaml  # noqa: E402
+from agents.rotate import (Deps, KeyFile, OpenWebUI, Rotator, WebUIError, check_rotation_ready,  # noqa: E402
+                          fingerprint, secret_yaml)
 
 _STATE_TMP = tempfile.TemporaryDirectory()
 lib.STATE_DIR = Path(_STATE_TMP.name)
@@ -223,6 +224,46 @@ class TestPreconditions(RotationTest):
         self.assert_unchanged()
         self.assertEqual(self.pushed, [])
         self.assertTrue(self.r.actions[0].startswith("[Probelauf]"))
+
+
+class TestDailyReadiness(RotationTest):
+    """The health check must spot a broken setup the next day — read-only, never changing anything."""
+
+    def check(self, **over):
+        check_rotation_ready(self.r, self.deps(**over))
+        return self.r.checks[-1]
+
+    def test_ready_reports_age_and_next_rotation(self):
+        c = self.check()
+        self.assertEqual((c.area, c.name, c.level), ("Secrets", "Rotation", OK))
+        self.assertIn("nächste Rotation in", c.message)
+        self.assertEqual(self.webui.calls, ["gateway_key", "ocr_token"], "nur lesen")
+        self.assert_unchanged()
+
+    def test_deleted_admin_key_warns_with_hint(self):
+        self.webui.fail_on = "gateway_key"
+        self.webui._maybe_fail = lambda name: (_ for _ in ()).throw(WebUIError("/openai/config: HTTP 401"))
+        c = self.check()
+        self.assertEqual(c.level, WARN)
+        self.assertIn("neuen Admin-Schlüssel", c.message)
+
+    def test_missing_admin_key_warns(self):
+        self.assertIn("Schlüsselbund", self.check(webui=lambda: None).message)
+
+    def test_hand_edited_open_webui_warns(self):
+        self.webui.key = "x" * 64
+        c = self.check()
+        self.assertEqual(c.level, WARN)
+        self.assertIn("angleichen", c.message)
+
+    def test_no_key_file_is_info(self):
+        self.key_file.write([])
+        self.assertEqual(self.check().level, INFO)
+
+    def test_no_secret_in_health_output(self):
+        self.webui.key = NEW
+        self.check()
+        self.assert_no_secret_leaked()
 
 
 class TestSchedule(RotationTest):

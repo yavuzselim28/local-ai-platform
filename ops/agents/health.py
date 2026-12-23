@@ -272,6 +272,11 @@ def _guarded(r: Result, area: str, check, *args):
         return None
 
 
+def check_secrets(r: Result) -> None:
+    from agents.rotate import check_rotation_ready
+    check_rotation_ready(r)
+
+
 def run_health(with_updates: bool = True) -> Result:
     r = Result(agent="health")
     k8s_ok = bool(_guarded(r, "Kubernetes", check_docker_k8s))
@@ -281,6 +286,7 @@ def run_health(with_updates: bool = True) -> Result:
         _guarded(r, "GitOps", check_gitops)
     _guarded(r, "Speicher", check_memory_disk)
     _guarded(r, "KI-Stack", check_ai_stack)
+    _guarded(r, "Secrets", check_secrets)
     _guarded(r, "Repo", check_repo)
     if with_updates:
         _guarded(r, "Updates", check_updates, k8s_ok)
