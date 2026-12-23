@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib                                   # noqa: E402
 from lib import FAIL, INFO, OK, WARN, Result  # noqa: E402
 from agents.rotate import (Deps, KeyFile, OpenWebUI, Rotator, WebUIError, check_rotation_ready,  # noqa: E402
-                          fingerprint, secret_yaml)
+                          fingerprint, secret_yaml, store_admin_key)
 
 _STATE_TMP = tempfile.TemporaryDirectory()
 lib.STATE_DIR = Path(_STATE_TMP.name)
@@ -245,7 +245,7 @@ class TestDailyReadiness(RotationTest):
         self.webui._maybe_fail = lambda name: (_ for _ in ()).throw(WebUIError("/openai/config: HTTP 401"))
         c = self.check()
         self.assertEqual(c.level, WARN)
-        self.assertIn("neuen Admin-Schlüssel", c.message)
+        self.assertIn("ops admin-key", c.message)
 
     def test_missing_admin_key_warns(self):
         self.assertIn("Schlüsselbund", self.check(webui=lambda: None).message)
@@ -264,6 +264,41 @@ class TestDailyReadiness(RotationTest):
         self.webui.key = NEW
         self.check()
         self.assert_no_secret_leaked()
+
+
+class TestStoreAdminKey(unittest.TestCase):
+    """ops admin-key must never replace a working key with something broken."""
+    GOOD = "sk-" + "0123456789abcdef" * 2
+
+    def run_store(self, clip, problem=""):
+        self.stored, self.cleared = [], []
+        ok, msg = store_admin_key(paste=lambda: clip, store=lambda s, k: self.stored.append((s, k)) or True,
+                                  clear=lambda: self.cleared.append(True), check=lambda k: problem)
+        return ok, msg
+
+    def test_valid_key_is_stored_and_clipboard_cleared(self):
+        ok, msg = self.run_store(f"  {self.GOOD}\n")
+        self.assertTrue(ok)
+        self.assertEqual(self.stored, [("ai-ops-openwebui-admin", self.GOOD)])
+        self.assertEqual(self.cleared, [True])
+        self.assertNotIn(self.GOOD, msg)
+
+    def test_masked_dots_are_explained(self):
+        ok, msg = self.run_store("•" * 35)
+        self.assertFalse(ok)
+        self.assertIn("Kopier-Symbol", msg)
+        self.assertEqual(self.stored, [])
+
+    def test_copied_command_is_rejected(self):
+        ok, _ = self.run_store('security add-generic-password -U -a ops -s ai-ops-openwebui-admin -w "$(pbpaste)"')
+        self.assertFalse(ok)
+        self.assertEqual((self.stored, self.cleared), ([], []), "Zwischenablage bleibt, damit man sieht, was drin war")
+
+    def test_key_rejected_by_open_webui_is_not_stored(self):
+        ok, msg = self.run_store(self.GOOD, problem="/openai/config: HTTP 401")
+        self.assertFalse(ok)
+        self.assertIn("HTTP 401", msg)
+        self.assertEqual(self.stored, [])
 
 
 class TestSchedule(RotationTest):

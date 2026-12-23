@@ -11,6 +11,7 @@
   python3 ops/ops.py patch               # alles aktualisieren: Brew (inkl. Docker Desktop), Open WebUI, ArgoCD,
                                          # ingress-nginx, mlx-lm, MemPalace — danach Health-Check
   python3 ops/ops.py patch --dry-run     # nur anzeigen, was passieren würde
+  python3 ops/ops.py admin-key           # Open-WebUI-Admin-Schlüssel aus der Zwischenablage prüfen und hinterlegen
   python3 ops/ops.py rotate              # Gateway-Schlüssel sofort rotieren, ohne Ausfall (sonst alle 90 Tage im
                                          # Patch-Lauf; --dry-run prüft nur die Voraussetzungen)
   … --auto                               # (launchd) nur laufen, wenn seit dem letzten Termin noch keiner lief
@@ -65,7 +66,7 @@ def wait_for_docker(seconds: int = 180) -> None:
 def main() -> int:
     p = argparse.ArgumentParser(prog="ops", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", nargs="?", default="status", choices=["status", "health", "patch", "approve", "report",
-                                                                    "rotate"])
+                                                                    "rotate", "admin-key"])
     p.add_argument("--daily", action="store_true", help=argparse.SUPPRESS)   # old flag, same as plain "patch"
     p.add_argument("--dry-run", action="store_true", help="nur anzeigen, was der Patch-Agent tun würde")
     p.add_argument("--no-ai", action="store_true", help="ohne KI-Zusammenfassung")
@@ -86,6 +87,13 @@ def main() -> int:
         return 0
     if a.command == "approve":
         return approve(a)
+    if a.command == "admin-key":   # Open WebUI admin key for the rotation agent → keychain
+        from agents.rotate import store_admin_key
+        ok, msg = store_admin_key()
+        print(("✅ " if ok else "❌ ") + msg)
+        if ok:
+            print("   Prüfen: ops rotate --dry-run · auch in Passwörter aktualisieren")
+        return 0 if ok else 1
 
     mode = "daily"
     if a.auto and a.command == "patch":

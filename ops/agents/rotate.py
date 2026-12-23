@@ -20,6 +20,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -170,6 +171,53 @@ def keychain_get(service: str) -> str:
     return out.strip() if rc == 0 else ""
 
 
+def keychain_set(service: str, secret: str) -> bool:
+    """Store/replace a secret in the login keychain. Passed via stdin (security -w without a value prompts),
+    so it never shows up in the process list."""
+    p = subprocess.run(["security", "add-generic-password", "-U", "-a", "ops", "-s", service, "-w"],
+                       input=f"{secret}\n{secret}\n", capture_output=True, text=True, timeout=10, env=ENV)
+    return p.returncode == 0
+
+
+def clipboard_get() -> str:
+    return subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=5).stdout
+
+
+def clipboard_clear() -> None:
+    subprocess.run(["pbcopy"], input="", text=True, timeout=5)
+
+
+ADMIN_KEY_FORMAT = re.compile(r"sk-[A-Za-z0-9]{20,}")
+
+
+def store_admin_key(paste: Callable[[], str] = clipboard_get, store: Callable[[str, str], bool] = keychain_set,
+                    clear: Callable[[], None] = clipboard_clear,
+                    check: Callable[[str], str] | None = None) -> tuple[bool, str]:
+    """ops admin-key: Open WebUI admin key from the clipboard → validated → tested → keychain → clipboard cleared.
+    Never overwrites a working key with something that is not a valid, accepted admin key."""
+    key = "".join(paste().split())
+    if not ADMIN_KEY_FORMAT.fullmatch(key):
+        what = ("verdeckte Punkte (•••) — in Open WebUI das Kopier-Symbol neben dem Schlüssel nehmen"
+                if "•" in key else "leer" if not key else f"{len(key)} Zeichen, beginnt nicht mit sk-")
+        return False, f"In der Zwischenablage ist kein Open-WebUI-Schlüssel ({what}). Schlüsselbund unverändert."
+    check = check or (lambda k: _admin_key_problem(OpenWebUI(WEBUI_URL, k)))
+    problem = check(key)
+    if problem:
+        return False, f"Open WebUI nimmt den Schlüssel nicht an ({problem}). Schlüsselbund unverändert."
+    if not store(WEBUI_TOKEN_SERVICE, key):
+        return False, "Speichern im Schlüsselbund fehlgeschlagen."
+    clear()
+    return True, "Admin-Schlüssel geprüft und im Schlüsselbund gespeichert, Zwischenablage geleert."
+
+
+def _admin_key_problem(webui: OpenWebUI) -> str:
+    try:
+        webui.gateway_key()
+        return ""
+    except WebUIError as e:
+        return str(e)
+
+
 def secret_yaml(value: str) -> str:
     return SECRET_TEMPLATE.format(name=SECRET_NAME, namespace=SECRET_NAMESPACE, value=value)
 
@@ -252,12 +300,12 @@ def readiness(deps: Deps, key: str) -> tuple[str, WebUI | None]:
     Shared by the rotation's precondition and the daily health check, so both always agree."""
     webui = deps.webui()
     if webui is None:
-        return (f"kein Open-WebUI-Admin-Schlüssel im Schlüsselbund ({WEBUI_TOKEN_SERVICE}) — "
-                "siehe docs/runbooks/secret-rotation.md"), None
+        return (f"kein Open-WebUI-Admin-Schlüssel im Schlüsselbund ({WEBUI_TOKEN_SERVICE}) — Schlüssel kopieren, "
+                "dann: ops admin-key (Einrichtung: docs/runbooks/secret-rotation.md)"), None
     try:   # everything must use the same key, otherwise a rotation would break something
         in_sync = webui.gateway_key() == key and webui.ocr_token() == key
     except WebUIError as e:
-        hint = (" — neuen Admin-Schlüssel in den Schlüsselbund (docs/runbooks/secret-rotation.md)"
+        hint = (" — neuen Admin-Schlüssel kopieren, dann: ops admin-key"
                 if any(c in str(e) for c in ("HTTP 401", "HTTP 403")) else "")
         return f"Open WebUI nicht erreichbar oder Admin-Schlüssel ungültig ({e}){hint}", None
     if not in_sync:

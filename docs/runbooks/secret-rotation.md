@@ -31,11 +31,10 @@ The agent needs an Open WebUI admin API key so it can change the two settings in
    - *Allowed Endpoints*:
      `/openai/config,/openai/config/update,/api/v1/retrieval/config,/api/v1/retrieval/config/update,/api/chat/completions`
 2. **Create the key** as the admin user: Settings → Account → API Keys → create. It starts with `sk-`.
-3. **Store it in the login keychain.** Copy the key to the clipboard, then:
-   ```bash
-   security add-generic-password -U -a ops -s ai-ops-openwebui-admin -w "$(pbpaste)" && pbcopy </dev/null
-   ```
-   Also keep the key in the password manager.
+3. **Hand it to the agent.** Copy the key with the copy icon next to it (not the masked dots), then run
+   `ops admin-key`. The command checks the format, tests the key against Open WebUI, stores it in the login
+   keychain (`ai-ops-openwebui-admin`) and clears the clipboard. Anything invalid is rejected and the keychain
+   stays unchanged. Also keep the key in the password manager.
 4. **Check**: `ops rotate --dry-run` should report "Voraussetzungen erfüllt".
 
 ## Operations
@@ -47,11 +46,7 @@ cat ops/state/rotation.json            # last rotation (time, commit, fingerprin
 ```
 The daily report shows under **Secrets → Rotation** whether the next rotation could run: admin key valid, Open WebUI in sync with the gateway, key age. A deleted or replaced admin key therefore shows up as ⚠️ the next day, not when a rotation is due.
 
-**Replaced the admin key?** Copy the new one with the copy icon (not the masked dots), then:
-```bash
-security add-generic-password -U -a ops -s ai-ops-openwebui-admin -w "$(pbpaste | tr -d '[:space:]')" && pbcopy </dev/null
-ops rotate --dry-run   # should report "Voraussetzungen erfüllt"
-```
+**Replaced the admin key?** Copy the new one with the copy icon, then run `ops admin-key`.
 
 ## When something goes wrong
 The agent rolls back on its own and reports **⚠️ abgebrochen … zurückgerollt**. Everything is back on the old
