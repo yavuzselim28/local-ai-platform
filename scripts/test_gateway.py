@@ -696,6 +696,55 @@ class TestThinkBudget(unittest.TestCase):
         self.assertEqual([m["id"] for m in listed["data"]], ["qwen-auto", "qwen-coder", "qwen-fast"])
 
 
+class TestGatewayKey(unittest.TestCase):
+    """With a key configured, nothing but /health works without it (user headers are only trusted then)."""
+    KEY = "geheim-123"
+
+    def setUp(self):
+        from gateway.server import App, GatewayServer
+        self.tmp = tempfile.TemporaryDirectory()
+        stats = StatsWriter(os.path.join(self.tmp.name, "s.jsonl"), max_bytes=1_000_000)
+        self.gateway = GatewayServer(("127.0.0.1", 0), App(stats=stats, api_key=self.KEY))
+        threading.Thread(target=self.gateway.serve_forever, args=(0.02,), daemon=True).start()
+
+    def tearDown(self):
+        self.gateway.shutdown(); self.gateway.server_close(); self.tmp.cleanup()
+
+    def status(self, path, auth=None, post=False):
+        import urllib.error
+        import urllib.request
+        headers = {"Content-Type": "application/json", **({"Authorization": auth} if auth else {})}
+        req = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}{path}",
+                                     b"{}" if post else None, headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_requests_without_valid_key_are_refused(self):
+        with self.assertLogs("gateway", "WARNING"):
+            self.assertEqual(self.status("/v1/chat/completions", post=True), 401)
+            self.assertEqual(self.status("/v1/chat/completions", "Bearer falsch", post=True), 401)
+            self.assertEqual(self.status("/layout-parsing", "Bearer", post=True), 401)
+            self.assertEqual(self.status("/v1/models"), 401)
+
+    def test_valid_key_passes(self):
+        self.assertEqual(self.status("/v1/models", f"Bearer {self.KEY}"), 200)
+        self.assertEqual(self.status("/v1/unbekannt", f"Bearer {self.KEY}", post=True), 404)   # past the check
+        self.assertEqual(self.status("/v1/unbekannt", f"token {self.KEY}", post=True), 404)    # Open WebUI OCR
+
+    def test_health_stays_open(self):
+        self.assertEqual(self.status("/health"), 200)
+
+    def test_auth_headers_follow_config(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"QWEN_GATEWAY_KEY": " k1 "}):
+            self.assertEqual(config.auth_headers(), {"Authorization": "Bearer k1"})
+        with mock.patch.dict(os.environ, {"QWEN_GATEWAY_KEY": "", "QWEN_GATEWAY_KEY_FILE": "/nicht/da"}):
+            self.assertEqual(config.auth_headers(), {})
+
+
 # ── Memory (MemPalace) ─────────────────────────────────────────
 class FakePalace:
     """Minimal MemPalace stand-in: POST /mcp (tools/call) and GET /healthz, records all calls."""
@@ -1219,7 +1268,8 @@ def chat(model, text, stream=True, extra=None, timeout=300):
     body = {"model": model, "stream": stream, "max_tokens": 400,
             "messages": [{"role": "user", "content": text}], **(extra or {})}
     req = urllib.request.Request(f"{GATEWAY}/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json", OFF_HEADER: "off"})  # not into memory
+                                 headers={"Content-Type": "application/json", OFF_HEADER: "off",  # not into memory
+                                          **config.auth_headers()})
     r = urllib.request.urlopen(req, timeout=timeout)
     route_hdr = r.headers.get("X-Qwen-Route")
     if r.headers.get(OFF_HEADER) != "off":   # an old gateway ignores the header → test questions end up in memory
@@ -1244,7 +1294,8 @@ def chat(model, text, stream=True, extra=None, timeout=300):
 @unittest.skipUnless(LIVE, "nur mit --live (braucht laufendes ai-qwen-mlx)")
 class TestLive(unittest.TestCase):
     def test_models_list(self):
-        ids = [m["id"] for m in json.load(urllib.request.urlopen(f"{GATEWAY}/models", timeout=10))["data"]]
+        req = urllib.request.Request(f"{GATEWAY}/models", headers=config.auth_headers())
+        ids = [m["id"] for m in json.load(urllib.request.urlopen(req, timeout=10))["data"]]
         self.assertEqual(ids, [m for m in config.PUBLIC_MODELS if m not in config.HIDDEN_MODELS])
 
     def test_auto_routes_and_streams(self):

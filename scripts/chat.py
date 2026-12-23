@@ -26,6 +26,7 @@ except ImportError:
 
 DIM, RESET, BOLD, CYAN, GREEN, YELLOW = "\033[2m", "\033[0m", "\033[1m", "\033[36m", "\033[32m", "\033[33m"
 
+from gateway import config  # noqa: E402
 from gateway.config import GATEWAY_URL as GATEWAY  # noqa: E402
 MODELS = {  # sampling is set by the gateway (vendor recommendations + loop protection)
     "daily": {"model": "qwen-daily", "color": CYAN},
@@ -51,7 +52,7 @@ def stream(model_id, messages, show_think):
     req = urllib.request.Request(
         f"{GATEWAY}/v1/chat/completions",
         data=json.dumps({"model": model_id, "messages": messages, "stream": True}).encode(),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **config.auth_headers()},
     )
     answer, in_reasoning = "", False
     with urllib.request.urlopen(req) as r:

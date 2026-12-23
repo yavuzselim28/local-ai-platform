@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from lib import FAIL, ICON, LEVEL_ORDER, NO_MEMORY, OK, REPORT_DIR, WARN, Result, http_json, notify
+from lib import FAIL, ICON, LEVEL_ORDER, OK, REPORT_DIR, WARN, Result, gateway_headers, http_json, notify
 
 GATEWAY = "http://localhost:8083"
 KIND_LABEL = {"patch": "Patch", "minor": "Nebenversion", "major": "Hauptversion", "unknown": "?"}
@@ -49,7 +49,7 @@ def ai_summary(results: list[Result]) -> str | None:
               "Was ist wichtig, was sollte der Nutzer tun? Erfinde nichts, nenne nur, was in den Daten steht. "
               "\"actions\" hat der Agent bereits ausgeführt — nenne sie als erledigt, nie als Aufgabe für den Nutzer. "
               "Wenn nichts Auffälliges dabei ist, sag das in einem Satz.\n\nDaten (nur Auffälligkeiten):\n" + facts)
-    resp = http_json(f"{GATEWAY}/v1/chat/completions", timeout=180, headers=NO_MEMORY, data={
+    resp = http_json(f"{GATEWAY}/v1/chat/completions", timeout=180, headers=gateway_headers(), data={
         "model": "qwen-daily", "max_tokens": 2000, "messages": [{"role": "user", "content": prompt}]})
     try:
         text = (resp["choices"][0]["message"]["content"] or "").strip()   # empty if the model only "thinks"

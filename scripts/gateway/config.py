@@ -121,6 +121,30 @@ def memory_owner() -> str:
         return ""
 
 
+GATEWAY_KEY_FILE = os.path.expanduser(os.environ.get(
+    "QWEN_GATEWAY_KEY_FILE", "~/Library/Application Support/ai-gateway/api-key"))
+
+
+def gateway_key() -> str:
+    """API key the gateway demands (QWEN_GATEWAY_KEY, else the file GATEWAY_KEY_FILE, outside the repo).
+    Empty: no key needed — only for a single-user box where the gateway is reachable from the Mac alone.
+    Set: every request except /health needs "Authorization: Bearer <key>" (OCR from Open WebUI: "token <key>");
+    only then may the user header (X-OpenWebUI-User-Id) be trusted on a box shared by several people."""
+    if os.environ.get("QWEN_GATEWAY_KEY") is not None:
+        return os.environ["QWEN_GATEWAY_KEY"].strip()
+    try:
+        with open(GATEWAY_KEY_FILE) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def auth_headers() -> dict:
+    """Headers for local clients of the gateway (ai-chat, ops agents, live tests)."""
+    key = gateway_key()
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
 def memory_require_user() -> bool:
     """QWEN_MEMORY_REQUIRE_USER=1: requests without an Open WebUI user get no memory (box shared by several people)."""
     return os.environ.get("QWEN_MEMORY_REQUIRE_USER") == "1"

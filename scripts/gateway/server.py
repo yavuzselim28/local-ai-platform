@@ -13,6 +13,7 @@ Standard library only; deliberately no framework for a local single-user service
 from __future__ import annotations
 
 import argparse
+import hmac
 import http.client
 import itertools
 import json
@@ -55,6 +56,7 @@ class App:
     started: float = field(default_factory=time.time)
     gate: PrefillGate = field(default_factory=PrefillGate)   # chats take priority over background tasks
     watchdog: DailyWatchdog | None = None                   # restarts a hung Daily (production only)
+    api_key: str = ""                                       # "" = no key needed (config.gateway_key)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -76,10 +78,26 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _authorized(self) -> bool:
+        """True if no key is configured or the request carries it; otherwise answers 401 itself."""
+        key = self.app.api_key
+        if not key:
+            return True
+        scheme, _, given = (self.headers.get("Authorization") or "").strip().partition(" ")
+        if scheme.lower() in ("bearer", "token") and hmac.compare_digest(given.strip().encode(), key.encode()):
+            return True
+        log.warning("Anfrage ohne gültigen Schlüssel abgewiesen: %s %s von %s", self.command, self.path,
+                    self.client_address[0])
+        self.send_json(401, {"error": {"message": "invalid or missing API key", "type": "invalid_request_error",
+                                       "code": "invalid_api_key"}})
+        return False
+
     # ── GET ───────────────────────────────────────────────────
     def do_GET(self) -> None:
         path = self.path.rstrip("/")
         if path in ("/v1/models", "/models"):
+            if not self._authorized():
+                return
             now = int(time.time())
             self.send_json(200, {"object": "list", "data": [
                 {"id": mid, "object": "model", "created": now, "owned_by": "local", "meta": {"description": desc}}
@@ -97,6 +115,8 @@ class Handler(BaseHTTPRequestHandler):
     # ── POST ──────────────────────────────────────────────────
     def do_POST(self) -> None:
         t0 = time.time()
+        if not self._authorized():
+            return
         if self.path.rstrip("/") == "/layout-parsing":
             return self._ocr(t0)
         if self.path.rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
@@ -442,7 +462,7 @@ def build_app() -> App:
     stats = StatsWriter(config.STATS_FILE, config.STATS_MAX_BYTES)
     app = App(stats=stats, memory=MemoryClient(config.MEMORY_URL, blocks=BlockStore(config.MEMORY_BLOCKS_FILE))
                                     if config.memory_enabled() else None,
-              watchdog=DailyWatchdog(config.DAILY.port))
+              watchdog=DailyWatchdog(config.DAILY.port), api_key=config.gateway_key())
     if config.coder_on_demand():
         def start_coder():
             return subprocess.Popen(config.server_cmd(config.CODER), stdout=open(config.CODER_LOG, "a"),

@@ -28,6 +28,13 @@ MEMPALACE_LABEL = "com.yavuz.mempalace"
 MEMPALACE_HOME = Path.home() / ".mempalace"
 NO_MEMORY = {"X-Qwen-Memory": "off"}   # keep the agents' gateway requests out of the AI's memory
 
+
+def gateway_headers() -> dict:
+    """Headers for the agents' chat requests to the gateway: not into memory + API key if one is configured."""
+    sys.path.insert(0, str(REPO_DIR / "scripts"))
+    from gateway import config
+    return {**NO_MEMORY, **config.auth_headers()}
+
 OK, INFO, WARN, FAIL = "ok", "info", "warn", "fail"
 LEVEL_ORDER = {OK: 0, INFO: 1, WARN: 2, FAIL: 3}
 ICON = {OK: "✅", INFO: "ℹ️", WARN: "⚠️", FAIL: "❌"}

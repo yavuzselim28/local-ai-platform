@@ -13,6 +13,13 @@ openWebui:
     limits:
       memory: "1Gi"
       cpu: "500m"
+  # Name of a secret with the gateway API key (key "api-key"), for boxes where the gateway demands one
+  # (scripts/gateway/config.py, gateway_key). Empty = gateway without key (single-user Mac). With a secret, use
+  # $(GATEWAY_KEY) instead of "dummy" for the gateway in OPENAI_API_KEYS and as PADDLEOCR_VL_TOKEN.
+  #   kubectl -n ai create secret generic gateway-key --from-file=api-key=<key file>
+  # Open WebUI reads OPENAI_API_KEYS only on a fresh database; otherwise set the key in
+  # Admin → Settings → Connections.
+  gatewayKeySecret: ""
   env:
     OPENAI_API_BASE_URL: "http://10.254.254.254:8000/v1"
     OPENAI_API_KEY: "dummy"

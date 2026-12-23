@@ -19,6 +19,15 @@ spec:
           ports:
             - containerPort: {{ .Values.openWebui.port }}
           env:
+            {{- with .Values.openWebui.gatewayKeySecret }}
+            # Gateway API key from an existing secret (never in git). Defined first, so values below can use
+            # $(GATEWAY_KEY), e.g. in OPENAI_API_KEYS and PADDLEOCR_VL_TOKEN (Kubernetes expands it).
+            - name: GATEWAY_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: api-key
+            {{- end }}
             - name: WEBUI_AUTH
               value: "{{ .Values.openWebui.auth }}"
             - name: OPENAI_API_BASE_URL

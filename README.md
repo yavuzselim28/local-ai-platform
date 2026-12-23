@@ -189,6 +189,13 @@ unless search results are already in the conversation. Measured: easy questions 
 The coder only gets research tools (web search, fetch URL, uploaded files) out of Open WebUI's ~39 built-in tools.
 Statistics per request (routing, time to first token, thinking, triage decisions): `ai-stats`.
 
+**API key (optional).** Without a key the gateway is open, which is fine on a single-user Mac: it only listens on
+127.0.0.1 and the loopback alias. On a box shared by several people, put a key in
+`~/Library/Application Support/ai-gateway/api-key` (or `QWEN_GATEWAY_KEY`) and restart the gateway: every request
+except `/health` then needs `Authorization: Bearer <key>` (Open WebUI's OCR sends `token <key>`), otherwise 401.
+ai-chat, the ops agents and the live tests read the same file. In the cluster the key comes from a secret
+(`openWebui.gatewayKeySecret` in the chart, used as `$(GATEWAY_KEY)`), never from git.
+
 ### Memory (MemPalace, :8765)
 
 The local AI remembers earlier chats. [MemPalace](https://github.com/MemPalace/mempalace) runs as a
@@ -206,7 +213,7 @@ LaunchAgent on loopback only and stores every exchange verbatim (wing `chats`, r
   sharing the box. The owner keeps the wing `chats`: put their Open WebUI user id in
   `~/Library/Application Support/ai-gateway/memory-owner` (or `QWEN_MEMORY_OWNER`). Requests without a user
   (ai-chat, scripts) use `chats` too; `QWEN_MEMORY_REQUIRE_USER=1` gives them no memory instead. The header is
-  trusted, so the gateway must only be reachable from Open WebUI and the Mac itself. `ai-memory` shows only `chats`.
+  only trustworthy with the gateway's API key (see AI gateway) or when nobody else can reach the gateway. `ai-memory` shows only `chats`.
 - If MemPalace is down, chats simply run without memory. Off switch: `QWEN_MEMORY=0`; per request the header
   `X-Qwen-Memory: off` (used by the live tests and the ops agents, so their traffic never lands in memory).
 - Inspect and clean up with `ai-memory` (`scripts/memory_cli.py`): overview, `list`, `search "…"`, `show ID`,
