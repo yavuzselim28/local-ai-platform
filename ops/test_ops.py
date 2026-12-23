@@ -530,5 +530,23 @@ class TestPatchModes(unittest.TestCase):
         self.assertEqual(a.r.level, lib.OK)
 
 
+class TestHelpExamples(unittest.TestCase):
+    """Every "ops …" example in the ai-help cheat sheet (dotfiles/.zshrc) must be a valid call."""
+
+    def test_ops_examples_parse(self):
+        import shlex
+        from ops import build_parser
+        examples = [line.split("#   ", 1)[1] for line in (lib.REPO_DIR / "dotfiles/.zshrc").read_text().splitlines()
+                    if line.startswith("#   ops ")]
+        self.assertGreater(len(examples), 5)
+        for ex in examples:
+            args = shlex.split(ex.split("  ")[0])[1:]
+            with self.subTest(ex=ex), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    build_parser().parse_args(args)
+                except SystemExit:
+                    self.fail(f"ungültiges Beispiel in dotfiles/.zshrc: ops {' '.join(args)}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

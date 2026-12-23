@@ -60,7 +60,7 @@ def overview() -> None:
                 also.setdefault(target, []).append(n)
     hidden = {n for ns in also.values() for n in ns}
     width = max(len(n) for _, rows in sections for n, *_ in rows if n not in hidden)
-    ex_width = min(32, max([len(c) for _, rows in sections for *_, exs in rows for c, _ in exs] or [0]))
+    ex_width = min(38, max([len(c) for _, rows in sections for *_, exs in rows for c, _ in exs] or [0]))
     print(f"{BOLD}mac-setup — Befehle{RESET}  {DIM}(ai-help NAME für alle Optionen eines Befehls){RESET}")
     missing = []
     for title, rows in sections:

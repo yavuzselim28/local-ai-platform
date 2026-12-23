@@ -38,17 +38,27 @@ alias update-openwebui="~/mac-setup/scripts/update-openwebui.sh"  # Open WebUI s
 alias update-all="~/mac-setup/scripts/update-all.sh"              # Brew + Open WebUI sofort aktualisieren (sonst macht's der Patch-Agent)
 
 # ── Ops-Agenten ──────────────────────────────────────────────
-alias ops="python3 ~/mac-setup/ops/ops.py"                        # Ops-Team: prüft, patcht, rotiert Secrets (täglich 9:30); ops rotate = sofort
+alias ops="python3 ~/mac-setup/ops/ops.py"                        # Ops-Team: prüft, patcht, rotiert Secrets (täglich 9:30)
 #   ops status                      Zeitpläne, letzte Läufe, neuester Bericht
 #   ops health                      Zustand + verfügbare Updates jetzt prüfen
-#   ops patch --weekly --dry-run    zeigen, was sonntags passieren würde
+#   ops patch --dry-run             zeigen, was der tägliche Patch-Lauf tun würde
 #   ops approve                     vorgemerkte große Updates ansehen und mit y/n freigeben
+#   ops rotate                      Gateway-Schlüssel sofort tauschen, ohne Ausfall (bei Verdacht auf ein Leck)
+#   ops rotate --dry-run            nur prüfen, ob eine Rotation jetzt klappen würde
+#   ops admin-key                   neuen Open-WebUI-Admin-Schlüssel aus der Zwischenablage hinterlegen
 alias ops-status="ops status"                                     # = ops status
 alias ai-report="ops report"                                      # Ops-Bericht + was die Agenten seit deinem letzten Blick getan haben
 #   ai-report --changes             Änderungshistorie: was wurde wann warum aktualisiert
 #   ai-report --changes --days 7    nur die letzten 7 Tage
 alias agent-monitor="ops-status"                                  # = ops-status
 alias ai-monitor="ops-status"                                     # = ops-status
+
+# ── Secrets (SOPS + GnuPG) ──────────────────────────────────────
+alias sops-setup="~/mac-setup/scripts/sops-setup.sh"              # ArgoCD-Schlüssel ins Cluster (nach Docker-Desktop-/ArgoCD-Neuinstallation)
+#   sops secrets/gateway-key.enc.yaml           Secret bearbeiten (fragt nach deiner Passphrase), im Repo-Ordner
+#   sops -d secrets/gateway-key.enc.yaml        Secret nur ansehen
+#   sops updatekeys secrets/*.enc.yaml          nach Änderung der Empfänger in .sops.yaml neu verschlüsseln
+#   Anleitung                                    README (Secrets) · docs/runbooks/secret-rotation.md
 
 # ── tmux: automatisch an Session "main" attachen oder neu erstellen
 tmux() {

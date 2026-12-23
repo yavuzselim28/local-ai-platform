@@ -63,7 +63,7 @@ def wait_for_docker(seconds: int = 180) -> None:
         time.sleep(10)
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ops", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", nargs="?", default="status", choices=["status", "health", "patch", "approve", "report",
                                                                     "rotate", "admin-key"])
@@ -76,7 +76,11 @@ def main() -> int:
     p.add_argument("--yes", action="store_true", help="approve: alle vorgemerkten Updates ohne Rückfrage einspielen")
     p.add_argument("--changes", action="store_true", help="report: Änderungshistorie statt Bericht")
     p.add_argument("--days", type=int, default=30, help="report --changes: Zeitraum in Tagen (Standard 30)")
-    a = p.parse_args()
+    return p
+
+
+def main() -> int:
+    a = build_parser().parse_args()
     if a.command == "status":   # read-only, no lock
         from status import show
         show()
