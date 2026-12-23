@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""ai-help — Übersicht über alle Befehle (Aliase) des mac-setup.
+"""ai-help — Übersicht über alle Befehle des mac-setup.
 
-  ai-help          alle Befehle mit Beschreibung und den wichtigsten Aufrufen (Spickzettel)
-  ai-help NAME     ausführliche Hilfe eines Befehls (ruft "NAME --help" auf, startet nichts)
-  ai-help NAME UNTERBEFEHL   Hilfe zu einem Unterbefehl, z. B. ai-help ops rotate
+  ai-help                      alle Befehle, eine Zeile pro Befehl, nach Aufgaben gruppiert
+  ai-help BEFEHL               Beispiele und Erklärung zu einem Befehl (startet nichts)
+  ai-help BEFEHL UNTERBEFEHL   Hilfe zu einem Unterbefehl, z. B. ai-help ops rotate
 
 Quelle ist dotfiles/.zshrc:
+  # ── Abschnitt ──
   alias name="befehl"   # Beschreibung
   #   aufruf            was er tut          ← beliebig viele Beispielzeilen direkt darunter
 Neue Aliase dort eintragen, dann erscheinen sie hier automatisch.
 """
+from __future__ import annotations
+
+import difflib
 import os
 import re
 import shlex
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -24,23 +29,60 @@ BOLD, DIM, RESET, CYAN, YELLOW = "\033[1m", "\033[2m", "\033[0m", "\033[36m", "\
 ALIAS = re.compile(r'^alias ([\w-]+)="((?:[^"\\]|\\.)*)"\s*(?:#\s*(.*))?$')
 SECTION = re.compile(r"^# ── (.+?) ─")
 EXAMPLE = re.compile(r"^#   (\S.*?)(?:\s{2,}(\S.*))?$")   # "#   call    description"
+SELF = "ai-help"
 
 
-def parse(path: Path) -> list[tuple[str, list[tuple[str, str, str, list]]]]:
-    """[(Abschnitt, [(name, befehl, beschreibung, [(aufruf, was)])])] in Dateireihenfolge."""
-    sections, current, last = [], None, None
+@dataclass
+class Command:
+    name: str
+    cmd: str
+    desc: str
+    section: str
+    examples: list[tuple[str, str]] = field(default_factory=list)
+    also: list[str] = field(default_factory=list)   # plain second names: alias b="a"
+
+    @property
+    def shortcut(self) -> bool:
+        """alias ops-status="ops status"   # = ops status  → a shortcut, listed under its command"""
+        return self.desc.startswith("=")
+
+    @property
+    def target(self) -> str:
+        words = self.cmd.split()
+        return words[0] if len(words) == 1 else ""
+
+
+def parse(path: Path = DOTFILE) -> dict[str, Command]:
+    """All aliases in file order; second names (alias b="a") are folded into a.also."""
+    cmds: dict[str, Command] = {}
+    section, last = "", None
     for line in path.read_text().splitlines():
         if m := SECTION.match(line):
-            current, last = (m.group(1).strip(), []), None
-            sections.append(current)
-        elif (m := ALIAS.match(line.strip())) and current is not None:
-            last = (m.group(1), m.group(2), (m.group(3) or "").strip(), [])
-            current[1].append(last)
+            section, last = m.group(1).strip(), None
+        elif (m := ALIAS.match(line.strip())) and section:
+            last = Command(m.group(1), m.group(2), (m.group(3) or "").strip(), section)
+            cmds[last.name] = last
         elif last and (m := EXAMPLE.match(line)):
-            last[3].append((m.group(1).strip(), (m.group(2) or "").strip()))
+            last.examples.append((m.group(1).strip(), (m.group(2) or "").strip()))
         else:
             last = None                         # example lines only directly below the alias
-    return [s for s in sections if s[1]]
+    for c in cmds.values():
+        main = resolve(cmds, c.name)
+        if main != c.name:
+            cmds[main].also.append(c.name)
+    for c in cmds.values():   # shortcuts (and their second names) show up under the command they call
+        base = c.cmd.split()[0] if c.cmd.split() else ""
+        if c.shortcut and resolve(cmds, c.name) == c.name and base in cmds:
+            cmds[base].also.append(f"{', '.join([c.name, *c.also])} = {c.cmd}")
+    return cmds
+
+
+def resolve(cmds: dict[str, Command], name: str) -> str:
+    """Follow plain second names to the real command (ai-monitor → ops-status → ops status is NOT plain)."""
+    seen = [name]
+    while (t := cmds[seen[-1]].target) in cmds and t not in seen:
+        seen.append(t)
+    return seen[-1]
 
 
 def live_aliases() -> set[str]:
@@ -49,58 +91,75 @@ def live_aliases() -> set[str]:
     return {m.group(1) for line in LIVE.read_text().splitlines() if (m := ALIAS.match(line.strip()))}
 
 
-def overview() -> None:
-    sections, live = parse(DOTFILE), live_aliases()
-    names = {n for _, rows in sections for n, *_ in rows}
-    # plain second names (alias b="a") not as their own line but as "auch: b" next to a
-    also: dict[str, list[str]] = {}
-    for _, rows in sections:
-        for n, cmd, *_ in rows:
-            target = cmd.split()[0] if cmd.split() else ""
-            if target in names and cmd.split() == [target]:
-                also.setdefault(target, []).append(n)
-    hidden = {n for ns in also.values() for n in ns}
-    width = max(len(n) for _, rows in sections for n, *_ in rows if n not in hidden)
-    ex_width = min(38, max([len(c) for _, rows in sections for *_, exs in rows for c, _ in exs] or [0]))
-    print(f"{BOLD}mac-setup — Befehle{RESET}  {DIM}(ai-help NAME für alle Optionen eines Befehls){RESET}")
-    missing = []
-    for title, rows in sections:
-        print(f"\n{BOLD}{title}{RESET}")
-        for name, _, desc, examples in rows:
-            if name not in live:
-                missing.append(name)
-            if name in hidden:
-                continue
-            mark = f"  {YELLOW}(fehlt in ~/.zshrc){RESET}" if name not in live else ""
-            alt = f"  {DIM}(auch: {', '.join(also[name])}){RESET}" if name in also else ""
-            print(f"  {CYAN}{name:<{width}}{RESET}  {desc or DIM + '—' + RESET}{alt}{mark}")
-            for call, what in examples:
-                print(f"      {call:<{ex_width}}  {DIM}{what}{RESET}")
+def overview(cmds: dict[str, Command], live: set[str], color: bool = True) -> str:
+    b, d, r, c, y = (BOLD, DIM, RESET, CYAN, YELLOW) if color else ("",) * 5
+    shown = [x for x in cmds.values() if resolve(cmds, x.name) == x.name and not x.shortcut and x.name != SELF]
+    width = max(len(x.name) for x in shown)
+    out = [f"{b}mac-setup — Befehle{r}", f"Erklärung und Beispiele zu einem Befehl: {c}ai-help BEFEHL{r}"]
+    section = None
+    for x in shown:
+        if x.section != section:
+            section = x.section
+            out += ["", f"{b}{section}{r}"]
+        mark = f"  {y}(fehlt in ~/.zshrc){r}" if x.name not in live else ""
+        out.append(f"  {c}{x.name:<{width}}{r}  {x.desc or d + '—' + r}{mark}")
+    missing = [n for n in cmds if n not in live]
     if missing:
-        print(f"\n{YELLOW}Nicht in deiner ~/.zshrc:{RESET} {', '.join(missing)} — "
-              f"Zeilen aus {DOTFILE.relative_to(REPO)} übernehmen, dann: source ~/.zshrc")
+        out += ["", f"{y}Nicht in deiner ~/.zshrc:{r} {', '.join(missing)} — Zeilen aus "
+                    f"{DOTFILE.relative_to(REPO)} übernehmen, dann: source ~/.zshrc"]
+    return "\n".join(out)
 
 
-def details(name: str, sub: list[str] | None = None) -> int:
-    rows = {n: (cmd, desc) for _, rs in parse(DOTFILE) for n, cmd, desc, _ in rs}
-    if name not in rows:
-        sys.exit(f"Unbekannter Befehl: {name} — ai-help zeigt alle")
-    cmd, desc = rows[name]
-    words, chain = shlex.split(cmd), [name]
-    while words and words[0] in rows and words[0] not in chain:   # resolve alias to alias (ops-status → ops)
-        chain.append(words[0])
-        words = shlex.split(rows[words[0]][0]) + words[1:]
-        if not desc or desc.startswith("="):
-            desc = rows[chain[-1]][1]
-    words += [w for w in (sub or []) if not w.startswith("-")]   # ai-help ops rotate → ops rotate --help
-    print(f"{BOLD}{' '.join([name, *(sub or [])])}{RESET} — {desc}\n{DIM}→ {' '.join(words)}{RESET}\n", flush=True)
-    return subprocess.run([os.path.expanduser(w) for w in words] + ["--help"]).returncode
+def command_words(cmds: dict[str, Command], name: str) -> list[str]:
+    """Full command line behind an alias, aliases of aliases expanded (ops-status → python3 …/ops.py status)."""
+    words, seen = shlex.split(cmds[name].cmd), [name]
+    while words and words[0] in cmds and words[0] not in seen:
+        seen.append(words[0])
+        words = shlex.split(cmds[words[0]].cmd) + words[1:]
+    return [os.path.expanduser(w) for w in words]
+
+
+def details(cmds: dict[str, Command], name: str, color: bool = True) -> tuple[str, list[str] | None]:
+    """(text, native --help call or None). Curated examples first; the command's own --help only when there
+    are none, else just pointed to — it is often long and technical."""
+    b, d, r, c = (BOLD, DIM, RESET, CYAN) if color else ("",) * 4
+    x = cmds[resolve(cmds, name)]
+    out = [f"{b}{x.name}{r} — " + (f"Kurzform von: {x.cmd}" if x.shortcut else x.desc)]
+    if x.examples:
+        width = max(len(call) for call, _ in x.examples)
+        out += ["", f"{b}Beispiele{r}"] + [f"  {c}{call:<{width}}{r}  {what}" for call, what in x.examples]
+    if x.also:
+        out += ["", f"{b}{'Gleichbedeutend' if x.shortcut else 'Kurzformen'}{r}"] + [f"  {a}" for a in x.also]
+    native = command_words(cmds, x.name) + ["--help"]
+    if not x.examples:
+        return "\n".join(out + [""]), native
+    out += ["", f"{d}Alle Optionen und technische Details: {x.name} --help{r}"]
+    return "\n".join(out), None
+
+
+def suggest(cmds: dict[str, Command], name: str) -> str:
+    close = difflib.get_close_matches(name, cmds, n=1)
+    return f"Unbekannter Befehl: {name}" + (f" — meintest du {close[0]}?" if close else "") + " · ai-help zeigt alle"
+
+
+def main(argv: list[str]) -> int:
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    cmds = parse()
+    if not argv:
+        print(overview(cmds, live_aliases()))
+        return 0
+    name, sub = argv[0], [w for w in argv[1:] if not w.startswith("-")]
+    if name not in cmds:
+        print(suggest(cmds, name), file=sys.stderr)
+        return 1
+    if sub:   # ai-help ops rotate → the command's own help for that subcommand
+        return subprocess.run(command_words(cmds, name) + sub + ["--help"]).returncode
+    text, native = details(cmds, name)
+    print(text, flush=True)
+    return subprocess.run(native).returncode if native else 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
-        print(__doc__.strip())
-    elif len(sys.argv) > 1:
-        sys.exit(details(sys.argv[1], sys.argv[2:]))
-    else:
-        overview()
+    sys.exit(main(sys.argv[1:]))

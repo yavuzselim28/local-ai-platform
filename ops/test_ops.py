@@ -580,5 +580,48 @@ class TestHelpExamples(unittest.TestCase):
                     self.fail(f"ungültiges Beispiel in dotfiles/.zshrc: ops {' '.join(args)}")
 
 
+class TestAiHelp(unittest.TestCase):
+    """ai-help: short overview (one line per command), every alias findable, details for each."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(lib.REPO_DIR / "scripts"))
+        import ai_help
+        cls.h = ai_help
+        cls.cmds = ai_help.parse()
+
+    def test_overview_is_one_line_per_command(self):
+        text = self.h.overview(self.cmds, set(self.cmds), color=False)
+        lines = [line for line in text.splitlines() if line.startswith("  ")]
+        listed = [line.split()[0] for line in lines]
+        self.assertEqual(len(listed), len(set(listed)))
+        for _call, _what in (ex for c in self.cmds.values() for ex in c.examples):
+            self.assertNotIn(f"      {_call}", text, "Beispiele gehören in ai-help BEFEHL, nicht in die Übersicht")
+        self.assertNotIn("ops-status", listed, "Kurzformen stehen beim Befehl, nicht in der Übersicht")
+
+    def test_every_alias_is_findable(self):
+        text = self.h.overview(self.cmds, set(self.cmds), color=False)
+        for name in self.cmds:
+            if name == self.h.SELF:
+                continue
+            main = self.cmds[self.h.resolve(self.cmds, name)]
+            base = main.cmd.split()[0] if main.shortcut else main.name
+            with self.subTest(name=name):
+                self.assertIn(f"  {base} ", text)
+                if name != base:
+                    self.assertTrue(any(name in a for a in self.cmds[base].also), f"{name} fehlt bei {base}")
+
+    def test_details_for_every_alias(self):
+        for name in self.cmds:
+            with self.subTest(name=name):
+                text, native = self.h.details(self.cmds, name, color=False)
+                self.assertTrue(text.startswith(self.h.resolve(self.cmds, name)))
+                if native:
+                    self.assertEqual(native[-1], "--help")
+
+    def test_typo_suggests(self):
+        self.assertIn("meintest du ai-memory?", self.h.suggest(self.cmds, "ai-memroy"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
