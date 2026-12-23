@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the ops agents (no cluster, network or models).  python3 ops/test_ops.py"""
+import contextlib
+import io
 import json
 import os
 import sys
@@ -413,6 +415,20 @@ class TestGitOps(unittest.TestCase):
         self.assertEqual(lib.git("rev-parse", "HEAD")[1], head)
         self.assertIn("0.13.5", self.values.read_text())
         self.assertEqual(other.read_text(), "eigene Arbeit")
+
+    def test_hook_failure_logs_full_output(self):
+        hook = self.repo / ".git" / "hooks" / "pre-push"
+        hook.write_text("#!/bin/sh\necho '▸ Gateway-Tests   ✓'\necho '▸ Ops-Tests       ✗'\n"
+                        "echo 'AssertionError: Grund steht hier'\necho '✗ Push abgebrochen.'\nexit 1\n")
+        hook.chmod(0o755)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            ok, why = lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")
+        self.assertFalse(ok)
+        self.assertIn("Hook-Prüfung fehlgeschlagen: Ops-Tests", why)
+        self.assertNotIn("Push abgebrochen", why)
+        self.assertIn("AssertionError: Grund steht hier", err.getvalue())   # full output lands in the log
+        self.assertIn("0.13.5", self.values.read_text())
 
     def test_refuses_dirty_values(self):
         self.values.write_text("image: von Hand geändert\n")

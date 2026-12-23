@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
@@ -167,6 +168,17 @@ def argo_refresh(name: str) -> None:
          "--overwrite"], timeout=20)
 
 
+def _git_failure(what: str, out: str) -> str:
+    """Print the full git output (incl. pre-push hook output) to stderr and return a short reason.
+
+    Under launchd stderr goes to ~/Library/Logs/ops-daily.log, so the cause of a failed push stays readable
+    there; the report only gets the short reason (failed hook steps, otherwise the end of the output)."""
+    print(f"── {what} — vollständige Ausgabe ──\n{out.rstrip()}\n── Ende ──", file=sys.stderr, flush=True)
+    failed = [ln.strip("▸ ✗").strip() for ln in out.splitlines() if ln.rstrip().endswith("✗")]
+    detail = f"Hook-Prüfung fehlgeschlagen: {', '.join(failed)}" if failed else out[-150:]
+    return f"{what}: {detail} (Details: ~/Library/Logs/ops-daily.log)"
+
+
 def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
     """Change a repo file via edit(text) -> text, commit and push only that file.
 
@@ -174,7 +186,7 @@ def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
     rel = str(path.relative_to(REPO_DIR))
     rc, out = git("pull", "--ff-only", "-q")
     if rc != 0:
-        return False, f"git pull fehlgeschlagen: {out[-150:]}"
+        return False, _git_failure("git pull fehlgeschlagen", out)
     if git("diff", "--quiet", "--", rel)[0] != 0:
         return False, f"{rel} hat uncommittete Änderungen — nichts angefasst"
     old = path.read_text()
@@ -185,13 +197,13 @@ def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
     rc, out = git("commit", "-q", "-m", message, "--", rel)
     if rc != 0:
         path.write_text(old)
-        return False, f"git commit fehlgeschlagen: {out[-150:]}"
+        return False, _git_failure("git commit fehlgeschlagen", out)
     rc, out = git("push", "-q", "origin", "main", timeout=120)
     if rc != 0:
         git("reset", "-q", "--soft", "HEAD~1")        # only undo our own commit, touch nothing else
         git("restore", "--staged", "--", rel)
         path.write_text(old)
-        return False, f"git push fehlgeschlagen: {out[-150:]}"
+        return False, _git_failure("git push fehlgeschlagen", out)
     return True, git("rev-parse", "HEAD")[1]
 
 
@@ -201,11 +213,11 @@ def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
     rc, out = git("revert", "--no-edit", commit)
     if rc != 0:
         git("revert", "--abort")
-        return False, f"git revert fehlgeschlagen: {out[-150:]}"
+        return False, _git_failure("git revert fehlgeschlagen", out)
     git("commit", "-q", "--amend", "-m", message)
     rc, out = git("push", "-q", "origin", "main", timeout=120)
     if rc != 0:
-        return False, f"git push (Revert) fehlgeschlagen: {out[-150:]}"
+        return False, _git_failure("git push (Revert) fehlgeschlagen", out)
     return True, git("rev-parse", "HEAD")[1]
 
 
