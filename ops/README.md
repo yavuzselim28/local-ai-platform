@@ -38,7 +38,8 @@ python3 ops/test_ops.py                       # tests
 ./ops/install-launchd.sh                      # install the schedule (--remove to uninstall)
 ```
 Options: `--no-ai` (no model), `--quiet` (no notification). Exit code 0 ok, 1 warning, 2 error, 3 crashed (a crash
-report is still written as `latest.md` + notification). The command output and reports are in German.
+report is still written as `latest.md` + notification). Command output and reports are in English, or in German after
+`ai config lang de`.
 
 ## Update channels
 `ai config updates latest` (default): the daily run installs the newest upstream versions, as described above.
@@ -83,7 +84,7 @@ what was written in between is lost, the replaced file stays on the volume as `w
   own (`test`, about 2 minutes). It only runs during the test and has its own kubeconfig. Run it after changes to `webui_db.py`.
 - **Clean-up**: a restore takes back only its own changes (ArgoCD pause, scaling, helper pod) and leaves alone what
   somebody else changed meanwhile. What could not be taken back is
-  in the report, e.g. "ArgoCD weiterhin pausiert". Our own pause carries the annotation `local-ai-platform/paused-by`.
+  in the report, e.g. "ArgoCD still paused". Our own pause carries the annotation `local-ai-platform/paused-by`.
 - **Git**: agents and `update-openwebui.sh` commit and push only from `main`, with nothing staged, no changes in the file
   itself and **no unpushed commits**; otherwise the update waits and the report says why. After the push the remote is asked
   whether the commit is really there. A failed push is undone locally, unless

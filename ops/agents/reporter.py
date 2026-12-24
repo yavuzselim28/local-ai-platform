@@ -9,27 +9,28 @@ import json
 from datetime import datetime
 
 from lib import ENVIRONMENT, FAIL, ICON, LEVEL_ORDER, OK, REPORT_DIR, WARN, Result, gateway_headers, http_json, notify
+from i18n import tr  # noqa: E402
 
 GATEWAY = "http://localhost:8083"
-KIND_LABEL = {"patch": "Patch", "minor": "Nebenversion", "major": "Hauptversion", "unknown": "?"}
+KIND_LABEL = {"patch": "Patch", "minor": tr("minor version"), "major": tr("major version"), "unknown": "?"}
 
 
 def to_markdown(results: list[Result], summary: str | None) -> str:
     level = max((r.level for r in results), key=LEVEL_ORDER.get, default=OK)
-    lines = [f"# Ops-Bericht {datetime.now():%d.%m.%Y %H:%M} — {ICON[level]} {level.upper()}", ""]
+    lines = [tr("# Ops report {datetime:%Y-%m-%d %H:%M} — {icon} {level}", datetime=datetime.now(), icon=ICON[level], level=level.upper()), ""]
     if summary:
-        lines += ["## Zusammenfassung", "", summary.strip(), "", "_(KI-Zusammenfassung des lokalen Daily-Modells — "
-                  "maßgeblich sind die Tabellen unten)_", ""]
+        lines += [tr("## Summary"), "", summary.strip(), "", tr("_(AI summary by the local Daily model — the tables below are what "
+                                                     "counts)_"), ""]
     for r in results:
         if r.actions:
-            lines += [f"## Aktionen ({r.agent})", ""] + [f"- {a}" for a in r.actions] + [""]
+            lines += [tr("## Actions ({agent})", agent=r.agent), ""] + [f"- {a}" for a in r.actions] + [""]
         if r.checks:
-            lines += [f"## Prüfungen ({r.agent})", "", "| | Bereich | Prüfung | Ergebnis |", "|---|---|---|---|"]
+            lines += [tr("## Checks ({agent})", agent=r.agent), "", tr("| | Area | Check | Result |"), "|---|---|---|---|"]
             for c in sorted(r.checks, key=lambda c: -LEVEL_ORDER[c.level]):
                 lines.append(f"| {ICON[c.level]} | {c.area} | {c.name} | {c.message.replace('|', '/')} |")
             lines.append("")
         if r.updates:
-            lines += ["## Verfügbare Updates", "", "| Komponente | installiert | verfügbar | Art | Hinweis |",
+            lines += [tr("## Available updates"), "", tr("| Component | installed | available | Kind | Note |"),
                       "|---|---|---|---|---|"]
             for u in r.updates:
                 lines.append(f"| {u.component} | {u.current} | {u.latest} | {KIND_LABEL.get(u.kind, u.kind)} | {u.note} |")
@@ -44,11 +45,11 @@ def ai_summary(results: list[Result]) -> str | None:
     facts = json.dumps([{"checks": [c.__dict__ for c in r.checks if c.level != OK],
                          "updates": [u.__dict__ for u in r.updates], "actions": r.actions} for r in results],
                        ensure_ascii=False)
-    prompt = ("Du bist der Ops-Reporter für ein lokales Mac-Setup (Kubernetes in Docker Desktop, lokale "
-              "KI-Modelle). Fasse die folgenden Messergebnisse in 2–4 kurzen deutschen Sätzen zusammen: "
-              "Was ist wichtig, was sollte der Nutzer tun? Erfinde nichts, nenne nur, was in den Daten steht. "
-              "\"actions\" hat der Agent bereits ausgeführt — nenne sie als erledigt, nie als Aufgabe für den Nutzer. "
-              "Wenn nichts Auffälliges dabei ist, sag das in einem Satz.\n\nDaten (nur Auffälligkeiten):\n" + facts)
+    prompt = (tr("You are the ops reporter for a local Mac setup (Kubernetes in Docker Desktop, local AI models). "
+                 "Summarise the following results in 2–4 short English sentences: what matters, what should the user do? "
+                 "Invent nothing, mention only what is in the data. \"actions\" were already carried out by the agent — "
+                 "report them as done, never as a task for the user. If there is nothing notable, say so in one "
+                 "sentence.\n\nData (only what is notable):\n") + facts)
     resp = http_json(f"{GATEWAY}/v1/chat/completions", timeout=180, headers=gateway_headers(), data={
         "model": "qwen-daily", "max_tokens": 2000, "messages": [{"role": "user", "content": prompt}]})
     try:
@@ -72,13 +73,13 @@ def report(results: list[Result], use_ai: bool = True, send_notification: bool =
         updates = sum(len(r.updates) for r in results)
         actions = sum(len(r.actions) for r in results)
         if fails:
-            title, msg = "Ops: ❌ Handlungsbedarf", "; ".join(f"{c.name}: {c.message}" for c in fails)
+            title, msg = tr("Ops: ❌ action needed"), "; ".join(f"{c.name}: {c.message}" for c in fails)
         elif warns:
-            title, msg = f"Ops: ⚠️ {len(warns)} Warnung(en)", "; ".join(f"{c.name}: {c.message}" for c in warns)
+            title, msg = tr("Ops: ⚠️ {count} warning(s)", count=len(warns)), "; ".join(f"{c.name}: {c.message}" for c in warns)
         else:
-            title, msg = "Ops: ✅ alles in Ordnung", "Keine Auffälligkeiten."
-        extra = ", ".join(x for x in (f"{actions} Aktion(en)" if actions else "",
-                                      f"{updates} Update(s) verfügbar" if updates else "") if x)
+            title, msg = tr("Ops: ✅ all fine"), tr("Nothing notable.")
+        extra = ", ".join(x for x in (tr("{actions} action(s)", actions=actions) if actions else "",
+                                      tr("{updates} update(s) available", updates=updates) if updates else "") if x)
         if ENVIRONMENT.name != "dev":
             title = title.replace("Ops:", f"Ops {ENVIRONMENT.name}:")
         notify(title, msg, subtitle=extra)

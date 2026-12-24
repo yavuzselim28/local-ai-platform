@@ -18,6 +18,7 @@ import time
 import unittest
 from pathlib import Path
 
+os.environ["AI_LANG"] = "de"   # this way the translations are checked as well
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 import free_ports                            # noqa: E402

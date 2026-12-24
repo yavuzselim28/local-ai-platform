@@ -5,17 +5,18 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$DIR/../scripts/launchd.sh"
+. "$DIR/../scripts/i18n.sh"
 setting() { python3 "$DIR/../scripts/settings.py" "$1"; }
 JOB="$(setting daily-job)"; AT="$(setting daily-at)"; HOST="$(setting host)"
 if [ "$HOST" = yes ]; then launchd_remove ops-weekly; fi   # the former Sunday job no longer exists
 if [ "${1:-}" = "--remove" ]; then
-  launchd_remove "$JOB"; echo "entfernt: $JOB"
-  if [ "$HOST" = yes ]; then launchd_remove ops-watch; echo "entfernt: ops-watch"; fi
+  launchd_remove "$JOB"; t "removed: {job}" job="$JOB"
+  if [ "$HOST" = yes ]; then launchd_remove ops-watch; t "removed: {job}" job=ops-watch; fi
   exit 0
 fi
 launchd_install "$JOB" "$DIR/launchd/ops-daily.plist.tmpl" "$AT"
-echo "installiert: $LAUNCHD_PREFIX.$JOB (täglich $AT)"
+t "installed: {job} (daily at {at})" job="$LAUNCHD_PREFIX.$JOB" at="$AT"
 if [ "$HOST" = yes ]; then
   launchd_install ops-watch "$DIR/launchd/ops-watch.plist.tmpl"
-  echo "installiert: $LAUNCHD_PREFIX.ops-watch (meldet ausgefallene Läufe)"
+  t "installed: {job} (reports missed runs)" job="$LAUNCHD_PREFIX.ops-watch"
 fi

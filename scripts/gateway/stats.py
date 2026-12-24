@@ -7,6 +7,8 @@ import os
 import threading
 import time
 
+from i18n import tr
+
 log = logging.getLogger("gateway.stats")
 
 
@@ -25,4 +27,4 @@ class StatsWriter:
                 with open(self.path, "a") as f:
                     f.write(line)
         except OSError as e:  # statistics must never disturb the gateway
-            log.debug("Statistik nicht geschrieben: %s", e)
+            log.debug(tr("Statistics not written: %s"), e)

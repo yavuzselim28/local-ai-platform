@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from lib import BACKUP_DIR, WEBUI_APP, WEBUI_NS, argo_refresh, new_backup, prune_backups, run
+from i18n import tr  # noqa: E402
 
 KEEP = 5
 DATA = "/app/backend/data"
@@ -31,10 +32,10 @@ ROLLOUT = "deployment.kubernetes.io/revision"   # Kubernetes counts it up with e
 CLEANUP_TRIES = 3
 PAUSE_TRIES = 5                                 # ArgoCD writes its status into the same object
 EVENTS_REACH = timedelta(minutes=45)            # Kubernetes keeps events for an hour
-PAUSED = "ArgoCD weiterhin pausiert"
-STOPPED = "Open WebUI weiterhin gestoppt"
-BUSY = ("ein anderes Rückspielen läuft gerade oder ein früheres ist nicht abgeschlossen (ArgoCD von ihm pausiert, Open WebUI "
-        "gestoppt oder sein Hilfs-Pod besteht noch) — nichts geändert, bitte zuerst klären: ops/README.md")
+PAUSED = tr("ArgoCD still paused")
+STOPPED = tr("Open WebUI still stopped")
+BUSY = (tr("another restore is running or an earlier one was not completed (it paused ArgoCD, stopped Open WebUI or its "
+           "helper pod still exists) — nothing changed, please resolve that first: ops/README.md"))
 # Tables every supported Open WebUI version has (checked with the backups of 0.13 to 0.14). Deliberately few: a table
 # renamed upstream must not turn every backup into a "broken" one.
 TABLES = ("user", "auth", "chat")
@@ -149,17 +150,17 @@ def problem(path: Path) -> str:
     with mode=ro) and would read a -wal that restore() does not copy."""
     try:
         if not path.is_file():
-            return "fehlt"
+            return tr("is missing")
         if path.stat().st_size == 0:
-            return "ist leer"
+            return tr("is empty")
         with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
             if db.execute("pragma integrity_check").fetchone()[0] != "ok":
-                return "ist beschädigt"
+                return tr("is damaged")
             tables = {r[0] for r in db.execute("select name from sqlite_master where type = 'table'")}
     except (sqlite3.Error, OSError) as e:
-        return f"ist beschädigt oder nicht lesbar ({e})"
+        return tr("is damaged or not readable ({e})", e=e)
     missing = [t for t in TABLES if t not in tables]
-    return f"ist keine Open-WebUI-Datenbank (Tabellen fehlen: {', '.join(missing)})" if missing else ""
+    return tr("is not an Open WebUI database (missing tables: {missing})", missing=', '.join(missing)) if missing else ""
 
 
 def intact(path: Path) -> bool:
@@ -205,7 +206,7 @@ def _application() -> tuple[str, str, str]:
             return notes.get(SKIP, ""), notes.get(OWNER, ""), meta["resourceVersion"]
     except (ValueError, KeyError, TypeError, AttributeError):
         pass
-    raise RuntimeError(f"ArgoCD-Application nicht lesbar: {out[-150:]}")
+    raise RuntimeError(tr("ArgoCD application not readable: {out}", out=out[-150:]))
 
 
 def _deployment() -> tuple[int, str, str]:
@@ -218,14 +219,14 @@ def _deployment() -> tuple[int, str, str]:
             return int(spec.get("replicas", 1)), spec["template"]["spec"]["containers"][0]["image"], notes.get(STOPPED_BY, "")
     except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         pass
-    raise RuntimeError(f"Deployment nicht lesbar: {out[-150:]}")
+    raise RuntimeError(tr("deployment not readable: {out}", out=out[-150:]))
 
 
 def _helpers() -> list[str]:
     """Helper pods of any restore. Raises RuntimeError if they cannot be read."""
     rc, out = run(["kubectl", "-n", WEBUI_NS, "get", "pod", "-l", RUN_LABEL, "-o", "name"], timeout=20, stderr=False)
     if rc != 0:
-        raise RuntimeError(f"Hilfs-Pods nicht lesbar: {out[-150:]}")
+        raise RuntimeError(tr("helper pods not readable: {out}", out=out[-150:]))
     return out.split()
 
 
@@ -341,7 +342,7 @@ def _swap(path: Path, image: str, undo: _Undo) -> tuple[bool, str]:
     me = uuid.uuid4().hex
     helper = f"{HELPER}-{me[:8]}"
     # By label, so only the pod of this run can be meant. An error of "run" can hide that it was created after all.
-    undo.add(f"Hilfs-Pod {helper} nicht gelöscht", ["kubectl", "-n", WEBUI_NS, "delete", "pod", "-l", f"{RUN_LABEL}={me}"])
+    undo.add(tr("helper pod {helper} not deleted", helper=helper), ["kubectl", "-n", WEBUI_NS, "delete", "pod", "-l", f"{RUN_LABEL}={me}"])
     rc, out = run(["kubectl", "-n", WEBUI_NS, "run", helper, f"--image={image}", "--restart=Never", f"--labels={RUN_LABEL}={me}",
                    f"--overrides={_helper_spec(helper, image)}"], timeout=30)
     if rc != 0:
@@ -351,7 +352,8 @@ def _swap(path: Path, image: str, undo: _Undo) -> tuple[bool, str]:
     def tidy(why: str) -> tuple[bool, str]:
         """Partial copies would fill the volume Open WebUI goes on with. kubectl cp may also hang when it is full."""
         rc, _ = run([*inside, "sh", "-c", f"rm -f {DATA}/webui.db.restore {DATA}/webui.db.saving*"], timeout=20)
-        return False, why + ("" if rc == 0 else " — Teilkopien (webui.db.restore, webui.db.saving) liegen evtl. noch auf dem Volume")
+        return False, why + ("" if rc == 0 else tr(" — partial copies (webui.db.restore, webui.db.saving) may still be on "
+                                                   "the volume"))
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
     for cmd, timeout in ((["kubectl", "-n", WEBUI_NS, "wait", "--for=condition=Ready", f"pod/{helper}", "--timeout=180s"], 200),
                          (["kubectl", "cp", str(path), f"{WEBUI_NS}/{helper}:{DATA}/webui.db.restore"], 120)):
@@ -368,13 +370,16 @@ def _swap(path: Path, image: str, undo: _Undo) -> tuple[bool, str]:
             answer[0] = run([*inside, "cat", RESULT], timeout=20)[1]
             return bool(_outcome(answer[0]))
         if not _wait(known, 120, 5):
-            return False, (f"unklar, ob die Datenbank getauscht wurde ({out[-100:]}). Open WebUI bleibt gestoppt, ArgoCD pausiert und "
-                           f"Hilfs-Pod {helper} bestehen. Erst die Dateien webui.db* auf dem Volume prüfen, dann starten")
+            return False, (tr("unclear whether the database was exchanged ({out}). Open WebUI stays stopped, ArgoCD "
+                              "paused and helper pod {helper} in place. First check the files webui.db* on the volume, "
+                              "then start it",
+                              out=out[-100:], helper=helper))
         out = answer[0]
     if _outcome(out) == INCOMPLETE:   # ArgoCD would start it again, so that stays paused as well
         undo.steps = [s for s in held if s[0] not in (PAUSED, STOPPED)]
-        return False, (f"{out[:200]} — Open WebUI bleibt gestoppt und ArgoCD pausiert, die vollständige Datenbank liegt auf dem "
-                       "Volume als webui.db.failed (mit -wal)")
+        return False, (tr("{out} — Open WebUI stays stopped and ArgoCD paused, the complete database is on the volume as "
+                          "webui.db.failed (with -wal)",
+                          out=out[:200]))
     undo.steps = held
     return (True, DONE) if _outcome(out) == DONE else tidy(out[:200])
 
@@ -401,7 +406,7 @@ def _pause(me: str, undo: _Undo) -> str:
                 break
         if "has been modified" not in out:
             break
-    return f"ArgoCD nicht pausiert: {out[-150:]}"
+    return tr("ArgoCD not paused: {out}", out=out[-150:])
 
 
 def _exchange(path: Path, replicas: int, image: str, undo: _Undo, version: str) -> tuple[bool, str]:
@@ -413,7 +418,7 @@ def _exchange(path: Path, replicas: int, image: str, undo: _Undo, version: str) 
         if why := _pause(me, undo):
             return False, why
     except RuntimeError as e:
-        return False, f"{e} — nichts geändert"
+        return False, tr("{e} — nothing changed", e=e)
     time.sleep(3)   # let a sync that is already running finish its apply
 
     def other_version() -> str:
@@ -421,7 +426,7 @@ def _exchange(path: Path, replicas: int, image: str, undo: _Undo, version: str) 
             now = _deployment()[1]
         except RuntimeError as e:
             return str(e)
-        return (f"Open WebUI steht inzwischen auf {_tag(now)}, erwartet war {version or _tag(image)}"
+        return (tr("Open WebUI is on {tag} by now, expected was {version}", tag=_tag(now), version=version or _tag(image))
                 if now != image or (version and _tag(now) != version) else "")
     if why := other_version():      # that sync may have brought another version after the caller looked
         return False, why
@@ -433,9 +438,9 @@ def _exchange(path: Path, replicas: int, image: str, undo: _Undo, version: str) 
         rc, out = run(_patch(WEBUI_NS, "deployment", ("test", "/spec/replicas", replicas), ("replace", "/spec/replicas", 0),
                              ("add", _note(STOPPED_BY), me)), timeout=30)
         if rc != 0:
-            return False, f"Open WebUI ließ sich nicht stoppen: {out[-150:]}"
+            return False, tr("Open WebUI could not be stopped: {out}", out=out[-150:])
     if not _wait(lambda: not _pods(), 120):
-        return False, "Open WebUI ließ sich nicht stoppen: nach 120 s laufen noch Pods"
+        return False, tr("Open WebUI could not be stopped: pods still running after 120 s")
     if why := other_version():      # changed during that wait: it would migrate the file that was just put back
         return False, why
     return _swap(path, image, undo)
@@ -453,14 +458,14 @@ def restore(path: Path, version: str = "") -> tuple[bool, str]:
     is incomplete or nobody knows whether the exchange took place (_swap). Such an open case is never restored over: its
     helper pod may still be writing, and the files on the volume may be the only complete database."""
     if why := problem(path):
-        return False, f"Backup {path.name} {why}"
+        return False, tr("backup {name} {why}", name=path.name, why=why)
     try:
         paused, owner, _ = _application()
         replicas, image, stopped_by = _deployment()
         if stopped_by or (paused == "true" and owner) or _helpers():
             return False, BUSY
     except RuntimeError as e:
-        return False, f"{e} — nichts geändert"
+        return False, tr("{e} — nothing changed", e=e)
     undo, failed, swapped = _Undo(), [], False
     try:
         swapped, detail = _exchange(path, replicas, image, undo, version)
@@ -469,6 +474,5 @@ def restore(path: Path, version: str = "") -> tuple[bool, str]:
         if any(step[0] == PAUSED for step in undo.steps):
             argo_refresh(WEBUI_APP)
     if failed:   # e.g. ArgoCD still paused: nobody would notice later, so this is not a clean rollback
-        return False, (f"{path.name} {'ist eingespielt' if swapped else f'ist NICHT eingespielt ({detail})'}, "
-                       f"aber Aufräumen fehlgeschlagen: {'; '.join(failed)}")
+        return False, (tr("{name} {state}, but cleaning up failed: {failed}", name=path.name, state=tr("is restored") if swapped else tr("is NOT restored ({detail})", detail=detail), failed='; '.join(failed)))
     return swapped, path.name if swapped else detail

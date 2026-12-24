@@ -20,6 +20,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
+from i18n import tr
+
 from .config import MODEL_HOST, VISION
 
 VLM_PYTHON = os.path.expanduser("~/.local/pipx/venvs/mlx-vlm/bin/python")
@@ -58,7 +60,7 @@ def pdf_pages(data: bytes) -> list[dict]:
     """[{"page", "text"} | {"page", "image"}] via the helper in the mlx-vlm venv (pypdfium2)."""
     p = subprocess.run([VLM_PYTHON, PDF_HELPER, str(MAX_PAGES)], input=data, capture_output=True, timeout=300)
     if p.returncode != 0:
-        raise RuntimeError(f"PDF nicht lesbar: {p.stderr.decode(errors='replace')[-300:]}")
+        raise RuntimeError(tr("PDF not readable: {stderr}", stderr=p.stderr.decode(errors='replace')[-300:]))
     return json.loads(p.stdout)
 
 
@@ -74,7 +76,7 @@ def transcribe(image_b64: str, mime: str) -> str:
         resp = conn.getresponse()
         raw = resp.read()
         if resp.status != 200:
-            raise RuntimeError(f"Bild-Modell: HTTP {resp.status} {raw[:200]!r}")
+            raise RuntimeError(tr("Image model: HTTP {status} {raw!r}", status=resp.status, raw=raw[:200]))
         text = json.loads(raw)["choices"][0]["message"].get("content") or ""
         return strip_fence(text.split("</think>")[-1])
     finally:
@@ -87,14 +89,14 @@ def layout_parsing(payload: dict, ensure_vision: Callable[[], bool],
     """Antwort im PaddleOCR-vl-Format plus Statistik {"pages", "ocr_pages"}."""
     data = base64.b64decode(payload.get("file") or "")
     if not data:
-        raise ValueError("leere Datei")
+        raise ValueError(tr("empty file"))
     if payload.get("fileType") == 1:
         pages = [{"page": 1, "image": base64.b64encode(data).decode(), "mime": mime_of(data)}]
     else:
         pages = split_pdf(data)
     scans = [p for p in pages if "text" not in p]
     if scans and not ensure_vision():
-        raise RuntimeError("Bild-Modell startet nicht — Log: ~/Library/Logs/mlxvlm-vision.log")
+        raise RuntimeError(tr("The image model does not start — log: ~/Library/Logs/mlxvlm-vision.log"))
     with ThreadPoolExecutor(max_workers=PARALLEL_PAGES) as pool:   # map() keeps the page order
         read = list(pool.map(lambda p: read_image(p["image"], p.get("mime", "image/png")), scans))
     texts = iter(read)

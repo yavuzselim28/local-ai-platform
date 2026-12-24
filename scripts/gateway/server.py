@@ -26,6 +26,8 @@ import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from i18n import tr
+
 from . import config
 from .auth import KeyRing
 from .coder import OnDemandModel, make_rivals
@@ -85,7 +87,7 @@ class Handler(BaseHTTPRequestHandler):
         scheme, _, given = (self.headers.get("Authorization") or "").strip().partition(" ")
         if scheme.lower() in ("bearer", "token") and given.strip() and self.app.keys.valid(given.strip()):
             return True
-        log.warning("Anfrage ohne gültigen Schlüssel abgewiesen: %s %s von %s", self.command, self.path,
+        log.warning(tr("Request without a valid key refused: %s %s from %s"), self.command, self.path,
                     self.client_address[0])
         self.send_json(401, {"error": {"message": "invalid or missing API key", "type": "invalid_request_error",
                                        "code": "invalid_api_key"}})
@@ -104,9 +106,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/health", ""):
             coder, vision, memory = self.app.coder, self.app.vision, self.app.memory
             self.send_json(200, {"daily": is_up(config.DAILY.port), "coder": is_up(config.CODER.port),
-                                 "coder_state": coder.state() if coder else "nicht verwaltet",
+                                 "coder_state": coder.state() if coder else tr("not managed"),
                                  "vision": target_up("vision"),
-                                 "vision_state": vision.state() if vision else "nicht verwaltet",
+                                 "vision_state": vision.state() if vision else tr("not managed"),
                                  "memory": memory.healthy() if memory else None})
         else:
             self.send_json(404, {"error": "not found"})
@@ -136,13 +138,13 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     up = held.ensure_up()   # False: do not use it, even if it still answers (it may be on its way down)
                 except Exception:  # e.g. the server program is missing: go on as if it were offline
-                    log.exception("❌ %s: Start fehlgeschlagen", target)
+                    log.exception(tr("❌ %s: start failed"), target)
                     up = False
             target = self._available_target(target, up)
             if target is None:
-                msg = ("Bild-Modell (qwen-vision) nicht verfügbar: Start fehlgeschlagen, oder der Coder rechnet "
-                       "noch und braucht den Speicher — Log: ~/Library/Logs/mlxvlm-vision.log"
-                       if wanted == "vision" else "Weder Daily noch Coder laufen — ai-qwen-mlx starten")
+                msg = (tr("Image model (qwen-vision) not available: the start failed, or the coder is still working and "
+                          "needs the memory — log: ~/Library/Logs/mlxvlm-vision.log")
+                       if wanted == "vision" else tr("Neither Daily nor Coder is running — start ai-qwen-mlx"))
                 return self.send_json(503, {"error": {"message": msg}})
             if target != wanted:   # answered by the other model: hold that one instead
                 if held:
@@ -150,7 +152,7 @@ class Handler(BaseHTTPRequestHandler):
                 held = self.app.manager(target)
                 if held and not held.join():
                     held = None    # it is being unloaded right now
-                    return self.send_json(503, {"error": {"message": "Modell wird gerade gewechselt — bitte noch einmal senden"}})
+                    return self.send_json(503, {"error": {"message": tr("The model is being switched right now — please send it again")}})
             wing = memory_wing(self.headers, config.memory_owner(), config.memory_require_user())
             memory = self.app.memory if wing else None
             msgs = body.get("messages") or []
@@ -164,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
             fast_safety = requested in config.NO_THINKING_MODELS and how != "aufgabe" and careful
             thinking = how != "aufgabe" and (requested not in config.NO_THINKING_MODELS or fast_safety)
             if fast_safety:
-                log.info("🧭 %s: Frage zum aktuellen Stand → denkt nach (Sicherheitsnetz)", requested)
+                log.info(tr("🧭 %s: question about the current state → thinks first (safety net)"), requested)
             prepared = prepare_request(body, target, config.coder_tools_enabled(), thinking=thinking)
             new_hits = 0
             if memory:   # after prepare: blocks go to the user messages as the model sees them
@@ -172,9 +174,9 @@ class Handler(BaseHTTPRequestHandler):
             stream = bool(prepared.body.get("stream"))
             log.info("%s → %s (%s, stream=%s, msgs=%d, tools=%d%s%s%s)", requested, target, how, stream,
                      len(prepared.body.get("messages") or []), len(prepared.body.get("tools") or []),
-                     f", {prepared.tools_stripped} tools entfernt" if prepared.tools_stripped else "",
-                     f", {new_hits} Erinnerungen" if new_hits else "",
-                     f", Gedächtnis {wing}" if wing and wing != WING else "")
+                     tr(", {tools_stripped} tools removed", tools_stripped=prepared.tools_stripped) if prepared.tools_stripped else "",
+                     tr(", {new_hits} memories", new_hits=new_hits) if new_hits else "",
+                     tr(", memory {wing}", wing=wing) if wing and wing != WING else "")
             # Self-assessment (qwen-auto → Daily, streamed only): first ask without thinking whether thinking is needed.
             # Also for research follow-ups in image chats: without it every search round thought first (2026-12-08:
             # 6 rounds, 5.5 min, budget hit twice; triaged tool rounds take ~4 s)
@@ -186,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
             if how == "aufgabe":
                 waited = round(self.app.gate.wait_turn(), 2)
                 if waited > self.app.gate.grace_s + 0.5:
-                    log.info("⏸  Hintergrundaufgabe %.1f s zurückgestellt (Chat hatte Vorrang)", waited)
+                    log.info(tr("⏸  Background task held back for %.1f s (a chat had priority)"), waited)
                 result = self._forward(target, prepared.body, stream, "on" if memory else "off", t0)
             else:
                 self.app.gate.enter()
@@ -214,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
                 held.end()
 
     def _ocr(self, t0: float) -> None:
-        """Open WebUI schickt gescannte PDFs/Bilder zum Abschreiben (Engine "PaddleOCR-vl")."""
+        """Open WebUI sends scanned PDFs/images to be transcribed (engine "PaddleOCR-vl")."""
         payload = self._read_json(config.MAX_OCR_BODY_BYTES)
         if payload is None:
             return
@@ -225,12 +227,12 @@ class Handler(BaseHTTPRequestHandler):
             def ensure_vision() -> bool:
                 return vision.ensure_up() if vision else target_up("vision")
             answer, info = layout_parsing(payload, ensure_vision)
-            log.info("📄 Texterkennung: %d Seite(n), davon %d per Bild-Modell (%.0f s)", info["pages"],
+            log.info(tr("📄 Text recognition: %d page(s), %d of them by the image model (%.0f s)"), info["pages"],
                      info["ocr_pages"], time.time() - t0)
             self.send_json(200, answer)
             self.app.stats.write(event="ocr", seconds=round(time.time() - t0, 2), **info)
         except Exception as e:  # Open WebUI shows the message as the document content
-            log.error("❌ Texterkennung fehlgeschlagen: %s", e)
+            log.error(tr("❌ Text recognition failed: %s"), e)
             self.send_json(500, {"errorCode": 1, "errorMsg": str(e)[:300]})
             self.app.stats.write(event="ocr", seconds=round(time.time() - t0, 2), error=str(e)[:120])
         finally:
@@ -301,7 +303,7 @@ class Handler(BaseHTTPRequestHandler):
                 result["answer"] = self._relay_body(resp)
             result["chars"] = len(result["answer"])
         except (BrokenPipeError, ConnectionResetError):
-            log.info("Client hat die Verbindung geschlossen")
+            log.info(tr("the client closed the connection"))
             result["error"] = "client_closed"
         except OSError as e:
             self._fail(target, e, result, headers_sent, stream, content, body["model"])
@@ -349,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
                                                            on_first_token, config.think_budget_s())
         if result.pop("think_cut", False):
             reasoning = result.pop("reasoning", "")
-            log.warning("⏱  Denk-Budget (%.0f s) erschöpft bei %s → antwortet jetzt direkt (%d Zeichen Überlegungen)",
+            log.warning(tr("⏱  Thinking budget (%.0f s) used up by %s → answers directly now (%d characters of reasoning)"),
                         config.think_budget_s(), target, len(reasoning))
             result["think_capped"] = True
             conn.close()   # stop the first generation
@@ -366,23 +368,24 @@ class Handler(BaseHTTPRequestHandler):
         """result["error"] keeps the exchange out of the memory and shows it in the statistics."""
         raw = resp.read()
         dead = target == "daily" and is_dead_reply(resp.status, raw)
-        result["error"] = "daily_dead" if dead else f"HTTP {resp.status} nach Denk-Budget"
-        log.error("Fehler bei %s nach dem Denk-Budget: HTTP %d %s", target, resp.status, raw[:200])
+        result["error"] = "daily_dead" if dead else tr("HTTP {status} after the thinking budget", status=resp.status)
+        log.error(tr("Error from %s after the thinking budget: HTTP %d %s"), target, resp.status, raw[:200])
         if dead and self.app.watchdog:
             self.app.watchdog.report_dead()
-        note = FRIENDLY if dead else f"{target} konnte nach dem Nachdenken nicht antworten (HTTP {resp.status}). Bitte noch einmal senden."
+        note = FRIENDLY if dead else tr("{target} could not answer after thinking (HTTP {status}). Please send it again.",
+                                        target=target, status=resp.status)
         self.wfile.write(closing_events(content, model, f"\n\n> ⚠️ *{note}*"))
         self.wfile.flush()
 
     def _fail(self, target: str, e: OSError, result: dict, headers_sent: bool, stream: bool, content: str,
               model: str) -> None:
-        log.error("Fehler bei %s: %s", target, e)
+        log.error(tr("Error from %s: %s"), target, e)
         result["error"] = str(e)[:120]
         try:
             if not headers_sent:
                 self.send_json(502, {"error": {"message": f"{target}: {e}"}})
             elif stream:
-                note = f"\n\n> ⚠️ *Verbindung zu {target} abgebrochen: {e}*"
+                note = tr("\n\n> ⚠️ *Connection to {target} lost: {e}*", target=target, e=e)
                 self.wfile.write(closing_events(content, model, note))
                 self.wfile.flush()
         except OSError:
@@ -424,7 +427,7 @@ class Handler(BaseHTTPRequestHandler):
                     checked_at = len(content)
                     reason = detect_loop(content)
                     if reason:
-                        log.warning("⚠️ Schleife bei %s erkannt (%s, %d Zeichen) → abgebrochen", target, reason, len(content))
+                        log.warning(tr("⚠️ Loop detected in %s (%s, %d characters) → stopped"), target, reason, len(content))
                         self.wfile.write(closing_events(content, model, LOOP_NOTE))
                         self.wfile.flush()
                         return content, True
@@ -458,8 +461,8 @@ class Handler(BaseHTTPRequestHandler):
             return ""
 
 
-TRIAGE_LOG = {"direkt": "direkt (ohne Denken)", "werkzeug": "sucht/nutzt Werkzeug (ohne Denken)",
-              "netz": "Sicherheitsnetz → denkt nach", "denken": "denkt nach"}
+TRIAGE_LOG = {"direkt": tr("direct (without thinking)"), "werkzeug": tr("searches/uses a tool (without thinking)"),
+              "netz": tr("safety net → thinks first"), "denken": tr("thinks first")}
 
 
 def _post(target: str, body: dict) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
@@ -524,19 +527,19 @@ def serve(host: str, port: int, app: App, retries: int = 60, retry_delay: float 
             break
         except OSError as e:
             if attempt == 0:
-                log.warning("⏳ %s:%d noch nicht verfügbar (%s) — versuche erneut", host, port, e.strerror)
+                log.warning(tr("⏳ %s:%d not available yet (%s) — trying again"), host, port, e.strerror)
             time.sleep(retry_delay)
     else:
-        log.error("❌ %s:%d nicht verfügbar — Gateway dort nicht erreichbar", host, port)
+        log.error(tr("❌ %s:%d not available — the gateway cannot be reached there"), host, port)
         return
-    log.info("lauscht auf http://%s:%d/v1", host, port)
+    log.info(tr("listening on http://%s:%d/v1"), host, port)
     srv.serve_forever()
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="AI-Gateway")
     p.add_argument("--port", type=int, default=config.GATEWAY_PORT)
-    p.add_argument("--host", action="append", help=f"Bind-Adresse (mehrfach); Default: {', '.join(config.GATEWAY_BIND_HOSTS)}")
+    p.add_argument("--host", action="append", help=tr("bind address (repeatable); default: {gateway_bind_hosts}", gateway_bind_hosts=', '.join(config.GATEWAY_BIND_HOSTS)))
     a = p.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="[ai-gateway %(asctime)s] %(message)s", datefmt="%H:%M:%S",
                         stream=sys.stdout)
@@ -550,11 +553,12 @@ def main(argv: list[str] | None = None) -> int:
 
     for h in hosts[1:]:
         threading.Thread(target=serve, args=(h, a.port, app), name=f"serve-{h}", daemon=True).start()
-    log.info("Modelle: %s%s%s", ", ".join(config.PUBLIC_MODELS),
-             f" — Coder bei Bedarf, entladen nach {app.coder.idle_seconds / 60:g} min Leerlauf" if app.coder else "",
-             f"; Vision (Bilder) bei Bedarf, entladen nach {app.vision.idle_seconds / 60:g} min" if app.vision else "")
+    log.info(tr("Models: %s%s%s"), ", ".join(config.PUBLIC_MODELS),
+             tr(" — coder on demand, unloaded after {idle_seconds:g} min idle", idle_seconds=app.coder.idle_seconds / 60) if app.coder else "",
+             tr("; vision (images) on demand, unloaded after {idle_seconds:g} min",
+                idle_seconds=app.vision.idle_seconds / 60) if app.vision else "")
     if app.memory:
-        log.info("Gedächtnis: %s (%s)", config.MEMORY_URL, "erreichbar" if app.memory.healthy() else "noch nicht erreichbar")
+        log.info(tr("Memory: %s (%s)"), config.MEMORY_URL, tr("reachable") if app.memory.healthy() else tr("not reachable yet"))
     try:
         serve(hosts[0], a.port, app)
     except KeyboardInterrupt:
@@ -563,7 +567,7 @@ def main(argv: list[str] | None = None) -> int:
         if app.memory:
             app.memory.flush()
         if app.coder:
-            app.coder.stop("Gateway beendet")
+            app.coder.stop(tr("Gateway stopped"))
         if app.vision:
-            app.vision.stop("Gateway beendet")
+            app.vision.stop(tr("Gateway stopped"))
     return 0

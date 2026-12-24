@@ -4,6 +4,7 @@
 python3 scripts/test_tools.py"""
 import contextlib
 import io
+import os
 import sqlite3
 import sys
 import tempfile
@@ -11,6 +12,8 @@ import unittest
 import urllib.error
 from pathlib import Path
 from unittest import mock
+
+os.environ["AI_LANG"] = "de"   # this way the translations are checked as well
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ai_remote  # noqa: E402
@@ -99,7 +102,7 @@ class TestPurge(unittest.TestCase):
             return mock.Mock(returncode=0, stdout="Rebuild complete", stderr="")
         with mock.patch.multiple(memory_cli, all_drawers=lambda: [], _launchctl=lambda *a: gone if a[0] == "print" else 0,
                                  _wait=lambda check, s: check(), service_start=lambda: self.calls.append("start") or starts,
-                                 confirm=lambda *a: True, BACKUP_DIR=self.home, PALACE_DB=self.palace / "chroma.sqlite3"), \
+                                 confirm=lambda *a, **k: True, BACKUP_DIR=self.home, PALACE_DB=self.palace / "chroma.sqlite3"), \
                 mock.patch.object(memory_cli.subprocess, "run", rebuild), contextlib.redirect_stdout(io.StringIO()):
             try:
                 memory_cli.cmd_purge(None)

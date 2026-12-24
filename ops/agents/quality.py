@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from i18n import tr  # noqa: E402
 STORE = Path.home() / "Library/Application Support/local-ai-platform/quality"
 POLICY = 2          # part of every approval: raise it when the rules get stricter, then older approvals no longer count
 # v1.5.0, already in operation: the release review starts here if nothing newer is approved. The commit, not the tag: a tag can be moved.
@@ -79,7 +81,7 @@ def git(*args):
 def resolve(ref):
     sha = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
     if not SHA.fullmatch(sha):
-        raise ValueError("Commit fehlt")
+        raise ValueError(tr("commit is missing"))
     return sha
 
 
@@ -180,58 +182,62 @@ def report(record):
     save(STORE / "reports" / (record["sha"] + "-" + record["mode"] + ".json"), record)
     save(STORE / "latest.json", record)
     if record.get("missing"):
-        print(f"Prüfer ausgefallen — {record.get('error')}. Erneut versuchen: ai quality --release (fertige Teile bleiben)"
-              if record["mode"] == "release" else f"Prüfer ausgefallen — {record.get('error')}")
+        print(tr("Reviewer failed — {error}. Try again: ai quality --release (finished parts are kept)",
+                 error=record.get('error'))
+              if record["mode"] == "release" else tr("Reviewer failed — {error}", error=record.get('error')))
     for name, result in record["reviews"].items():
         for f in result["findings"]:
             if f["severity"] == "high":
-                print(f"Hoher Befund, sperrt nicht ({name}): {f['location']}\n  {' '.join(f['reason'].split())[:300]}")
+                print(tr("High finding, does not block ({name}): {location}\n  {reason}",
+                         name=name, location=f['location'], reason=' '.join(f['reason'].split())[:300]))
     if record["mode"] == "release":
-        print("Release freigegeben" if approved(record["sha"]) else "Release gesperrt")
+        print(tr("Release approved") if approved(record["sha"]) else tr("Release blocked"))
         if record.get("blocked") and not not_acceptable(record):
-            print("Jeden kritischen Befund am Code prüfen: beheben oder mit Begründung akzeptieren (ai quality --accept)")
+            print(tr("Check every critical finding in the code: fix it or accept it with a reason (ai quality --accept)"))
 
 
 def not_acceptable(record):
     """Why the critical findings of this release review cannot be accepted, "" if they can."""
     if record["mode"] != "release" or record["policy"] != POLICY or record["checks"] is not True:
-        return "keine vollständige Release-Prüfung nach den aktuellen Regeln"
+        return tr("no complete release review under the current rules")
     if "error" in record or "missing" in record or not all(record["reviews"].get(k, {}).get("complete") for k in required(record)):
-        return "die Prüfung ist nicht vollständig, alle Pflichtprüfer müssen fertig sein"
+        return tr("the review is not complete, all required reviewers must have finished")
     if not any(blocking(record["reviews"][k]) for k in required(record)):
-        return "kein kritischer Befund zu akzeptieren, bitte neu prüfen: ai quality --release"
+        return tr("no critical finding to accept, please review again: ai quality --release")
     return ""
 
 
 def accept(sha):
     """The owner takes responsibility for each critical finding of the last release review of exactly this commit, with a reason."""
     if not sys.stdin.isatty():
-        raise ValueError("Befunde akzeptiert nur ein Mensch im Terminal")
+        raise ValueError(tr("only a human in a terminal accepts findings"))
     if approved(sha):
-        print(f"Freigabe vorhanden: {sha}")
+        print(tr("Already approved: {sha}", sha=sha))
         return 0
     path = STORE / "reports" / (sha + "-release.json")
     if not path.is_file():
-        raise ValueError("Für diesen Commit gibt es keine Release-Prüfung: ai quality --release")
+        raise ValueError(tr("There is no release review for this commit: ai quality --release"))
     record = json.loads(path.read_text())
     if record["sha"] != sha or (why := not_acceptable(record)):
-        raise ValueError(why if record["sha"] == sha else "Der Bericht gehört zu einem anderen Commit")
+        raise ValueError(why if record["sha"] == sha else tr("The report belongs to another commit"))
     findings = [(k, f) for k in required(record) for f in blocking(record["reviews"][k])]
     accepted = []
     for n, (name, f) in enumerate(findings, 1):
-        print(f"\n[{n}/{len(findings)}] {name}: {f['location']}\n{f['reason']}\nVorschlag: {f['fix']}")
-        reason = input("Warum ist das vertretbar? (leer = abbrechen) ").strip()
+        print(tr("\n[{n}/{count}] {name}: {location}\n{reason}\nSuggestion: {fix}",
+                 n=n, count=len(findings), name=name, location=f['location'], reason=f['reason'], fix=f['fix']))
+        reason = input(tr("Why is that acceptable? (empty = cancel) ")).strip()
         if not reason:
-            print("Abgebrochen, nichts akzeptiert.")
+            print(tr("Cancelled, nothing accepted."))
             return 1
         accepted.append({"finding": f, "reason": reason})
-    if input(f"\n{len(accepted)} Befunde für {sha[:7]} akzeptieren und freigeben? Zur Bestätigung {sha[:7]} eingeben: ").strip() != sha[:7]:
-        print("Abgebrochen, nichts akzeptiert.")
+    if input(tr("\nAccept {count} findings for {sha} and approve it? Enter {sha} to confirm: ",
+                count=len(accepted), sha=sha[:7])).strip() != sha[:7]:
+        print(tr("Cancelled, nothing accepted."))
         return 1
     record.pop("blocked", None)
     record.update(accepted=accepted, accepted_at=int(time.time()))
     save(STORE / "approved" / (sha + ".json"), record)
-    print("Release freigegeben" if approved(sha) else "Release gesperrt")
+    print(tr("Release approved") if approved(sha) else tr("Release blocked"))
     return 0 if approved(sha) else 1
 
 
@@ -239,23 +245,23 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
     from agents.quality_models import ask, material
     release = mode == "release"
     if release and reuse and approved(sha):
-        print(f"Freigabe vorhanden: {sha}")
+        print(tr("Already approved: {sha}", sha=sha))
         return 0
     if release:
         (STORE / "approved" / (sha + ".json")).unlink(missing_ok=True)
         # accept() reads the report: after an aborted run the old one must not bring the approval back
         (STORE / "reports" / (sha + "-release.json")).unlink(missing_ok=True)
     record = dict(sha=sha, mode=mode, policy=POLICY, timestamp=int(time.time()), reviews={}, checks=False)
-    end = "Abgebrochen"         # also after Ctrl+C
-    progress(f"── {'Release-Prüfung' if release else 'Prüfung'} {sha[:7]}")
+    end = tr("Stopped")         # also after Ctrl+C
+    progress(f"── {tr("Release review") if release else tr("Review")} {sha[:7]}")
     try:
         if release:
-            progress("Offline-Tests laufen …")
+            progress(tr("Offline-Tests running …"))
             checks(sha)
             record["checks"] = True
-            progress("Offline-Tests bestanden")
+            progress(tr("Offline-Tests passed"))
             if not gate_works(sha):
-                raise ValueError("Der Release-Agent der Zielversion verlangt keine Freigabe")
+                raise ValueError(tr("The release agent of the target version does not require an approval"))
         if not base and mode != "full":
             base = base_for(sha, release)
         paths = changed(base, sha)
@@ -263,7 +269,7 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
         record.update(base=base, critical=critical)
         providers = (["codex", "claude"] if critical else ["codex"]) if release else [provider or ("codex" if mode == "full" else "local")]
         if release:
-            progress("Prüfer: " + ", ".join(name.capitalize() for name in providers))
+            progress(tr("Reviewers: ") + ", ".join(name.capitalize() for name in providers))
         content = material(sha, base, paths)
         options = dict(role=git("show", f"{sha}:{ROLE}"), seconds=seconds, cache=STORE / "parts", parts=record.setdefault("parts", []), say=progress)
         for name in providers:
@@ -279,15 +285,15 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
                 if not release or not result["complete"]:
                     break               # a release review goes on: all findings at once, each can be fixed or accepted
         if "blocked" in record:
-            end = f"Fertig: gesperrt durch {record['blocked']}"
+            end = tr("Done: blocked by {blocked}", blocked=record['blocked'])
             return 1
         if release:
             save(STORE / "approved" / (sha + ".json"), record)
-        end = "Fertig: nichts Kritisches"
+        end = tr("Done: nothing critical")
         return 0
     except ERRORS as exc:
         record["error"] = str(exc)[:400]
-        end = f"Abgebrochen: {record['error']}"
+        end = tr("Stopped: {error}", error=record['error'])
         return 2
     finally:
         progress(end)
@@ -300,12 +306,12 @@ def push(lines):
         _, local, remote, old = line.split()
         if not local.strip("0"):
             if TAG.fullmatch(remote):
-                raise ValueError("Release-Tag darf nicht gelöscht werden")
+                raise ValueError(tr("A release tag must not be deleted"))
             continue
         sha = resolve(local)
         if TAG.fullmatch(remote):
             if old.strip("0") and old != local:
-                raise ValueError("Release-Tag darf nicht verschoben werden")
+                raise ValueError(tr("A release tag must not be moved"))
             tags.add(sha)
         elif remote.startswith("refs/heads/"):
             branches.append(sha)
@@ -332,18 +338,18 @@ def build_parser():
 def main(args=None):
     a = build_parser().parse_args(args)
     if a.provider and (a.release or a.accept or a.status or a.watch or a.pre_push):
-        raise ValueError("Reviewer nur für Einzelprüfungen auswählbar")
+        raise ValueError(tr("A reviewer can only be chosen for single reviews"))
     from agents import quality_watch
     if a.watch:
         return quality_watch.watch(STORE)
     sha = resolve("HEAD")
     if a.status:
-        print(f"HEAD {sha} · {'freigegeben' if approved(sha) else 'keine Freigabe'}")
+        print(f"HEAD {sha} · {tr("approved") if approved(sha) else tr("not approved")}")
         latest = STORE / "latest.json"
-        print(latest.read_text() if latest.is_file() else "Noch keine Prüfung.")
+        print(latest.read_text() if latest.is_file() else tr("No review yet."))
         return 0
     if a.release and git("status", "--porcelain", "--untracked-files=no"):
-        raise ValueError("Nicht eingecheckte Änderungen. Freigabe nur für einen sauberen Commit.")
+        raise ValueError(tr("Uncommitted changes. Only a clean commit can be approved."))
     STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
     lines = list(sys.stdin) if a.pre_push else []
     tags = any(TAG.fullmatch(ref) for line in lines for ref in line.split()[2:3])
@@ -374,5 +380,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except ERRORS as error:
-        print(f"Qualitätsprüfung abgebrochen: {error}", file=sys.stderr)
+        print(tr("Quality review stopped: {error}", error=error), file=sys.stderr)
         sys.exit(2)

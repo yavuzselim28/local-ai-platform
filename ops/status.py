@@ -8,10 +8,12 @@ from datetime import datetime, timedelta
 
 import watch
 from lib import BACKUP_DIR, ENVIRONMENT, ICON, OPS_DIR, REPO_DIR, REPORT_DIR, load_changes, load_state, pending_approvals, run, save_state
+from i18n import tr  # noqa: E402
 
+CRASHED = re.compile("CRASHED|ABGESTÜRZT")       # reports are kept, so there are some in either language
 B, D, R = "\033[1m", "\033[2m", "\033[0m"
-LEVEL_OF_EXIT = {"0": "✅ ok", "1": "⚠️ Warnung", "2": "❌ Fehler", "3": "💥 abgestürzt"}
-WEEKDAYS = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"]
+LEVEL_OF_EXIT = {"0": "✅ ok", "1": tr("⚠️ warning"), "2": tr("❌ error"), "3": tr("💥 crashed")}
+WEEKDAYS = [tr("Sunday"), tr("Monday"), tr("Tuesday"), tr("Wednesday"), tr("Thursday"), tr("Friday"), tr("Saturday")]
 
 
 def next_run(cal: dict, now: datetime) -> datetime:
@@ -50,42 +52,42 @@ def job_info(kind: str) -> str:
     label = f"local-ai-platform.{ENVIRONMENT.daily_job if kind == 'daily' else 'ops-' + kind}"
     rc, out = run(["launchctl", "print", f"gui/{__import__('os').getuid()}/{label}"], timeout=10)
     if rc != 0:
-        return f"  {kind:7} {B}nicht installiert{R} (ops/install-launchd.sh)"
+        return tr("  {kind:7} {b}not installed{r} (ops/install-launchd.sh)", kind=kind, b=B, r=R)
     running = "state = running" in out
     runs = re.search(r"\bruns = (\d+)", out)
     code = re.search(r"last exit code = (\S+)", out)
     nxt = next_run(schedule(kind), datetime.now())
     when = f"{WEEKDAYS[(nxt.weekday() + 1) % 7]} {nxt:%d.%m. %H:%M}"
-    last = "läuft gerade 🔄" if running else LEVEL_OF_EXIT.get(code.group(1) if code else "", "noch nie gelaufen")
-    return (f"  {kind:7} letzter Lauf: {last:18} Läufe: {runs.group(1) if runs else 0:>3}   nächster: {when} "
-            f"{D}(oder bei Anmeldung, falls verpasst){R}")
+    last = tr("running now 🔄") if running else LEVEL_OF_EXIT.get(code.group(1) if code else "", tr("never ran"))
+    return (tr("  {kind:7} last run: {last:18} runs: {runs:>3}   next: {when} {d}(or at login, if missed){r}",
+               kind=kind, last=last, runs=runs.group(1) if runs else 0, when=when, d=D, r=R))
 
 
 def latest_report() -> list[str]:
     path = REPORT_DIR / "latest.md"
     if not path.exists():
-        return ["  noch kein Bericht"]
+        return [tr("  no report yet")]
     text = path.read_text()
     lines = [f"  {text.splitlines()[0].lstrip('# ')}"]
-    crash = re.search(r"```\n(.*?)```", text, re.S) if "ABGESTÜRZT" in lines[0] else None
+    crash = re.search(r"```\n(.*?)```", text, re.S) if CRASHED.search(lines[0]) else None
     if crash:   # last line of the traceback = the actual error message
-        lines.append(f"  {B}Fehler:{R} {crash.group(1).strip().splitlines()[-1][:200]}")
-    m = re.search(r"## Zusammenfassung\n\n(.*?)\n\n", text, re.S)
+        lines.append(tr("  {b}Error:{r} {crash}", b=B, r=R, crash=crash.group(1).strip().splitlines()[-1][:200]))
+    m = re.search(r"## (?:Summary|Zusammenfassung)\n\n(.*?)\n\n", text, re.S)
     if m:
         lines += ["  " + l.strip() for l in m.group(1).splitlines() if l.strip()]
     actions = re.findall(r"^- (.+)$", text, re.M)
     if actions:
-        lines.append(f"  {B}Aktionen:{R}")
+        lines.append(tr("  {b}Actions:{r}", b=B, r=R))
         lines += [f"    • {a}" for a in actions]
     issues = [l for l in text.splitlines() if l.startswith(("| ⚠️", "| ❌"))]
     if issues:
-        lines.append(f"  {B}Auffällig:{R}")
+        lines.append(tr("  {b}Needs attention:{r}", b=B, r=R))
         for l in issues:
             cells = [c.strip() for c in l.strip("|").split("|")]
             lines.append(f"    {cells[0]} {cells[2]}: {cells[3][:150]}")
-    updates = re.search(r"## Verfügbare Updates\n\n\|.*?\n\|.*?\n(.*?)(?:\n\n|$)", text, re.S)
+    updates = re.search(r"## (?:Available updates|Verfügbare Updates)\n\n\|.*?\n\|.*?\n(.*?)(?:\n\n|$)", text, re.S)
     if updates:
-        lines.append(f"  {B}Verfügbare Updates:{R}")
+        lines.append(tr("  {b}Available updates:{r}", b=B, r=R))
         for l in updates.group(1).splitlines():
             c = [x.strip() for x in l.strip("|").split("|")]
             if len(c) >= 4:
@@ -96,54 +98,57 @@ def latest_report() -> list[str]:
 def environments(now: datetime) -> list[str]:
     """One line per daily run installed on this Mac, whichever checkout it belongs to."""
     found, broken = watch.dailies(now)
-    lines = [f"  ❌ {name}: defekt, Lauf nicht überwacht ({why}) — ops/install-launchd.sh" for name, why in broken.items()]
+    lines = [tr("  ❌ {name}: broken, run not watched ({why}) — ops/install-launchd.sh", name=name, why=why) for name, why in broken.items()]
     for d in found:
         icon = "⏰" if d.overdue else ICON.get(d.status.get("level", ""), "•")
-        last = f"{d.last:%d.%m. %H:%M}" if d.last else "noch nie"
-        lines.append(f"  {icon} {d.name:7} {d.status.get('version', ''):22} letzter Lauf: {last}"
-                     + (f"  {B}überfällig seit {d.slot:%d.%m. %H:%M}{R}" if d.overdue else ""))
+        last = f"{d.last:%d.%m. %H:%M}" if d.last else tr("never")
+        lines.append(tr("  {icon} {name:7} {version:22} last run: {last}", icon=icon, name=d.name, version=d.status.get('version', ''), last=last)
+                     + (tr("  {b}overdue since {slot:%Y-%m-%d %H:%M}{r}", b=B, slot=d.slot, r=R) if d.overdue else ""))
     return lines
 
 
 def show() -> None:
-    print(f"{B}🛠  Ops-Team{R}\n")
-    print(f"{B}Zeitpläne{R}")
+    print(tr("{b}🛠  Ops team{r}\n", b=B, r=R))
+    print(tr("{b}Schedules{r}", b=B, r=R))
     print(job_info("daily"))
     envs = environments(datetime.now())
     if envs:
-        print(f"\n{B}Umgebungen auf diesem Mac{R}")
+        print(tr("\n{b}Environments on this Mac{r}", b=B, r=R))
         print("\n".join(envs))
-    print(f"\n{B}Neuester Bericht{R} {D}({REPORT_DIR / 'latest.md'}){R}")
+    print(tr("\n{b}Latest report{r} {d}({report_dir}){r}", b=B, r=R, d=D, report_dir=REPORT_DIR / 'latest.md'))
     print("\n".join(latest_report()))
     reports = sorted((p for p in REPORT_DIR.glob("20*.md")), reverse=True)[:5]
     if reports:
-        print(f"\n{B}Letzte Läufe{R}")
+        print(tr("\n{b}Latest runs{r}", b=B, r=R))
         for p in reports:
             head = p.read_text().splitlines()[0]
-            lvl = "💥" if "ABGESTÜRZT" in head else next((icon for icon in ICON.values() if icon in head), "")
+            lvl = "💥" if CRASHED.search(head) else next((icon for icon in ICON.values() if icon in head), "")
             print(f"  {lvl} {p.stem}")
     print_pending()
     rc, commits = run(["git", "log", "--oneline", "-3", "--fixed-strings", "--grep=(Ops-Agent)"], cwd=REPO_DIR)
-    print(f"\n{B}Commits der Agenten{R}")
-    print("\n".join(f"  {c}" for c in commits.splitlines()) if commits.strip() else "  noch keine")
+    print(tr("\n{b}Commits of the agents{r}", b=B, r=R))
+    print("\n".join(f"  {c}" for c in commits.splitlines()) if commits.strip() else tr("  none yet"))
     backups = sorted(BACKUP_DIR.glob("webui-*.db"))
     if backups:
-        print(f"\n{B}Open-WebUI-Backups{R}: {len(backups)}, neuestes {backups[-1].name}")
-    print(f"\n{D}Bericht lesen: ai-report · Änderungen: ai-report --changes · Live-Log: tail -f "
-          f"$HOME/Library/Logs/{ENVIRONMENT.daily_job}.log · Sofort laufen lassen: launchctl kickstart "
-          f"gui/$(id -u)/local-ai-platform.{ENVIRONMENT.daily_job}{R}")
+        print(tr("\n{b}Open WebUI backups{r}: {count}, latest {name}", b=B, r=R, count=len(backups), name=backups[-1].name))
+    print(tr("\n{d}Read the report: ai-report · Changes: ai-report --changes · Live log: tail -f "
+             "$HOME/Library/Logs/{daily_job}.log · Run now: launchctl kickstart gui/$(id "
+             "-u)/local-ai-platform.{daily_job}{r}",
+             d=D, daily_job=ENVIRONMENT.daily_job, r=R))
 
 
 # ── Approvals and change history (ai-report) ───────────────
-RESULT_ICON = {"ok": "✅", "zurückgerollt": "↩️", "fehlgeschlagen": "❌"}
-TRIGGER_LABEL = {"auto": "automatisch", "freigegeben": "von dir freigegeben"}
+# with the German values that entries until 2026-12-25 have
+RESULT_ICON = {"ok": "✅", "rolled back": "↩️", "failed": "❌", "zurückgerollt": "↩️", "fehlgeschlagen": "❌"}
+TRIGGER_LABEL = {"auto": tr("automatically"), "manual": tr("by hand"), "approved": tr("approved by you"),
+                 "manuell": tr("by hand"), "freigegeben": tr("approved by you")}
 
 
 def print_pending() -> None:
     pending = pending_approvals()
     if not pending:
         return
-    print(f"\n{B}⏳ Wartet auf deine Freigabe{R}  {D}(ops approve){R}")
+    print(tr("\n{b}⏳ Waiting for your approval{r}  {d}(ops approve){r}", b=B, r=R, d=D))
     for name, item in pending.items():
         print(f"  {name}: {item['current']} → {item['target']} — {item.get('reason', '')[:140]}")
 
@@ -165,20 +170,21 @@ def show_report() -> None:
     """ai-report: first what happened since the last look, then the latest report."""
     seen = load_state("seen").get("report", "")
     changes = load_changes(since=seen)
-    since = f"seit {seen[:16].replace('T', ' ')}" if seen else "bisher"
-    print(f"{B}🛠  Was die Agenten {since} getan haben{R}")
-    print("\n".join(change_line(e) for e in changes) if changes else "  nichts geändert")
+    since = tr("since {seen}", seen=seen[:16].replace('T', ' ')) if seen else tr("so far")
+    print(tr("{b}🛠  What the agents did {since}{r}", b=B, since=since, r=R))
+    print("\n".join(change_line(e) for e in changes) if changes else tr("  nothing changed"))
     print_pending()
     path = REPORT_DIR / "latest.md"
     print(f"\n{D}{'─' * 70}{R}")
-    print(path.read_text() if path.exists() else "noch kein Bericht")
-    print(f"{D}Ältere Berichte: ls {REPORT_DIR} · Änderungshistorie: ai-report --changes{R}")
+    print(path.read_text() if path.exists() else tr("no report yet"))
+    print(tr("{d}Older reports: ls {report_dir} · Change history: ai-report --changes{r}",
+             d=D, report_dir=REPORT_DIR, r=R))
     save_state("seen", {**load_state("seen"), "report": datetime.now().isoformat(timespec="seconds")})
 
 
 def show_changes(days: int = 30) -> None:
     since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
     changes = load_changes(since=since)
-    print(f"{B}🛠  Änderungen der letzten {days} Tage{R}  {D}(ops/state/changes.jsonl){R}")
-    print("\n".join(change_line(e) for e in reversed(changes)) if changes else "  keine")
+    print(tr("{b}🛠  Changes of the last {days} days{r}  {d}(ops/state/changes.jsonl){r}", b=B, days=days, r=R, d=D))
+    print("\n".join(change_line(e) for e in reversed(changes)) if changes else tr("  none"))
     print_pending()

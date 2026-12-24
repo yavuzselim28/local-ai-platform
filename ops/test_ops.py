@@ -14,7 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 for _name in [n for n in os.environ if n.startswith("GIT_")]:   # set in git hooks: would point the throwaway repos at this one
     del os.environ[_name]
-os.environ["AI_LANG"] = "en"   # CLI help/errors in the default language, whatever the user saved
+os.environ["AI_LANG"] = "de"   # whatever the user saved; this way the translations are checked as well
 import lib                                   # noqa: E402
 from lib import FAIL, OK, WARN, Result, Update, version_kind  # noqa: E402
 import agents.health as health               # noqa: E402
@@ -251,7 +251,7 @@ class TestMemPalacePatch(unittest.TestCase):
         a = self.agent(healthy_after_update=False)
         a._mempalace_ok = lambda: (False, "Suche fehlgeschlagen")
         a.mempalace()
-        self.assertEqual(log, ["fehlgeschlagen"])
+        self.assertEqual(log, ["failed"])
         self.assertIn("läuft aber NICHT", self.checks(a)["Update"].message)
 
     def test_hanging_launchctl_does_not_count_as_stopped(self):
@@ -421,9 +421,9 @@ class TestScoutDecision(unittest.TestCase):
     def test_heuristic_not_cached_model_result_cached(self):
         u = Update("ingress-nginx", "v1.12.8", "v1.15.1", "minor")
         scout.ai_assessment = lambda *a: None                 # Modell aus
-        self.assertEqual(scout.assess(u)["source"], "Stichwortsuche")
+        self.assertEqual(scout.assess(u)["source"], "keyword search")
         self.assertEqual(lib.load_state("scout"), {})           # provisional only
-        model = {"security": False, "breaking": True, "affects_setup": False, "summary": "s", "source": "Daily-Modell"}
+        model = {"security": False, "breaking": True, "affects_setup": False, "summary": "s", "source": "daily model"}
         scout.ai_assessment = lambda *a: model                # model running → re-assessed and cached
         self.assertEqual(scout.assess(u), model)
         scout.ai_assessment = lambda *a: self.fail("nicht erneut fragen")
@@ -443,7 +443,7 @@ class TestScoutDecision(unittest.TestCase):
                                "controller-v1.15.1"])
 
     def test_incomplete_information_never_allows_an_automatic_update(self):
-        model = {"security": False, "breaking": False, "affects_setup": False, "summary": "s", "source": "Daily-Modell"}
+        model = {"security": False, "breaking": False, "affects_setup": False, "summary": "s", "source": "daily model"}
         scout.ai_assessment = lambda *a: model
         u = Update("ingress-nginx", "v1.12.8", "v1.15.1", "minor")
         self.assertTrue(scout.auto_ok(scout.assess(u)))
@@ -491,14 +491,14 @@ class TestScoutDecision(unittest.TestCase):
         with mock.patch.object(scout, "run", lambda *a, **k: (1, "refused")):
             for component in ("ingress-nginx", "ArgoCD"):
                 lines = self.saved["setup_context"](component).splitlines()
-                self.assertEqual([scout.UNKNOWN in line for line in lines if "Annotations" not in line], [True] * (3 if component != "ArgoCD" else 4), lines)
+                self.assertEqual([scout.UNKNOWN in line for line in lines if "annotations" not in line], [True] * (3 if component != "ArgoCD" else 4), lines)
 
     def test_auto_ok(self):
-        m = {"source": "Daily-Modell", "affects_setup": False}
+        m = {"source": "daily model", "affects_setup": False}
         self.assertTrue(scout.auto_ok(m))
         self.assertFalse(scout.auto_ok({**m, "affects_setup": True}))
         self.assertFalse(scout.auto_ok({**m, "affects_setup": None}))
-        self.assertFalse(scout.auto_ok({"source": "Stichwortsuche", "affects_setup": False}))
+        self.assertFalse(scout.auto_ok({"source": "keyword search", "affects_setup": False}))
         self.assertFalse(scout.auto_ok(None))
 
 
@@ -523,13 +523,13 @@ class TestK8sUpdates(unittest.TestCase):
         return a
 
     def test_auto_when_model_says_setup_unaffected(self):
-        a = self.agent({"source": "Daily-Modell", "affects_setup": False, "summary": "ok"})
+        a = self.agent({"source": "daily model", "affects_setup": False, "summary": "ok"})
         a.k8s_component("ingress-nginx")
         self.assertEqual(self.applied, [("v1.12.7", "v1.15.1", "auto")])   # straight to the newest, no separate patch
         self.assertEqual(lib.pending_approvals(), {})
 
     def test_queued_when_setup_affected_but_patch_still_applied(self):
-        a = self.agent({"source": "Daily-Modell", "affects_setup": True, "summary": "Annotation entfernt"})
+        a = self.agent({"source": "daily model", "affects_setup": True, "summary": "Annotation entfernt"})
         a.k8s_component("ingress-nginx")
         self.assertEqual(self.applied, [("v1.12.7", "v1.12.8", "auto")])
         item = lib.pending_approvals()["ingress-nginx"]
@@ -542,12 +542,12 @@ class TestK8sUpdates(unittest.TestCase):
         self.assertIn("nicht vom Modell", lib.pending_approvals()["ingress-nginx"]["reason"])
 
     def test_failed_auto_update_is_queued(self):
-        a = self.agent({"source": "Daily-Modell", "affects_setup": False, "summary": ""}, apply_ok=False)
+        a = self.agent({"source": "daily model", "affects_setup": False, "summary": ""}, apply_ok=False)
         a.k8s_component("ingress-nginx")
         self.assertIn("zurückgerollt", lib.pending_approvals()["ingress-nginx"]["reason"])
 
     def test_failed_auto_update_is_not_repeated_every_day(self):
-        good = {"source": "Daily-Modell", "affects_setup": False, "summary": ""}
+        good = {"source": "daily model", "affects_setup": False, "summary": ""}
         for _ in range(2):
             self.agent(good, apply_ok=False).k8s_component("ingress-nginx")
         self.assertEqual([t for _, t, _ in self.applied if t == "v1.15.1"], ["v1.15.1"])
@@ -574,22 +574,22 @@ class TestK8sUpdates(unittest.TestCase):
                 patch.run, patch._image_tag = run, lambda ns, d, tag=tag: tag
                 a = patch.PatchAgent("daily")
                 self.assertFalse(a._k8s_apply("ingress-nginx", "v1.12.7", "v1.15.1", "auto"))
-                self.assertEqual(lib.load_changes()[-1]["result"], "zurückgerollt" if ok else "fehlgeschlagen")
+                self.assertEqual(lib.load_changes()[-1]["result"], "rolled back" if ok else "failed")
                 self.assertEqual("NICHT bestätigt" in a.r.checks[-1].message, not ok)
 
     def test_dry_run_changes_nothing(self):
-        a = self.agent({"source": "Daily-Modell", "affects_setup": True, "summary": ""})
+        a = self.agent({"source": "daily model", "affects_setup": True, "summary": ""})
         a.dry_run = True
         a.k8s_component("ingress-nginx")
         self.assertEqual((self.applied, lib.pending_approvals()), ([], {}))
 
     def test_approve_applies_and_unqueues(self):
-        a = self.agent({"source": "Daily-Modell", "affects_setup": True, "summary": ""})
+        a = self.agent({"source": "daily model", "affects_setup": True, "summary": ""})
         a.k8s_component("ingress-nginx")
         self.applied.clear()
         b = self.agent(None)
         self.assertTrue(b.approve("ingress-nginx"))
-        self.assertEqual(self.applied, [("v1.12.7", "v1.15.1", "freigegeben")])
+        self.assertEqual(self.applied, [("v1.12.7", "v1.15.1", "approved")])
         self.assertEqual(lib.pending_approvals(), {})
 
 
@@ -610,7 +610,7 @@ class TestState(unittest.TestCase):
 class TestChangeLog(unittest.TestCase):
     def test_log_and_filter(self):
         (lib.STATE_DIR / "changes.jsonl").unlink(missing_ok=True)
-        lib.log_change("ArgoCD", "v3.6.4", "v3.7.0", "auto", "ok", "", {"summary": "s", "source": "Daily-Modell"})
+        lib.log_change("ArgoCD", "v3.6.4", "v3.7.0", "auto", "ok", "", {"summary": "s", "source": "daily model"})
         entries = lib.load_changes()
         self.assertEqual(entries[0]["assessment"]["summary"], "s")
         self.assertEqual(lib.load_changes(since="9999"), [])
@@ -1360,7 +1360,7 @@ class TestReleaseChannel(unittest.TestCase):
         r = self.sync()
         self.assertEqual((r.level, self.revision, len(self.restored)), (FAIL, self.start, 1))
         self.assertEqual(lib.load_state("release"), {"failed": "v1.1.0"})
-        self.assertIn("fehlgeschlagen", [e[4] for e in self.log if e[0] == "Release"])
+        self.assertIn("failed", [e[4] for e in self.log if e[0] == "Release"])
         self.release.apps_ready, self.release.ReleaseSync._apps_back = ready, broken     # not even the way back works
         self.healthy = False
         r = self.sync()
@@ -1401,7 +1401,7 @@ class TestReleaseChannel(unittest.TestCase):
         self.log.clear()
         r = self.sync()
         self.assertEqual((r.level, self.revision, self.restored), (FAIL, self.newest, []))      # healthy: stays, no data lost
-        self.assertEqual([e[4] for e in self.log if e[0] == "Release"], ["unvollständig"])
+        self.assertEqual([e[4] for e in self.log if e[0] == "Release"], ["incomplete"])
         lock.unlink()
         self.assertEqual((self.sync(retry=False).level, self.sha("HEAD")), (OK, self.newest))
 
@@ -1474,33 +1474,33 @@ class TestWebuiRollback(unittest.TestCase):
 
     def test_confirmed_rollback_restores_once(self):
         message, result = self.update("0.14.0")
-        self.assertEqual((len(self.restored), result), (1, "zurückgerollt"))
+        self.assertEqual((len(self.restored), result), (1, "rolled back"))
         self.assertIn("Datenbank zurückgespielt", message)
 
     def test_no_restore_while_the_new_version_is_still_there(self):
         message, result = self.update("0.14.3")
-        self.assertEqual((self.restored, result), ([], "fehlgeschlagen"))
+        self.assertEqual((self.restored, result), ([], "failed"))
         self.assertIn("NICHT bestätigt", message)
         self.assertIn("/b/webui.db", message)
 
     def test_no_restore_before_argocd_synced_the_revert(self):
         message, result = self.update("0.14.0", synced="c" * 40)
-        self.assertEqual((self.restored, result), ([], "fehlgeschlagen"))
+        self.assertEqual((self.restored, result), ([], "failed"))
 
     def test_no_restore_without_proof_that_the_new_version_ran(self):
         message, result = self.update("0.14.0", rollouts=("7", "7"), started=None)
-        self.assertEqual((self.restored, result), ([], "zurückgerollt"))
+        self.assertEqual((self.restored, result), ([], "rolled back"))
         self.assertIn("nie gestartet", message)
         message, result = self.update("0.14.0", rollouts=("1", ""))
-        self.assertEqual((self.restored, result), ([], "fehlgeschlagen"))
+        self.assertEqual((self.restored, result), ([], "failed"))
 
     def test_another_rollout_number_alone_restores_nothing(self):
         """The number also changes if the new image cannot even be pulled; new chats would be lost."""
         message, result = self.update("0.14.0", rollouts=("7", "9"), started=False)
-        self.assertEqual((self.restored, result), ([], "zurückgerollt"))
+        self.assertEqual((self.restored, result), ([], "rolled back"))
         self.image = "0.14.0"
         message, result = self.update("0.14.0", rollouts=("7", "9"), started=None)
-        self.assertEqual((self.restored, result), ([], "fehlgeschlagen"))
+        self.assertEqual((self.restored, result), ([], "failed"))
         self.assertIn("nicht feststellbar", message)
 
     def test_image_that_arrives_after_the_look_is_unknown(self):
@@ -1508,7 +1508,7 @@ class TestWebuiRollback(unittest.TestCase):
             with self.subTest(self.pulled):
                 self.image = "0.14.0"
                 message, result = self.update("0.14.0", rollouts=("7", "9"), started=False)
-                self.assertEqual((self.restored, result), ([], "fehlgeschlagen"))
+                self.assertEqual((self.restored, result), ([], "failed"))
                 self.assertIn("nicht feststellbar", message)
 
     def test_unreadable_start_stops_before_the_push(self):
@@ -1525,13 +1525,13 @@ class TestWebuiRollback(unittest.TestCase):
         a.backup_webui_db, a.webui_rollout = (lambda: Path("/b/webui.db")), lambda: "1"
         a.openwebui()
         c = a.r.checks[-1]
-        self.assertEqual((c.level, self.log[-1][4]), (FAIL, "fehlgeschlagen"))
+        self.assertEqual((c.level, self.log[-1][4]), (FAIL, "failed"))
         self.assertIn("unklar, ob eingespielt", c.message)
         self.assertIn("/b/webui.db", c.message)
 
     def test_reason_of_a_failed_restore_is_reported(self):
         message, result = self.update("0.14.0", restore=(False, "Hilfs-Pod startet nicht"))
-        self.assertEqual(result, "fehlgeschlagen")
+        self.assertEqual(result, "failed")
         self.assertIn("Hilfs-Pod startet nicht", message)
         self.assertNotIn("Datenbank zurückgespielt", message)
 
@@ -2301,7 +2301,8 @@ class TestWatch(unittest.TestCase):
         tree = ast.parse(Path(self.watch.__file__).read_text(), feature_version=(3, 9))
         names = {n.module if isinstance(n, ast.ImportFrom) else a.name for n in ast.walk(tree)
                  if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-        self.assertEqual(names - {"__future__", "json", "plistlib", "subprocess", "sys", "dataclasses", "datetime", "pathlib"}, set())
+        self.assertEqual(names - {"__future__", "json", "plistlib", "subprocess", "sys", "dataclasses", "datetime", "pathlib", "i18n"}, set())
+        ast.parse((lib.OPS_DIR.parent / "scripts/i18n.py").read_text(), feature_version=(3, 9))
 
 
 class TestHostLock(unittest.TestCase):
@@ -2410,6 +2411,10 @@ class TestPatchModes(unittest.TestCase):
 
 class TestCli(unittest.TestCase):
     """ops CLI: same calls as before (launchd: "patch --auto"), German per-command help and errors."""
+    def setUp(self):
+        env = mock.patch.dict(os.environ, {"AI_LANG": "en"})
+        env.start()
+        self.addCleanup(env.stop)
 
     def parse(self, *args):
         from ops import parse_args

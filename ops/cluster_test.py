@@ -10,13 +10,15 @@ The cluster is kept but only runs during the test. It has its own kubeconfig, so
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-import lib
+os.environ["AI_LANG"] = "en"      # the checks below look for English texts
+import lib  # noqa: E402
 
 NAME, NODE = "test", "test-control-plane"
 MARK = "/etc/local-ai-platform-test-cluster"     # file in the node: only a cluster made here may be emptied, stopped, deleted
@@ -228,7 +230,7 @@ def tests() -> None:
     wait, db._wait = db._wait, lambda f, timeout, interval=2: wait(f, min(timeout, 60 if interval == 2 else 3), 1)
     r = restore(backup, run=during("python3 -c", answer=(124, "Timeout"), real=False))
     db._wait = wait
-    check("unknown outcome: everything stays stopped", not r[0] and "unklar" in r[1] and state() == (0, True, "true", 1), (r, state()))
+    check("unknown outcome: everything stays stopped", not r[0] and "unclear" in r[1] and state() == (0, True, "true", 1), (r, state()))
     # the way out described in ops/README.md
     kubectl("-n", "ai", "delete", "pod", "-l", db.RUN_LABEL)
     kubectl("-n", "ai", "annotate", "deployment", "open-webui", f"{db.STOPPED_BY}-")

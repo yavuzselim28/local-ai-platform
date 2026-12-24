@@ -13,8 +13,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from i18n import lang, tr  # noqa: E402
 LOCAL_CHARS, LOCAL_MIN_CHARS, LOCAL_TOKENS = 10000, 2500, 4096     # per request; a truncated answer halves the part
 CLOUD_CHARS = 140000
+LANGUAGE = {"en": "English", "de": "German"}       # of the findings: a person reads them
 LEVELS = ["critical", "high", "medium", "low"]
 FINDING = {"type": "object", "additionalProperties": False, "required": ["severity", "location", "reason", "fix"],
            "properties": {"severity": {"type": "string", "enum": LEVELS},
@@ -26,11 +29,11 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["summary
 def validate(obj):
     if (not isinstance(obj, dict) or set(obj) != {"summary", "findings", "complete"} or type(obj["complete"]) is not bool
             or not isinstance(obj["summary"], str) or not obj["summary"].strip() or not isinstance(obj["findings"], list)):
-        raise ValueError("Unvollständiger Prüfbericht")
+        raise ValueError(tr("Incomplete review report"))
     for f in obj["findings"]:
         if (not isinstance(f, dict) or set(f) != set(FINDING["required"]) or f["severity"] not in LEVELS
                 or not all(isinstance(s, str) and s.strip() for s in f.values())):
-            raise ValueError("Ungültiger Befund")
+            raise ValueError(tr("Invalid finding"))
     return obj
 
 
@@ -48,20 +51,20 @@ def material(sha, base, paths):
         if not path:
             continue
         if excluded(path):
-            parts.append(f"{path}: Inhalt von der Prüfung ausgenommen")
+            parts.append(f"{path}: content excluded from the review")
             continue
         cmd = (["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U8", base, sha, "--", path]
                if base else ["show", f"{sha}:{path}"])
         if base and any(p.startswith(path + "/") for p in paths):      # file <-> folder: the diff would include what is in the folder
             now = subprocess.run(["git", "cat-file", "-t", f"{sha}:{path}"], cwd=ROOT, capture_output=True, text=True, timeout=30)
-            parts.append(f"{path}: {'neue Datei anstelle eines Ordners' if now.stdout.strip() == 'blob' else 'gelöscht, jetzt ein Ordner'}")
+            parts.append(f"{path}: {"new file in place of a folder" if now.stdout.strip() == 'blob' else "deleted, now a folder"}")
             cmd = ["show", f"{sha if now.stdout.strip() == 'blob' else base}:{path}"]
         data = subprocess.check_output(["git", "--literal-pathspecs", *cmd], cwd=ROOT, timeout=30)
         if b"\x00" in data:
-            parts.append(f"{path}: Binärdatei ausgelassen")
+            parts.append(f"{path}: binary file left out")
         else:
             parts.append(f"FILE {path}\n" + data.decode("utf-8", "replace"))
-    return "\n".join(parts) or "Keine Textänderungen."
+    return "\n".join(parts) or "No text changes."
 
 
 class Truncated(ValueError):
@@ -74,7 +77,7 @@ def split(content, limit):
     for section in re.split(r"(?m)^(?=FILE )", content):
         if not section.strip():
             continue
-        head = section.split("\n", 1)[0] if section.startswith("FILE ") else "Hinweise"
+        head = section.split("\n", 1)[0] if section.startswith("FILE ") else "Notes"
         if len(section) <= limit:
             parts.append((head.removeprefix("FILE "), section))
             continue
@@ -84,8 +87,8 @@ def split(content, limit):
         block, line, first = "", 1, 1
         for unit in [*units, None]:
             if block and (unit is None or len(block) + len(unit) > limit):
-                where = f"{head.removeprefix('FILE ')} (Prüftext Zeile {first}-{line})"
-                parts.append((where, block if first == 1 else f"{head} — Fortsetzung, {where}\n{block}"))
+                where = f"{head.removeprefix('FILE ')} (review text lines {first}-{line})"
+                parts.append((where, block if first == 1 else f"{head} — continued, {where}\n{block}"))
                 block, first = "", line
             if unit is not None:
                 block, line = block + unit, line + unit.count("\n")
@@ -109,18 +112,18 @@ def local(prompt, timeout, info=None):
         choice = choices[0] if isinstance(choices, list) and choices else None
         message = choice.get("message") if isinstance(choice, dict) else None
         if not isinstance(message, dict) or not isinstance(message.get("content"), str):
-            raise ValueError("Antwort ohne Inhalt")
+            raise ValueError(tr("Answer without content"))
         if info is not None:
             usage = reply.get("usage")
             info.update(finish=choice.get("finish_reason"), tokens=usage.get("completion_tokens") if isinstance(usage, dict) else None)
         if choice.get("finish_reason") == "length":
-            raise Truncated("Antwort abgeschnitten")
+            raise Truncated(tr("Answer cut off"))
         try:
             return json.loads(re.sub(r"^\s*```\w*\n|\n```\s*$", "", message["content"]))
         except ValueError:
-            raise ValueError("Antwort ist kein JSON") from None
+            raise ValueError(tr("The answer is not JSON")) from None
     except http.client.HTTPException as e:
-        raise ValueError("Gateway nicht erreichbar") from e
+        raise ValueError(tr("Gateway not reachable")) from e
     finally:
         con.close()
 
@@ -140,15 +143,15 @@ def subscription(name, prompt):
                 return run(args, prompt, 900)
             except subprocess.CalledProcessError as e:      # the reason (e.g. usage limit) is in the output, not in the exception
                 said = " ".join(((e.stderr or "").strip() or (e.stdout or "").strip()).split())
-                raise ValueError(f"Exit {e.returncode}: {said[-300:] or 'ohne Meldung'}") from None
+                raise ValueError(f"Exit {e.returncode}: {said[-300:] or tr("no message")}") from None
             except subprocess.TimeoutExpired:
-                raise ValueError("keine Antwort nach 15 min") from None
+                raise ValueError(tr("no answer after 15 min")) from None
 
         schema = json.dumps(SCHEMA)
         if name == "codex":
             status = run(["codex", "login", "status"])
             if "logged in using chatgpt" not in (status.stdout + status.stderr).lower():
-                raise ValueError("ChatGPT-Anmeldung erforderlich")
+                raise ValueError(tr("ChatGPT login required"))
             path = Path(d) / "schema.json"
             path.write_text(schema)
             answer = Path(d) / "answer.json"
@@ -157,19 +160,19 @@ def subscription(name, prompt):
                     "--output-last-message", str(answer), "-"])
             return json.loads(answer.read_text())
         if name != "claude":
-            raise ValueError("Unbekannter Reviewer")
+            raise ValueError(tr("Unknown reviewer"))
         try:
             status = json.loads(run(["claude", "auth", "status", "--json"]).stdout)
         except subprocess.CalledProcessError as e:
-            raise ValueError("Claude-Abo nicht bestätigt. Bitte mit claude auth login anmelden.") from e
+            raise ValueError(tr("Claude subscription not confirmed. Please log in with claude auth login.")) from e
         if (not isinstance(status, dict) or status.get("loggedIn") is not True or status.get("authMethod") != "claude.ai"
                 or str(status.get("subscriptionType")).lower() not in ("pro", "max", "ultra")):
-            raise ValueError("Claude-Abo nicht bestätigt. Bitte mit claude auth login anmelden.")
+            raise ValueError(tr("Claude subscription not confirmed. Please log in with claude auth login."))
         reply = review(["claude", "-p", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
                         "--no-session-persistence", "--output-format", "json", "--json-schema", schema])
         envelope = json.loads(reply.stdout)
         if not isinstance(envelope, dict) or envelope.get("is_error") or envelope.get("subtype") != "success":
-            raise ValueError("Claude konnte das Review nicht abschließen")
+            raise ValueError(tr("Claude could not complete the review"))
         return envelope["structured_output"]
 
 
@@ -210,18 +213,18 @@ def ask_cloud(name, prompt, content, cache, say):
         texts[-1] += text if text.endswith("\n") else text + "\n"
     texts = [text for text in texts if text]
     for n, text in enumerate(texts, 1):
-        text, part = prompt + text, f"{name.capitalize()} prüft Teil {n} von {len(texts)}"
+        text, part = prompt + text, tr("{name} reviews part {n} of {count}", name=name.capitalize(), n=n, count=len(texts))
         file = cache / (hashlib.sha256((name + "\0" + text).encode()).hexdigest() + ".json") if cache else None
         report = cached(file) if file else None
         if report is None or report == TOO_LONG:
             say(f"{part} …")
             start = time.monotonic()
             report = validate(subscription(name, text))
-            say(f"{part}: fertig nach {time.monotonic() - start:.0f} s, {len(report['findings'])} Befunde")
+            say(tr("{part}: done after {seconds:.0f} s, {count} findings", part=part, seconds=time.monotonic() - start, count=len(report['findings'])))
             if file and report["complete"] and not any(f["severity"] == "critical" for f in report["findings"]):
                 try_keep(file, report)
         else:
-            say(f"{part}: schon geprüft, {len(report['findings'])} Befunde")
+            say(tr("{part}: already reviewed, {count} findings", part=part, count=len(report['findings'])))
         reports.append(report)
     return {"complete": bool(reports) and all(r["complete"] for r in reports),
             "summary": "\n".join(r["summary"] for r in reports),
@@ -239,14 +242,14 @@ def ask_local(prompt, content, seconds, cache, log, say):
         try:
             known = cached(file) if file else None
             if known == TOO_LONG and len(text) >= 2 * LOCAL_MIN_CHARS:
-                raise Truncated("bereits geteilt")
+                raise Truncated(tr("already split"))
             if known and known != TOO_LONG:
                 reports.append(known)
-                log.append({**entry, "status": "bereits geprüft"})
+                log.append({**entry, "status": tr("already reviewed")})
                 continue
             if reason or start >= deadline:
-                raise TimeoutError(reason or "Zeitlimit erreicht")
-            say(f"Qwen prüft {where} …")
+                raise TimeoutError(reason or tr("Time limit reached"))
+            say(tr("Qwen reviews {where} …", where=where))
             result = validate(local(prompt + text, deadline - start, entry))
         except Truncated as e:
             log.append({**entry, "status": str(e), "seconds": round(time.monotonic() - start, 1)})
@@ -259,12 +262,12 @@ def ask_local(prompt, content, seconds, cache, log, say):
             continue
         except (OSError, ValueError, KeyError, TypeError) as e:
             if isinstance(e, ConnectionRefusedError):
-                reason = "Gateway nicht erreichbar"        # no use asking for every part
-            status = reason or ("Zeitlimit erreicht" if isinstance(e, TimeoutError) else str(e)[:120])
+                reason = tr("Gateway not reachable")        # no use asking for every part
+            status = reason or (tr("Time limit reached") if isinstance(e, TimeoutError) else str(e)[:120])
             log.append({**entry, "status": status, "seconds": round(time.monotonic() - start, 1)})
             reports.append(None)
             continue
-        log.append({**entry, "status": "geprüft", "seconds": round(time.monotonic() - start, 1)})
+        log.append({**entry, "status": tr("reviewed"), "seconds": round(time.monotonic() - start, 1)})
         reports.append(result)
         if file and result["complete"]:
             log[-1].update(try_keep(file, result))
@@ -273,14 +276,14 @@ def ask_local(prompt, content, seconds, cache, log, say):
         if finding not in findings:
             findings.append(finding)
     return {"complete": len(done) == len(reports) and all(r["complete"] for r in done), "findings": findings,
-            "summary": "\n".join([f"{len(done)} von {len(reports)} Abschnitten geprüft", *(r["summary"] for r in done)])}
+            "summary": "\n".join([tr("{count} of {count2} sections reviewed", count=len(done), count2=len(reports)), *(r["summary"] for r in done)])}
 
 
 def ask(name, content, role=None, seconds=90, cache=None, parts=None, say=lambda text: None):
     """role: text of the reviewer role (of the commit under review). parts: list that gets one entry per local request. say: gets a line of progress."""
     import tomllib
     if role is not None and not role.strip():
-        raise ValueError("Die Prüferrolle des Commits ist leer")
+        raise ValueError(tr("The reviewer role of the commit is empty"))
     role = tomllib.loads((ROOT / ".codex/agents/quality-reviewer.toml").read_text() if role is None else role)
     criteria = next((p for p in role["developer_instructions"].split("\n\n") if p.startswith("Check error handling")), "")
     prompt = (role["description"] + "\n" + criteria + "\n"
@@ -290,7 +293,7 @@ def ask(name, content, role=None, seconds=90, cache=None, parts=None, say=lambda
               "Severity: only critical blocks the release, so use it for every concrete, reachable defect in normal operation that loses or "
               "corrupts user data, exposes credentials or private data, gives access without permission, lets the approval gate be bypassed, "
               "or leaves production down without a working way back. high: a serious defect without such damage, or one that needs an "
-              "unlikely coincidence; name that coincidence. medium/low: everything else. Do not raise or lower a severity to be safe. Include location, impact, fix and test. Answer in German. "
+              "unlikely coincidence; name that coincidence. medium/low: everything else. Do not raise or lower a severity to be safe. Include location, impact, fix and test. Answer in " + LANGUAGE[lang()] + ". "
               "Set complete=false if unable to review this excerpt. Return only JSON, no markdown. Use an empty findings array if clean. Schema: " + json.dumps(SCHEMA) + "\n")
     if name == "local":
         prompt += "Report at most 5 findings, the most serious first, each field at most two sentences.\n"

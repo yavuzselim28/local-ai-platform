@@ -18,6 +18,7 @@ import json
 import re
 
 from lib import ENVIRONMENT, INFO, WARN, Result, Update, gateway_headers, http_json, load_state, parse_version, run, save_state
+from i18n import tr  # noqa: E402
 
 GATEWAY = "http://localhost:8083"
 # component → (GitHub repo, tag prefix)
@@ -25,13 +26,14 @@ SOURCES = {
     "Open WebUI": ("open-webui/open-webui", "v"),
     "ArgoCD": ("argoproj/argo-cd", "v"),
     "ingress-nginx": ("kubernetes/ingress-nginx", "controller-v"),
-    "mlx-lm (Modell-Server)": ("ml-explore/mlx-lm", "v"),
-    "MemPalace (Gedächtnis)": ("MemPalace/mempalace", "v"),
+    "mlx-lm": ("ml-explore/mlx-lm", "v"),
+    "MemPalace": ("MemPalace/mempalace", "v"),
 }
 MAX_NOTES_CHARS, MAX_RELEASE_CHARS, MAX_RELEASES = 48_000, 15_000, 50
-CACHE_VERSION = "v4"   # v4: never from incomplete notes, key with the setup; older entries are re-assessed
-CUT = "[… hier fehlen Release Notes …]"      # in the notes: something was left out, so no automatic update
-UNKNOWN = "NICHT ERMITTELBAR"                 # in the setup: a query failed, so no automatic update either
+CACHE_VERSION = "v5"   # v5: names of the sources in English; v4: never from incomplete notes, key with the setup; older entries are re-assessed
+DAILY = "daily model"            # source of an assessment: only this one allows an automatic update
+CUT = "[… release notes are missing here …]"      # in the notes: something was left out, so no automatic update
+UNKNOWN = "CANNOT BE DETERMINED"               # in the setup: a query failed, so no automatic update either
 SECURITY_WORDS = re.compile(r"\b(CVE-\d{4}-\d+|security|vulnerab\w*|GHSA-[\w-]+|exploit|XSS|RCE|injection)\b", re.I)
 BREAKING_WORDS = re.compile(r"\b(breaking|BREAKING CHANGE|removed|deprecat\w*|migration required|incompatib\w*)\b", re.I)
 
@@ -79,13 +81,13 @@ def heuristic(notes: str, kind: str = "patch") -> dict:
     brk = bool(BREAKING_WORDS.search(notes))
     parts = []
     if sec:
-        parts.append("Hinweise auf Sicherheitsthemen: " + ", ".join(sec) + ".")
+        parts.append(tr("Mentions of security topics: ") + ", ".join(sec) + ".")
     if brk:
-        parts.append("Release Notes erwähnen Breaking Changes/Entfernungen.")
+        parts.append(tr("The release notes mention breaking changes/removals."))
     if not parts:   # for jumps across minor/major versions "no hits" says almost nothing
-        parts.append("nicht vom Modell geprüft, Stichwortsuche ohne Treffer" if kind in ("minor", "major")
-                     else "keine Auffälligkeiten")
-    return {"security": bool(sec), "breaking": brk, "affects_setup": None, "source": "Stichwortsuche",
+        parts.append(tr("not checked by the model, keyword search without a match") if kind in ("minor", "major")
+                     else tr("nothing notable"))
+    return {"security": bool(sec), "breaking": brk, "affects_setup": None, "source": "keyword search",
             "summary": " ".join(parts)}
 
 
@@ -108,7 +110,7 @@ def setup_context(component: str) -> str:
         k8s = json.loads(ver)["serverVersion"]["gitVersion"] if rc == 0 else UNKNOWN
     except (ValueError, KeyError):
         k8s = UNKNOWN
-    lines = [f"Lokaler Einzelnutzer-Cluster (Docker Desktop), Kubernetes {k8s}."]
+    lines = [f"Local single-user cluster (Docker Desktop), Kubernetes {k8s}."]
     if component == "ingress-nginx":
         rc, out = run(["kubectl", "get", "ingress", "-A", "-o", "json"], timeout=15, stderr=False)
         try:
@@ -117,31 +119,29 @@ def setup_context(component: str) -> str:
             items = None
         annotations = sorted({a for i in items or [] for a in (i["metadata"].get("annotations") or {})
                               if "nginx" in a})
-        lines += [f"Installiert aus dem statischen Manifest (provider/{ENVIRONMENT.ingress}), {UNKNOWN if items is None else len(items)} Ingress-Objekt(e).",
-                  "Genutzte Ingress-Annotations: " + (", ".join(annotations) or "keine"),
-                  "Controller-ConfigMap-Schlüssel: " + _keys("ingress-nginx", "ingress-nginx-controller", "keine (Standardwerte)")]
+        lines += [f"Installed from the static manifest (provider/{ENVIRONMENT.ingress}), {UNKNOWN if items is None else len(items)} ingress object(s).",
+                  "Ingress annotations in use: " + (", ".join(annotations) or "none"),
+                  "Controller ConfigMap keys: " + _keys("ingress-nginx", "ingress-nginx-controller", "none (defaults)")]
     elif component == "ArgoCD":
         rc, out = run(["kubectl", "get", "applications", "-n", "argocd", "-o", "name"], timeout=15)
-        lines += ["Installiert aus manifests/install.yaml (ohne HA), "
-                  f"{len(out.split()) if rc == 0 else UNKNOWN} Application(s).",
-                  "argocd-cm-Schlüssel: " + _keys("argocd", "argocd-cm", "keine"),
-                  "argocd-cmd-params-cm-Schlüssel: " + _keys("argocd", "argocd-cmd-params-cm", "keine")]
+        lines += [f"Installed from manifests/install.yaml (without HA), {len(out.split()) if rc == 0 else UNKNOWN} application(s).",
+                  "argocd-cm keys: " + _keys("argocd", "argocd-cm", "none"),
+                  "argocd-cmd-params-cm keys: " + _keys("argocd", "argocd-cmd-params-cm", "none")]
     return "\n".join(lines)
 
 
 def ai_assessment(component: str, update: Update, notes: str, setup: str = "") -> dict | None:
     if not model_ready():
         return None
-    prompt = (f"Du bist Release-Scout. Komponente: {component}, Update {update.current} → {update.latest} "
-              f"({update.kind}). Lies die Release Notes und antworte NUR mit JSON in genau diesem Format: "
-              '{"security": true/false, "breaking": true/false, "affects_setup": true/false, '
-              '"summary": "max. 2 deutsche Sätze: was ist wichtig für dieses Setup?"}. '
-              "security=true nur bei behobenen Sicherheitslücken (CVE, Vulnerability, Security Fix). "
-              "breaking=true, wenn irgendetwas entfernt oder inkompatibel geändert wurde. "
-              "affects_setup=true, wenn eine dieser Änderungen das unten beschriebene Setup betrifft "
-              "(genutzte Annotation/Option entfernt oder geändert, Kubernetes-Version nicht mehr unterstützt, "
-              "manuelle Migration nötig) ODER wenn du es aus den Notes nicht sicher ausschließen kannst. "
-              "Erfinde nichts.\n\nSetup:\n" + (setup or "Lokaler Einzelnutzer-Mac.") +
+    prompt = (tr("You are a release scout. Component: {component}, update {current} → {latest} ({kind}). Read the release "
+                 "notes and answer ONLY with JSON in exactly this format: {{\"security\": true/false, \"breaking\": "
+                 "true/false, \"affects_setup\": true/false, \"summary\": \"max. 2 English sentences: what matters for this "
+                 "setup?\"}}. security=true only for fixed security holes (CVE, vulnerability, security fix). "
+                 "breaking=true if anything was removed or changed incompatibly. affects_setup=true if one of these "
+                 "changes affects the setup described below (an annotation/option in use removed or changed, Kubernetes "
+                 "version no longer supported, manual migration needed) OR if you cannot rule it out for sure from the "
+                 "notes. Invent nothing.\n\nSetup:\n",
+                 component=component, current=update.current, latest=update.latest, kind=update.kind) + (setup or "Local single-user Mac.") +
               "\n\nRelease Notes:\n" + notes)
     resp = http_json(f"{GATEWAY}/v1/chat/completions", timeout=300, headers=gateway_headers(), data={
         "model": "qwen-daily", "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]})
@@ -151,7 +151,7 @@ def ai_assessment(component: str, update: Update, notes: str, setup: str = "") -
         return {"security": bool(data.get("security")), "breaking": bool(data.get("breaking")),
                 # if the field is missing it counts as "affected" — when in doubt ask instead of applying automatically
                 "affects_setup": data.get("affects_setup") is not False,
-                "summary": str(data.get("summary", "")).strip(), "source": "Daily-Modell"}
+                "summary": str(data.get("summary", "")).strip(), "source": DAILY}
     except (TypeError, KeyError, IndexError, AttributeError, ValueError):
         return None
 
@@ -177,7 +177,8 @@ def assess(u: Update, use_ai: bool = True) -> dict | None:
     a = ai_assessment(u.component, u, notes, setup) if use_ai else None
     if a and (CUT in notes or UNKNOWN in setup):       # a "does not affect you" would be a guess
         what = "Release Notes" if CUT in notes else "Setup"
-        a = {**a, "affects_setup": True, "summary": f"{what} nur unvollständig lesbar, bitte selbst prüfen. {a['summary']}"}
+        a = {**a, "affects_setup": True, "summary": tr("{what} only partly readable, please check yourself. {summary}",
+                                                     what=what, summary=a['summary'])}
     if a:
         if UNKNOWN not in setup and CUT not in notes:       # may be complete next time
             save_state("scout", {**load_state("scout"), key: a})
@@ -187,7 +188,7 @@ def assess(u: Update, use_ai: bool = True) -> dict | None:
 
 def auto_ok(a: dict | None) -> bool:
     """May a minor/major version be applied without asking?"""
-    return bool(a) and a.get("source") == "Daily-Modell" and a.get("affects_setup") is False
+    return bool(a) and a.get("source") == DAILY and a.get("affects_setup") is False
 
 
 def run_scout(updates: list[Update], use_ai: bool = True) -> Result:
@@ -196,9 +197,9 @@ def run_scout(updates: list[Update], use_ai: bool = True) -> Result:
         a = assess(u, use_ai)
         if not a:
             continue
-        flags = [x for x, on in (("🔒 Sicherheitsupdate", a["security"]), ("⚠️ Breaking Changes", a["breaking"]),
-                                 ("🎯 betrifft dein Setup", a.get("affects_setup"))) if on]
+        flags = [x for x, on in ((tr("🔒 security update"), a["security"]), (tr("⚠️ breaking changes"), a["breaking"]),
+                                 (tr("🎯 affects your setup"), a.get("affects_setup"))) if on]
         level = WARN if a["security"] else INFO
-        r.add("Release-Scout", f"{u.component} {u.current}→{u.latest}", level,
+        r.add(tr("Release scout"), f"{u.component} {u.current}→{u.latest}", level,
               f"{' · '.join(flags) + ' — ' if flags else ''}{a['summary']} ({a['source']})")
     return r

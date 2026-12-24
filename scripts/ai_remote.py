@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
-"""ai-remote — Open WebUI vom iPhone/iPad/anderen Geräten nutzen, über Tailscale (privat, mit HTTPS).
+"""ai-remote — use Open WebUI from an iPhone/iPad/other devices, through Tailscale (private, with HTTPS).
 
-  ai-remote          Zustand: Tailscale, Freigabe, Adresse fürs Handy, Sicherheitsprüfung
-  ai-remote on       Freigabe einschalten: https://<mac>.<tailnet>.ts.net:8443 → Open WebUI (localhost:3000)
-  ai-remote off      Freigabe ausschalten
+  ai-remote          state: Tailscale, access, address for the phone, security check
+  ai-remote on       turn access on: https://<mac>.<tailnet>.ts.net:8443 → Open WebUI (localhost:3000)
+  ai-remote off      turn access off
 
-Nur deine eigenen Tailscale-Geräte erreichen die Adresse ("tailscale serve"), nicht das Internet
-("tailscale funnel" wird bewusst nicht benutzt). Die Freigabe bleibt über Neustarts bestehen; sie
-funktioniert, solange der Mac wach ist und ai-start lief (Open WebUI auf localhost:3000).
-Voraussetzungen: Tailscale-App angemeldet, HTTPS-Zertifikate im Tailnet erlaubt, Open-WebUI-Anmeldung an.
-Auf dem iPhone: Tailscale-App (gleiches Konto) → Adresse in Safari öffnen → Teilen → "Zum Home-Bildschirm".
+Only your own Tailscale devices reach the address ("tailscale serve"), not the internet
+("tailscale funnel" is deliberately not used). Access survives restarts; it works while the
+Mac is awake and ai-start has run (Open WebUI on localhost:3000).
+Requirements: Tailscale app signed in, HTTPS certificates allowed in the tailnet, Open WebUI login on.
+On the iPhone: Tailscale app (same account) → open the address in Safari → Share → "Add to Home Screen".
 """
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 
+from i18n import tr
 from settings import ENVIRONMENT
 
 WEBUI_PORT = ENVIRONMENT.webui_port          # Open WebUI of this checkout
@@ -38,11 +40,11 @@ def cli() -> str | None:
 def ts(*args: str, timeout: float = 20) -> tuple[int, str]:
     exe = cli()
     if not exe:
-        return 127, "Tailscale nicht installiert (brew install --cask tailscale-app)"
+        return 127, tr("Tailscale not installed (brew install --cask tailscale-app)")
     try:
         p = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return 124, "Zeitüberschreitung"
+        return 124, tr("timed out")
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
@@ -92,34 +94,22 @@ def default_password_works() -> bool | None:
         return None
 
 
-def problems(st: dict, en: bool = False) -> list[str]:
-    """What stands in the way of safe sharing (empty = all good). en=True: English (ai-start output)."""
+def problems(st: dict) -> list[str]:
+    """What stands in the way of safe sharing (empty = all good)."""
     out = []
     if st.get("BackendState") != "Running":
-        state = st.get("BackendState") or ("off" if en else "aus")
-        out.append(f"Tailscale not connected ({state}) — open the Tailscale app and sign in" if en else
-                   f"Tailscale ist nicht verbunden ({state}) — Tailscale-App öffnen und anmelden")
+        out.append(tr("Tailscale not connected ({state}) — open the Tailscale app and sign in", state=st.get("BackendState") or tr("off")))
     elif not st.get("CertDomains"):
-        out.append("HTTPS certificates are off in the tailnet — https://login.tailscale.com/admin/dns → "
-                   "enable “HTTPS Certificates”" if en else
-                   "HTTPS-Zertifikate sind im Tailnet aus — https://login.tailscale.com/admin/dns → "
-                   "„HTTPS Certificates“ aktivieren")
+        out.append(tr("HTTPS certificates are off in the tailnet — https://login.tailscale.com/admin/dns → enable “HTTPS Certificates”"))
     auth = webui_auth()
     if auth is None:
-        out.append(f"Open WebUI not reachable (localhost:{WEBUI_PORT}) — ai-start" if en else
-                   f"Open WebUI nicht erreichbar (localhost:{WEBUI_PORT}) — ai-start")
+        out.append(tr("Open WebUI not reachable (localhost:{port}) — ai-start", port=WEBUI_PORT))
     elif not auth:
-        out.append("Open WebUI runs without login — set auth: \"True\" in charts/open-webui/values.yaml, then git commit + push"
-                   if en else
-                   "Open WebUI läuft ohne Anmeldung — in charts/open-webui/values.yaml auth: \"True\", dann git commit + push (ArgoCD rollt aus)")
+        out.append(tr("Open WebUI runs without login — set auth: \"True\" in charts/open-webui/values.yaml, then git commit + push"))
     elif (works := default_password_works()) is None:
-        out.append("Could not check whether Open WebUI still has the initial password — try again" if en else
-                   "Nicht prüfbar, ob Open WebUI noch das Startpasswort hat — bitte erneut versuchen")
+        out.append(tr("Could not check whether Open WebUI still has the initial password — try again"))
     elif works:
-        out.append(f"Open WebUI still has the initial password (admin@localhost / admin) — change it at {WEBUI}"
-                   if en else
-                   "Open WebUI hat noch das Startpasswort (admin@localhost / admin) — "
-                   f"unter {WEBUI} → Einstellungen → Konto ändern")
+        out.append(tr("Open WebUI still has the initial password (admin@localhost / admin) — change it at {url}", url=WEBUI))
     return out
 
 
@@ -127,27 +117,26 @@ def show() -> int:
     st = status()
     on = serving(st)
     host = hostname(st)
-    print(f"{BOLD}Handy-Zugriff (Tailscale){RESET}")
-    print(f"  Tailscale:  {st.get('BackendState') or 'nicht erreichbar'}" + (f"  {DIM}({host}){RESET}" if host else ""))
-    state = GREEN + 'an' if on else (YELLOW + 'unklar (Tailscale antwortet nicht)' if on is None else DIM + 'aus')
-    print(f"  Freigabe:   {state}{RESET}")
+    print(f"{BOLD}{tr('Phone access')} (Tailscale){RESET}")
+    print(f"  Tailscale:  {st.get('BackendState') or tr('not reachable')}" + (f"  {DIM}({host}){RESET}" if host else ""))
+    state = GREEN + tr('on') if on else (YELLOW + tr('unclear (Tailscale does not answer)') if on is None else DIM + tr('off'))
+    print(tr("  Access:     {state}", state=state) + RESET)
     if on and host:
-        print(f"  Adresse:    {BOLD}{url(st)}{RESET}")
+        print(tr("  Address:    {url}", url=f"{BOLD}{url(st)}{RESET}"))
     issues = problems(st)
     for p in issues:
         print(f"  {YELLOW}!{RESET} {p}")
     if on is False and not issues:
-        print(f"  {DIM}bereit — einschalten mit: ai-remote on{RESET}")
+        print(f"  {DIM}{tr('ready — turn it on with: ai-remote on')}{RESET}")
     return 0
 
 
-def brief(en: bool = False) -> int:
-    """One line for ai-start (en=True: English); nothing if sharing was never set up."""
+def brief() -> int:
+    """One line for ai-start; nothing if sharing was never set up."""
     st = status()
     if not serving(st):
         return 0
-    issues = problems(st, en)
-    label = "Phone access" if en else "Handy-Zugriff"
+    issues, label = problems(st), tr("Phone access")
     if issues:
         print(f"{YELLOW}!{RESET} {label}: {issues[0]}")
     else:
@@ -159,16 +148,16 @@ def turn_on() -> int:
     st = status()
     issues = problems(st)
     if issues:
-        print(f"{RED}Nicht eingeschaltet:{RESET}")
+        print(f"{RED}{tr('Not turned on:')}{RESET}")
         for p in issues:
             print(f"  - {p}")
         return 1
     rc, out = ts("serve", "--bg", f"--https={PORT}", TARGET, timeout=60)
     if rc != 0:
-        print(f"{RED}tailscale serve fehlgeschlagen:{RESET}\n{out}")
+        print(f"{RED}{tr('tailscale serve failed:')}{RESET}\n{out}")
         return 1
-    print(f"{GREEN}Freigabe an:{RESET} {url(st)}  {DIM}(nur deine Tailscale-Geräte){RESET}")
-    print("iPhone: Tailscale-App verbinden → Adresse in Safari öffnen → Teilen → „Zum Home-Bildschirm“")
+    print(f"{GREEN}{tr('Access on:')}{RESET} {url(st)}  {DIM}{tr('(only your Tailscale devices)')}{RESET}")
+    print(tr("iPhone: connect the Tailscale app → open the address in Safari → Share → “Add to Home Screen”"))
     return 0
 
 
@@ -176,9 +165,9 @@ def turn_off() -> int:
     rc, out = ts("serve", f"--https={PORT}", "off")
     seen, state = ts("serve", "status", "--json")          # what counts is that nothing is shared any more
     if seen != 0 or not state.startswith("{") or f":{PORT}" in state:
-        print(f"{RED}Abschalten nicht bestätigt, die Freigabe kann noch an sein:{RESET} {out if rc else state[-200:]}")
+        print(f"{RED}{tr('Turning off is not confirmed, access may still be on:')}{RESET} {out if rc else state[-200:]}")
         return 1
-    print("Freigabe aus.")
+    print(tr("Access off."))
     return 0
 
 
@@ -189,10 +178,12 @@ if __name__ == "__main__":
     elif cmd == "status":
         sys.exit(show())
     elif cmd in ("brief", "brief-en"):
-        sys.exit(brief(en=cmd == "brief-en"))
+        if cmd == "brief-en":        # ai-start speaks English only
+            os.environ["AI_LANG"] = "en"
+        sys.exit(brief())
     elif cmd == "on":
         sys.exit(turn_on())
     elif cmd == "off":
         sys.exit(turn_off())
     else:
-        sys.exit(f"Unbekannt: {cmd} — ai-remote -h")
+        sys.exit(tr("Unknown: {cmd} — ai-remote -h", cmd=cmd))

@@ -13,6 +13,8 @@ import logging
 import os
 import threading
 
+from i18n import tr
+
 log = logging.getLogger("gateway.auth")
 
 
@@ -53,8 +55,8 @@ class KeyRing:
                     except (OSError, UnicodeDecodeError) as e:
                         return self._unreadable(e)
                 if keys != self._keys:
-                    log.info("Gateway-Schlüssel neu geladen: %d gültig%s", len(keys),
-                             "" if keys else " — Gateway ohne Schlüssel")
+                    log.info(tr("Gateway keys reloaded: %d valid%s"), len(keys),
+                             "" if keys else tr(" — gateway without a key"))
                 self._stamp, self._keys = stamp, keys
             self._locked = False
             return self._keys
@@ -62,8 +64,8 @@ class KeyRing:
     def _unreadable(self, e: Exception) -> tuple[str, ...]:
         """Keep the last known keys rather than opening up."""
         self._locked = not self._keys
-        log.warning("Schlüsseldatei nicht lesbar (%s) — %s", e,
-                    "kein Schlüssel bekannt, Zugriff gesperrt" if self._locked else "behalte die bisherigen Schlüssel")
+        log.warning(tr("Key file not readable (%s) — %s"), e,
+                    tr("no key known, access blocked") if self._locked else tr("keeping the keys so far"))
         return self._keys
 
     @property

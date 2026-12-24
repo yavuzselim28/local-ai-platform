@@ -22,6 +22,8 @@ import threading
 import time
 from typing import Callable, Protocol
 
+from i18n import tr
+
 log = logging.getLogger("gateway.coder")
 
 
@@ -69,7 +71,7 @@ class OnDemandModel:
         finally:
             with self._cond:
                 if proc.poll() is None:           # did not end: its memory is not free, so do not forget it
-                    log.error("❌ %s ließ sich nicht beenden, der Speicher bleibt belegt", self.label)
+                    log.error(tr("❌ %s could not be stopped, its memory stays in use"), self.label)
                     self._proc = proc
                 self._stopping = False
                 self._cond.notify_all()
@@ -77,8 +79,8 @@ class OnDemandModel:
     def state(self) -> str:
         with self._cond:
             if self._owned_running():
-                return "geladen (vom Gateway gestartet)"
-        return "läuft extern" if self._is_up() else "nicht geladen (startet bei Bedarf)"
+                return tr("loaded (started by the gateway)")
+        return tr("runs externally") if self._is_up() else tr("not loaded (starts on demand)")
 
     # ── Usage ───────────────────────────────────────────────────
     def begin(self) -> None:
@@ -123,23 +125,23 @@ class OnDemandModel:
                 [r for r in self.rivals if r._starting or (r._owned_running() and r._active)]
         with self._cond:
             if waiting_for := blocked():
-                log.info("⏳ %s wartet auf Speicher (%s arbeitet noch)", self.label, waiting_for[0].label)
+                log.info(tr("⏳ %s waits for memory (%s is still working)"), self.label, waiting_for[0].label)
             if not self._cond.wait_for(lambda: not blocked(), timeout=self._rival_wait):
-                log.warning("⚠️ %s nicht gestartet: %s braucht den Speicher seit %.0f s", self.label,
+                log.warning(tr("⚠️ %s not started: %s has needed the memory for %.0f s"), self.label,
                             blocked()[0].label, self._rival_wait)
                 return False
             self._starting += 1                   # from here on rivals wait for us
             idle = [(r, r._take()) for r in self.rivals if r._owned_running()]
         try:
             for rival, proc in idle:              # returns once the process is gone → memory is free
-                rival._finish_stop(proc, f"Platz für {self.label}")
+                rival._finish_stop(proc, tr("room for {label}", label=self.label))
             # we hold the reservation: a rival that still answers or runs now will not go away by itself
             holding = next((r for r in self.rivals if r._owned_running() or r._is_up()), None)
         except BaseException:
             self._release()
             raise
         if holding:
-            log.warning("⚠️ %s nicht gestartet: %s läuft weiter und belegt den Speicher", self.label, holding.label)
+            log.warning(tr("⚠️ %s not started: %s keeps running and uses the memory"), self.label, holding.label)
             self._release()
         return holding is None
 
@@ -151,7 +153,7 @@ class OnDemandModel:
     def _start(self) -> bool:
         with self._cond:                          # only decide + start, don't wait
             if not self._owned_running():
-                log.info("▶️  %s wird gestartet (erste passende Anfrage) …", self.label)
+                log.info(tr("▶️  starting %s (first matching request) …"), self.label)
                 self._on_event(event=f"{self._event}_start")
                 self._proc = self._start_process()
             proc = self._proc
@@ -162,7 +164,7 @@ class OnDemandModel:
             if proc.poll() is not None:
                 break
             time.sleep(self._poll_interval)
-        log.error("❌ %s konnte nicht gestartet werden (siehe Log)", self.label)
+        log.error(tr("❌ %s could not be started (see the log)"), self.label)
         return False
 
     # ── Unloading ──────────────────────────────────────────────
@@ -173,7 +175,7 @@ class OnDemandModel:
             if not (self._owned_running() and self._active == 0 and not self._starting and idle_for > self.idle_seconds):
                 return False
             proc = self._take()
-        self._finish_stop(proc, f"{int(idle_for // 60)} min Leerlauf")
+        self._finish_stop(proc, tr("{idle_for} min idle", idle_for=int(idle_for // 60)))
         return proc.poll() is not None
 
     def stop(self, reason: str) -> None:
@@ -185,7 +187,7 @@ class OnDemandModel:
         self._finish_stop(proc, reason)
 
     def _terminate(self, proc: Process, reason: str) -> None:
-        log.info("⏹  %s wird beendet (%s) → Speicher frei", self.label, reason)
+        log.info(tr("⏹  stopping %s (%s) → memory free"), self.label, reason)
         self._on_event(event=f"{self._event}_stop", reason=reason)
         proc.terminate()
         try:
@@ -202,7 +204,7 @@ class OnDemandModel:
                 try:
                     self.maybe_unload()
                 except Exception:  # the idle watchdog must never die
-                    log.exception("Watchdog-Fehler")
+                    log.exception(tr("Watchdog error"))
         threading.Thread(target=loop, name=f"{self._event}-watchdog", daemon=True).start()
 
 

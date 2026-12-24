@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""ai-stats — Auswertung der Gateway-Statistik (~/Library/Logs/ai-gateway-stats.jsonl).
+"""ai-stats — evaluates the statistics of the gateway (~/Library/Logs/ai-gateway-stats.jsonl).
 
-  ai-stats            letzte 7 Tage
-  ai-stats --days 1   nur heute/letzte 24h
+  ai-stats            last 7 days
+  ai-stats --days 1   only today/the last 24 h
 """
 import argparse, json, os, statistics, sys, time
 from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gateway.config import STATS_FILE as FILE  # noqa: E402
+from i18n import tr  # noqa: E402
 BOLD, DIM, RESET, CYAN, GREEN, YELLOW = "\033[1m", "\033[2m", "\033[0m", "\033[36m", "\033[32m", "\033[33m"
 
 
@@ -23,10 +24,12 @@ def print_first_token(reqs):
     Preparation = memory recall + model start if needed; thinking = first token to first answer token."""
     rs = [r for r in reqs if r.get("ttft_s") is not None and r.get("how") != "aufgabe"]
     if not rs:
-        print(f"\n{BOLD}Zeit bis zum ersten Wort{RESET}: {DIM}noch keine Messwerte (werden seit dem 04.12.2026 erfasst){RESET}")
+        print(tr("\n{bold}Time to the first word{reset}: {dim}no measurements yet (recorded since 2026-12-04){reset}",
+                 bold=BOLD, reset=RESET, dim=DIM))
         return
-    print(f"\n{BOLD}Zeit bis zum ersten Wort{RESET} {DIM}(deine Chats, Median / 90 % schneller als){RESET}")
-    print(f"{'Modell':8} {'Chats':>6} {'Vorbereitung':>14} {'erstes Zeichen':>16} {'erste Antwort':>15} {'davon Denken':>14}")
+    print(tr("\n{bold}Time to the first word{reset} {dim}(your chats, median / 90 % faster than){reset}",
+             bold=BOLD, reset=RESET, dim=DIM))
+    print(f"{tr("Model"):8} {'Chats':>6} {tr("Preparation"):>14} {tr("first token"):>16} {tr("first answer"):>15} {tr("thinking"):>14}")
     by = defaultdict(list)
     for r in rs:
         by[r.get("target", "?")].append(r)
@@ -40,21 +43,24 @@ def print_first_token(reqs):
         print(f"{tgt:8} {len(group):6} {col(prep):>14} {col(first):>16} {col(ans):>15} {col(think):>14}")
     tri = Counter(r["triage"] for r in reqs if r.get("triage"))
     if tri:
-        print(f"{DIM}qwen-auto Selbsteinschätzung: {tri.get('direkt', 0)}× direkt, {tri.get('werkzeug', 0)}× gleich "
-              f"gesucht, {tri.get('denken', 0)}× nachgedacht, {tri.get('netz', 0)}× vom Sicherheitsnetz umgeleitet{RESET}")
+        print(tr("{dim}qwen-auto self-assessment: {direkt}× direct, {werkzeug}× searched right away, {denken}× thought "
+                 "first, {netz}× redirected by the safety net{reset}",
+                 dim=DIM, direkt=tri.get('direkt', 0), werkzeug=tri.get('werkzeug', 0), denken=tri.get('denken', 0), netz=tri.get('netz', 0), reset=RESET))
     capped = [r for r in reqs if r.get("think_capped")]
     if capped:
-        print(f"{DIM}Denk-Budget gegriffen: {len(capped)}× (Denken abgebrochen, direkt geantwortet){RESET}")
+        print(tr("{dim}Thinking budget used up: {count}× (thinking stopped, answered directly){reset}",
+                 dim=DIM, count=len(capped), reset=RESET))
     tasks = [r["deferred_s"] for r in reqs if r.get("deferred_s") is not None]
     held = [w for w in tasks if w > 2.0]   # more than the grace period (1.5 s) → a chat had priority
     if tasks:
-        print(f"{DIM}Hintergrundaufgaben: {len(held)} von {len(tasks)} für einen Chat zurückgestellt"
-              + (f", Median {statistics.median(held):.1f} s" if held else "") + f"{RESET}")
+        print(tr("{dim}Background tasks: {count} of {count2} held back for a chat",
+                 dim=DIM, count=len(held), count2=len(tasks))
+              + (tr(", median {statistics:.1f} s", statistics=statistics.median(held)) if held else "") + f"{RESET}")
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ai-stats", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--days", type=float, default=7, help="Zeitraum in Tagen (Standard 7)")
+    p.add_argument("--days", type=float, default=7, help=tr("period in days (default 7)"))
     return p
 
 
@@ -62,7 +68,7 @@ def main():
     a = build_parser().parse_args()
     since = time.time() - a.days * 86400
     if not os.path.exists(FILE):
-        print(f"Noch keine Statistik ({FILE}). Sie entsteht, sobald das Gateway Anfragen bekommt.")
+        print(tr("No statistics yet ({file}). They appear as soon as the gateway gets requests.", file=FILE))
         return
     rows = []
     with open(FILE) as f:
@@ -75,15 +81,16 @@ def main():
                 rows.append(r)
     reqs = [r for r in rows if r.get("event") == "request"]
 
-    print(f"{BOLD}ai-stats{RESET} — letzte {a.days:g} Tage, {len(reqs)} Anfragen\n")
+    print(tr("{bold}ai-stats{reset} — last {days:g} days, {count} requests\n",
+             bold=BOLD, reset=RESET, days=a.days, count=len(reqs)))
     if not reqs:
-        print("Keine Anfragen im Zeitraum.")
+        print(tr("No requests in this period."))
         return
 
     by_target = defaultdict(list)
     for r in reqs:
         by_target[r.get("target", "?")].append(r)
-    print(f"{'Modell':8} {'Anfragen':>8} {'Ø Dauer':>9} {'Median':>8} {'max':>8} {'Ø Zeichen':>10}")
+    print(f"{tr("Model"):8} {tr("Requests"):>8} {tr("Ø time"):>9} {'Median':>8} {'max':>8} {tr("Ø chars"):>10}")
     for tgt, rs in sorted(by_target.items()):
         secs = [r.get("seconds", 0) for r in rs]
         chars = [r.get("chars", 0) for r in rs]
@@ -95,17 +102,19 @@ def main():
 
     how = Counter(r.get("how") for r in reqs)
     models = Counter(r.get("model") for r in reqs)
-    print(f"\n{BOLD}Wie geroutet{RESET}: " + ", ".join(f"{k} {v}" for k, v in how.most_common()))
-    print(f"{BOLD}Angefragte Modelle{RESET}: " + ", ".join(f"{k} {v}" for k, v in models.most_common()))
+    names = {"fest": tr("fixed"), "aufgabe": tr("task"), "bild": tr("image"), "recherche": tr("research")}   # as stored → as shown
+    print(tr("\n{bold}How it was routed{reset}: ", bold=BOLD, reset=RESET) + ", ".join(f"{names.get(k, k)} {v}" for k, v in how.most_common()))
+    print(tr("{bold}Requested models{reset}: ", bold=BOLD, reset=RESET) + ", ".join(f"{k} {v}" for k, v in models.most_common()))
 
     loops = [r for r in reqs if r.get("loop_guard")]
     errors = [r for r in reqs if r.get("error") and r.get("error") != "client_closed"]
     closed = [r for r in reqs if r.get("error") == "client_closed"]
     stripped = [r for r in reqs if r.get("tools_stripped")]
-    print(f"\n{BOLD}Schleifenschutz{RESET}: {len(loops)}× gegriffen"
+    print(tr("\n{bold}Loop guard{reset}: triggered {count}×", bold=BOLD, reset=RESET, count=len(loops))
           + (f" ({', '.join(time.strftime('%d.%m. %H:%M', time.localtime(r['ts'])) for r in loops[-5:])})" if loops else ""))
-    print(f"{BOLD}Tools entfernt (Coder/Bild){RESET}: {len(stripped)}×   "
-          f"{BOLD}Abgebrochen vom Client{RESET}: {len(closed)}×   {BOLD}Fehler{RESET}: {len(errors)}×")
+    print(tr("{bold}Tools removed (coder/image){reset}: {count}×   {bold}Closed by the client{reset}: {count2}×   "
+             "{bold}Errors{reset}: {count3}×",
+             bold=BOLD, reset=RESET, count=len(stripped), count2=len(closed), count3=len(errors)))
     for r in errors[-3:]:
         print(f"  {YELLOW}{time.strftime('%d.%m. %H:%M', time.localtime(r['ts']))} {r.get('target')}: {r.get('error')}{RESET}")
 
@@ -113,12 +122,13 @@ def main():
     mem = [r for r in reqs if r.get("memory") == "on"]
     if mem:
         with_hits = [r for r in mem if r["memory_hits"]]
-        print(f"{BOLD}Gedächtnis{RESET}: bei {len(with_hits)} von {len(mem)} Anfragen Erinnerungen genutzt "
-              f"({sum(r['memory_hits'] for r in mem)} insgesamt), {sum(1 for r in mem if r.get('memory_saved'))} Chats abgelegt")
+        print(tr("{bold}Memory{reset}: used in {count} of {count2} requests ({total} memories in total), {total2} chats "
+                 "saved",
+                 bold=BOLD, reset=RESET, count=len(with_hits), count2=len(mem), total=sum(r['memory_hits'] for r in mem), total2=sum(1 for r in mem if r.get('memory_saved'))))
 
     # on-demand models: load periods (start → stop)
     print()
-    for event, label, ram in (("coder", "Coder", "~17–24 GB"), ("vision", "Vision (Bilder)", "~16 GB")):
+    for event, label, ram in (("coder", "Coder", "~17–24 GB"), ("vision", tr("Vision (images)"), "~16 GB")):
         starts = [r for r in rows if r.get("event") == f"{event}_start"]
         stops = [r for r in rows if r.get("event") == f"{event}_stop"]
         loaded, open_start = 0.0, None
@@ -130,8 +140,9 @@ def main():
                 open_start = None
         if open_start is not None:
             loaded += time.time() - open_start
-        print(f"{BOLD}{label} bei Bedarf{RESET}: {len(starts)}× gestartet, {len(stops)}× entladen, "
-              f"insgesamt {loaded / 3600:.1f} h geladen {DIM}(Rest der Zeit {ram} RAM frei){RESET}")
+        print(tr("{bold}{label} on demand{reset}: started {count}×, unloaded {count2}×, loaded for {loaded:.1f} h in "
+                 "total {dim}({ram} RAM free the rest of the time){reset}",
+                 bold=BOLD, label=label, reset=RESET, count=len(starts), count2=len(stops), loaded=loaded / 3600, dim=DIM, ram=ram))
 
 if __name__ == "__main__":
     main()

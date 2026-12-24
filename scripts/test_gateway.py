@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Tests für Routing-Regeln und AI-Gateway.
+"""Tests of the routing rules and the AI gateway.
 
-  python3 scripts/test_gateway.py          # schnelle Tests ohne Modelle (<1s)
-  python3 scripts/test_gateway.py --live   # zusätzlich gegen den laufenden Stack (ai-qwen-mlx), ~1–2 min
+  python3 scripts/test_gateway.py          # quick tests without models
+  python3 scripts/test_gateway.py --live   # also against the running stack (ai-qwen-mlx), ~1–2 min
 
-Nach jeder Änderung am Paket scripts/gateway/ oder einem `pipx upgrade mlx-lm` ausführen (Alias: ai-test).
-Nur Standardbibliothek (unittest).
+Run them after every change of the package scripts/gateway/ or a `pipx upgrade mlx-lm` (alias: ai-test).
+Standard library only (unittest).
 """
 import dataclasses, json, os, socket, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
 from unittest import mock
+
+os.environ["AI_LANG"] = "de"   # this way the translations are checked as well
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gateway import config                                         # noqa: E402

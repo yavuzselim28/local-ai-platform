@@ -12,8 +12,9 @@
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 set -euo pipefail
 cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+. scripts/i18n.sh
 NAME="${1:-argocd-sops (local-ai-platform lab)}"
-command -v sops >/dev/null && command -v gpg >/dev/null || { echo "✗ sops/gpg fehlen: brew install sops gnupg"; exit 1; }
+command -v sops >/dev/null && command -v gpg >/dev/null || { t "✗ sops/gpg are missing: brew install sops gnupg"; exit 1; }
 
 KUBE=()   # the cluster of this checkout, whatever context is active (scripts/settings.py)
 while IFS= read -r arg; do KUBE+=("$arg"); done < <(python3 scripts/settings.py kubectl)
@@ -23,19 +24,19 @@ in_secret() { kubectl -n argocd get secret sops-gpg -o jsonpath='{.metadata.reso
 key_fpr() { gpg --batch --show-keys --with-colons 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }   # of a key on stdin
 FPR=$(gpg --list-keys --with-colons "$NAME" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}' || true)   # none yet: gpg fails, that is fine here
 # gpg fails for "no such key" as well as for a broken keyring or agent: only a gpg that works can say there is none
-[ -n "$FPR" ] || gpg --batch --list-keys >/dev/null 2>&1 || { echo "✗ gpg kann den Schlüsselbund nicht lesen — nichts geändert" >&2; exit 1; }
+[ -n "$FPR" ] || gpg --batch --list-keys >/dev/null 2>&1 || { t "✗ gpg cannot read the keyring — nothing changed" >&2; exit 1; }
 # "No secret" must be an answer of the cluster. An error is not one: a new key would replace the only one that decrypts.
 IN_CLUSTER=$(kubectl -n argocd get secret sops-gpg --ignore-not-found -o name) ||
-  { echo "✗ Secret argocd/sops-gpg nicht abfragbar — nichts geändert" >&2; exit 1; }
+  { t "✗ secret argocd/sops-gpg cannot be queried — nothing changed" >&2; exit 1; }
 CLUSTER_FPR="" DATA="" VERSION="" REPLACED=""
 if [ -n "$IN_CLUSTER" ]; then
   DATA=$(in_secret) ||
-    { echo "✗ Secret argocd/sops-gpg nicht lesbar — nichts geändert" >&2; exit 1; }
+    { t "✗ secret argocd/sops-gpg not readable — nothing changed" >&2; exit 1; }
   VERSION=${DATA%% *} DATA=${DATA#* }
   CLUSTER_FPR=$(printf '%s' "$DATA" | base64 -d 2>/dev/null | key_fpr || true)
   # Empty means damaged only if gpg can read a key at all right now. Otherwise a good one, maybe the only copy, would be replaced
   if [ -z "$CLUSTER_FPR" ] && [ -n "$FPR" ] && [ "$(gpg --batch --armor --export "$FPR" 2>/dev/null | key_fpr || true)" != "$FPR" ]; then
-    echo "✗ gpg kann gerade keine Schlüssel lesen, der im Secret argocd/sops-gpg ist deshalb nicht prüfbar — nichts geändert" >&2
+    t "✗ gpg cannot read any key right now, so the one in the secret argocd/sops-gpg cannot be checked — nothing changed" >&2
     exit 1
   fi
 fi
@@ -51,15 +52,15 @@ restart() { kubectl -n argocd rollout restart deploy/argocd-repo-server >/dev/nu
 put_back() {   # what was there before may still have worked; said only if it is really there again
   local now version
   [ -n "$REPLACED" ] && [ -n "$DATA" ] || return 0
-  now=$(in_secret) || { echo "  Secret nicht lesbar, der vorige Inhalt ist NICHT zurückgespielt" >&2; return 0; }
+  now=$(in_secret) || { t "  Secret not readable, the previous content was NOT put back" >&2; return 0; }
   version=${now%% *} now=${now#* }
-  [ "$now" != "$DATA" ] || { echo "  Das Secret ist unverändert" >&2; return 0; }
+  [ "$now" != "$DATA" ] || { t "  The secret is unchanged" >&2; return 0; }
   [ "$now" = "$(printf '%s\n' "$CLIP" | base64 | tr -d '\n')" ] ||
-    { echo "  Das Secret hat inzwischen jemand anderes geändert, es bleibt so" >&2; return 0; }
+    { t "  Somebody else changed the secret meanwhile, it stays that way" >&2; return 0; }
   if printf '%s' "$DATA" | base64 -d | store "$version" &&
      now=$(in_secret) && [ "${now#* }" = "$DATA" ] && restart; then
-    echo "  Der vorige Inhalt des Secrets ist zurück" >&2
-  else echo "  Der vorige Inhalt des Secrets ließ sich NICHT zurückspielen" >&2; fi
+    t "  The previous content of the secret is back" >&2
+  else t "  The previous content of the secret could NOT be put back" >&2; fi
 }
 
 if [ -z "$FPR" ] && [ -z "$IN_CLUSTER" ]; then          # fresh setup: make the key, never in the real keyring
@@ -72,30 +73,30 @@ if [ -z "$FPR" ] && [ -z "$IN_CLUSTER" ]; then          # fresh setup: make the 
   GNUPGHOME=$T gpg --batch --armor --export "$NAME" | gpg --batch --import 2>/dev/null
   GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | pbcopy
   FPR=$(gpg --list-keys --with-colons "$NAME" | awk -F: '/^fpr/{print $10; exit}')
-  echo "✓ Neuer Schlüssel $FPR → Secret argocd/sops-gpg"
-  echo "  Der private Schlüssel liegt in der Zwischenablage: JETZT in den Passwortmanager einfügen, dann: pbcopy </dev/null"
-  echo "  Danach $FPR in .sops.yaml eintragen und: sops updatekeys secrets/*.enc.yaml"
+  t "✓ New key {key} → secret argocd/sops-gpg" key="$FPR"
+  t "  The private key is on the clipboard: paste it into the password manager NOW, then: pbcopy </dev/null"
+  t "  Then enter {key} in .sops.yaml and run: sops updatekeys secrets/*.enc.yaml" key="$FPR"
 elif [ -n "$FPR" ] && [ "$CLUSTER_FPR" = "$FPR" ]; then
-  echo "✓ Secret argocd/sops-gpg vorhanden ($FPR)"
+  t "✓ secret argocd/sops-gpg exists ({key})" key="$FPR"
 elif [ -n "$FPR" ] && [ -n "$CLUSTER_FPR" ]; then      # maybe the only copy of the key the files in secrets/ are encrypted for
-  echo "✗ Im Secret argocd/sops-gpg liegt ein anderer gültiger Schlüssel ($CLUSTER_FPR), erwartet war $FPR — nichts geändert." >&2
-  echo "  Erst klären, welcher zu den Dateien in secrets/ gehört, und den aus dem Cluster sichern" >&2
+  t "✗ The secret argocd/sops-gpg holds another valid key ({found}), expected was {key} — nothing changed." found="$CLUSTER_FPR" key="$FPR" >&2
+  t "  First find out which one belongs to the files in secrets/, and save the one from the cluster" >&2
   exit 1
 else
-  [ -n "$FPR" ] || { echo "✗ Öffentlicher Schlüssel \"$NAME\" fehlt im Schlüsselbund (gpg --import)"; exit 1; }
+  [ -n "$FPR" ] || { t "✗ Public key {name} is missing in the keyring (gpg --import)" name="$NAME"; exit 1; }
   CLIP=$(pbpaste)      # read once: what is checked is what gets stored
   CLIP_FPR=$(printf '%s\n' "$CLIP" | key_fpr || true)
   if ! printf '%s\n' "$CLIP" | grep -q "BEGIN PGP PRIVATE KEY BLOCK" || [ "$CLIP_FPR" != "$FPR" ]; then
-    echo "✗ Secret argocd/sops-gpg fehlt oder passt nicht. Kopiere den privaten Schlüssel $FPR aus dem"
-    echo "  Passwortmanager (Eintrag \"GPG argocd-sops\", Notizen: BEGIN … END PRIVATE KEY BLOCK) und starte erneut."
+    t "✗ secret argocd/sops-gpg is missing or does not match. Copy the private key {key} from the" key="$FPR"
+    t "  password manager (entry 'GPG argocd-sops', notes: BEGIN … END PRIVATE KEY BLOCK) and start again."
     exit 1
   fi
   REPLACED=yes      # before the attempt: an error can hide that it was written after all
-  printf '%s\n' "$CLIP" | store "$VERSION" || { echo "✗ Secret argocd/sops-gpg nicht geschrieben" >&2; put_back; exit 1; }
+  printf '%s\n' "$CLIP" | store "$VERSION" || { t "✗ secret argocd/sops-gpg not written" >&2; put_back; exit 1; }
   pbcopy </dev/null
-  echo "✓ Secret argocd/sops-gpg aus dem Passwortmanager angelegt ($FPR), Zwischenablage geleert"
+  t "✓ secret argocd/sops-gpg created from the password manager ({key}), clipboard cleared" key="$FPR"
 fi
-grep -q "$FPR" .sops.yaml || echo "⚠ $FPR steht nicht in .sops.yaml — ArgoCD kann die Secrets dann nicht entschlüsseln"
+grep -q "$FPR" .sops.yaml || t "⚠ {key} is not in .sops.yaml — ArgoCD cannot decrypt the secrets then" key="$FPR"
 
 # The imported key must really decrypt, not just be there: on 2026-12-24 a fresh pod answered "Bad secret key" for a
 # key that worked after a restart (cause unknown); ArgoCD then only shows the app as "Unknown".
@@ -104,8 +105,8 @@ decrypts() {
     sh -c 'echo ok | gpg --batch --trust-model always -r "$1" -e 2>/dev/null | gpg --batch -d 2>/dev/null' sh "$FPR" | grep -qx ok
 }
 if ! { kubectl apply --server-side --field-manager=sops-setup -f argocd/repo-server-sops.yaml >/dev/null && restart && decrypts; }; then
-  echo "✗ Der Repo-Server kann mit $FPR nicht entschlüsseln" >&2
+  t "✗ The repo server cannot decrypt with {key}" key="$FPR" >&2
   put_back
   exit 1
 fi
-echo "✓ Repo-Server mit KSOPS ($(kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- kustomize version))"
+t "✓ Repo server with KSOPS ({version})" version="$(kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- kustomize version)"

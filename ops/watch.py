@@ -20,6 +20,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
+try:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from i18n import tr
+except Exception:       # a broken checkout is exactly what has to be reported: then in English
+    def tr(text: str, **values) -> str:
+        return text.format(**values) if values else text
+
 AGENTS = Path.home() / "Library/LaunchAgents"
 PATTERN = "local-ai-platform.ops-daily*.plist"
 STATE = Path(__file__).resolve().parent / "state" / "watch.json"
@@ -77,7 +84,8 @@ def check(found: list[Daily], state: dict, broken: dict[str, str] | None = None,
     messages, new = [], {}
     for name, why in (broken or {}).items():
         if state.get(name, {}).get("told") != today:
-            messages.append(f"{name} ist defekt, Lauf nicht überwacht ({why}) — neu anlegen: ops/install-launchd.sh")
+            messages.append(tr("{name} is broken, run not watched ({why}) — create it again: ops/install-launchd.sh",
+                               name=name, why=why))
         new[name] = {"told": today}
     for d in found:
         if not d.overdue:
@@ -86,8 +94,9 @@ def check(found: list[Daily], state: dict, broken: dict[str, str] | None = None,
         ticks, told = before.get("ticks", 0) + 1, before.get("told", "")
         slot = d.slot.isoformat(timespec="minutes")
         if ticks >= LATE_TICKS and told != slot:
-            since = f"seit {d.last:%d.%m. %H:%M}" if d.last else "noch nie"
-            messages.append(f"{d.name}: {since} kein vollständiger Lauf (fällig war {d.slot:%d.%m. %H:%M})")
+            since = tr("since {last:%Y-%m-%d %H:%M}", last=d.last) if d.last else tr("never yet")
+            messages.append(tr("{name}: {since} no complete run (was due {slot:%Y-%m-%d %H:%M})",
+                               name=d.name, since=since, slot=d.slot))
             told = slot
         new[d.name] = {"ticks": ticks, "told": told}
     return messages, new
@@ -95,8 +104,9 @@ def check(found: list[Daily], state: dict, broken: dict[str, str] | None = None,
 
 def notify(message: str) -> None:
     text = message.replace("\\", "\\\\").replace('"', '\\"')
-    subprocess.run(["osascript", "-e", f'display notification "{text}" with title "Ops: ⏰ Lauf ausgefallen" '
-                    'subtitle "Details: ai ops status"'], timeout=10, check=True, capture_output=True)
+    subprocess.run(["osascript", "-e", tr("display notification \"{text_}\" with title \"Ops: ⏰ run missed\" subtitle "
+                                          "\"Details: ai ops status\"",
+                                          text_=text)], timeout=10, check=True, capture_output=True)
 
 
 def main(argv: list[str]) -> int:

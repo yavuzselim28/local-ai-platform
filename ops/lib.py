@@ -23,6 +23,7 @@ ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "PATH": "/opt/homebrew/bin:/usr
        + os.path.expanduser("~/.local/bin") + ":" + os.environ.get("PATH", "")}  # launchd has a minimal PATH
 
 sys.path.insert(0, str(REPO_DIR / "scripts"))
+from i18n import tr  # noqa: E402
 from settings import ENVIRONMENT  # noqa: E402
 
 WEBUI_URL = f"http://localhost:{ENVIRONMENT.webui_port}"
@@ -99,7 +100,7 @@ def run(cmd: list[str] | str, timeout: float = 60, cwd: str | Path | None = None
         out = p.stdout + p.stderr if stderr or p.returncode != 0 else p.stdout
         return p.returncode, out.strip()
     except subprocess.TimeoutExpired:
-        return 124, f"Timeout nach {timeout:g}s"
+        return 124, f"Timeout after {timeout:g}s"
     except OSError as e:
         return 127, str(e)
 
@@ -224,9 +225,9 @@ def _git_failure(what: str, out: str) -> str:
 
     Under launchd stderr goes to ~/Library/Logs/ops-daily.log, so the cause of a failed push stays readable
     there; the report only gets the short reason (failed hook steps, otherwise the end of the output)."""
-    print(f"── {what} — vollständige Ausgabe ──\n{out.rstrip()}\n── Ende ──", file=sys.stderr, flush=True)
+    print(tr("── {what} — full output ──\n{out}\n── End ──", what=what, out=out.rstrip()), file=sys.stderr, flush=True)
     failed = [ln.strip("▸ ✗").strip() for ln in out.splitlines() if ln.rstrip().endswith("✗")]
-    detail = f"Hook-Prüfung fehlgeschlagen: {', '.join(failed)}" if failed else out[-150:]
+    detail = tr("hook check failed: {failed}", failed=', '.join(failed)) if failed else out[-150:]
     return f"{what}: {detail} (Details: ~/Library/Logs/{ENVIRONMENT.daily_job}.log)"
 
 
@@ -241,20 +242,21 @@ def gitops_blocked(*paths: str) -> str:
     Changes to other files that are not staged are fine. Brings main up to date (fast-forward only)."""
     branch = git("symbolic-ref", "--quiet", "--short", "HEAD")[1]
     if branch != GITOPS_BRANCH:
-        return f"Checkout steht auf {branch or 'keinem Branch (detached HEAD)'} statt {GITOPS_BRANCH} — nichts angefasst"
+        return tr("checkout is on {branch} instead of {gitops_branch} — nothing touched",
+                  branch=branch or tr("no branch (detached HEAD)"), gitops_branch=GITOPS_BRANCH)
     if git("diff", "--cached", "--quiet")[0] != 0:
-        return "gestagte, noch nicht committete Änderungen — nichts angefasst"
+        return tr("staged changes that are not committed yet — nothing touched")
     for path in paths:
         if git("diff", "--quiet", "--", path)[0] != 0:
-            return f"{path} hat uncommittete Änderungen — nichts angefasst"
+            return tr("{path} has uncommitted changes — nothing touched", path=path)
     rc, out = git("fetch", "-q", "origin", f"+refs/heads/{GITOPS_BRANCH}:refs/remotes/origin/{GITOPS_BRANCH}")
     if rc != 0:
-        return _git_failure("git fetch fehlgeschlagen", out)
+        return _git_failure(tr("git fetch failed"), out)
     rc, ahead = git("rev-list", "--count", f"origin/{GITOPS_BRANCH}..HEAD")
     if rc != 0 or ahead != "0":
-        return f"{ahead} lokale(r) Commit(s) noch nicht gepusht — nichts angefasst (erst selbst pushen)"
+        return tr("{ahead} local commit(s) not pushed yet — nothing touched (push them yourself first)", ahead=ahead)
     rc, out = git("merge", "--ff-only", "-q", f"origin/{GITOPS_BRANCH}")
-    return _git_failure("git merge --ff-only fehlgeschlagen", out) if rc != 0 else ""
+    return _git_failure(tr("git merge --ff-only failed"), out) if rc != 0 else ""
 
 
 class Unverified(str):
@@ -286,22 +288,23 @@ def _publish(what: str, parent: str, ours) -> tuple[bool, str]:
     # somebody switched the branch or committed meanwhile: HEAD is not ours to publish
     if (git("symbolic-ref", "--quiet", "--short", "HEAD") != (0, GITOPS_BRANCH) or git("rev-parse", f"{commit}~1") != (0, parent)
             or not ours(commit)):
-        return False, f"{what} abgebrochen: Checkout wurde inzwischen verändert — nichts gepusht, bitte prüfen"
+        return False, tr("{what} stopped: the checkout was changed meanwhile — nothing pushed, please check", what=what)
     rc, out = git("push", "-q", "origin", f"{commit}:refs/heads/{GITOPS_BRANCH}", timeout=PUSH_TIMEOUT_S)
     published = _published(commit)
     if published:
         return True, commit
     if published is None:   # undoing it here could contradict what is already public
-        return False, Unverified(_git_failure(f"{what}: Stand auf GitHub nicht prüfbar, lokaler Commit {commit[:7]} bleibt", out))
-    out = out or f"Commit {commit[:7]} ist nicht auf {GITOPS_BRANCH}"
+        return False, Unverified(_git_failure(tr("{what}: state on GitHub cannot be checked, local commit {commit} stays",
+                                                 what=what, commit=commit[:7]), out))
+    out = out or tr("commit {commit} is not on {gitops_branch}", commit=commit[:7], gitops_branch=GITOPS_BRANCH)
     rc, names = git("diff", "--name-only", parent, commit)
     files = names.splitlines()
     if rc != 0 or not files or not _untouched(commit, files):
-        return False, _git_failure(f"{what} fehlgeschlagen, lokaler Commit {commit[:7]} bleibt (Checkout wurde inzwischen "
-                                   "verändert)", out)
+        return False, _git_failure(tr("{what} failed, local commit {commit} stays (the checkout was changed meanwhile)",
+                                      what=what, commit=commit[:7]), out)
     git("reset", "-q", "--soft", parent)                  # only undo our own commit, touch nothing else
     git("restore", "--staged", "--worktree", "--", *files)
-    return False, _git_failure(f"{what} fehlgeschlagen", out)
+    return False, _git_failure(tr("{what} failed", what=what), out)
 
 
 def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
@@ -314,13 +317,13 @@ def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
     old = path.read_text()
     new = edit(old)
     if new == old:
-        return False, f"{rel}: nichts zu ändern"
+        return False, tr("{rel}: nothing to change", rel=rel)
     parent = git("rev-parse", f"origin/{GITOPS_BRANCH}")[1]    # not HEAD: a commit made since the check must not be published
     path.write_text(new)
     rc, out = git("commit", "-q", "-m", message, "--", rel)
     if rc != 0:
         path.write_text(old)
-        return False, _git_failure("git commit fehlgeschlagen", out)
+        return False, _git_failure(tr("git commit failed"), out)
     return _publish("git push", parent, lambda c: git("diff", "--name-only", parent, c) == (0, rel)
                     and git("show", f"{c}:{rel}") == (0, new.strip()))
 
@@ -329,18 +332,18 @@ def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
     """Undo a commit via git revert and push → ArgoCD rolls the old state back out."""
     files = git("diff", "--name-only", f"{commit}~1", commit)[1].splitlines()
     if why := gitops_blocked(*files):
-        return False, f"Revert von {commit[:7]} nicht möglich: {why}"
+        return False, tr("revert of {commit} not possible: {why}", commit=commit[:7], why=why)
     parent = git("rev-parse", f"origin/{GITOPS_BRANCH}")[1]
     rc, tree = git("merge-tree", "--write-tree", f"--merge-base={commit}", parent, f"{commit}~1")   # what the revert has to give
     expected = tree if rc == 0 else ""      # git before 2.40 cannot tell: then what "git revert" made of it counts
     rc, out = git("revert", "--no-edit", commit)
     if rc != 0:
         git("revert", "--abort")
-        return False, _git_failure("git revert fehlgeschlagen", out)
+        return False, _git_failure(tr("git revert failed"), out)
     expected = expected or git("rev-parse", "HEAD^{tree}")[1]
     rc, out = git("commit", "-q", "--amend", "--only", "-m", message)      # --only: nothing somebody staged meanwhile
     if rc != 0:   # git's own message then: a rollback must not fail because of its wording
-        _git_failure("git commit --amend fehlgeschlagen, Revert behält die Standardmeldung", out)
+        _git_failure(tr("git commit --amend failed, the revert keeps the default message"), out)
     return _publish("git push (Revert)", parent, lambda c: git("rev-parse", f"{c}^{{tree}}") == (0, expected))
 
 
@@ -349,7 +352,8 @@ def log_change(component: str, current: str, target: str, trigger: str, result: 
                assessment: dict | None = None) -> None:
     """Every change an agent applies (or attempts) as one JSON line in ops/state/changes.jsonl.
 
-    trigger: "auto" | "freigegeben" | "manuell";  result: "ok" | "zurückgerollt" | "fehlgeschlagen"."""
+    trigger: "auto" | "approved" | "manual";  result: "ok" | "rolled back" | "failed" | "incomplete" | "unconfirmed".
+    Always in English: these are values, status.py shows them in the language of the user."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     entry = {"time": datetime.now().isoformat(timespec="seconds"), "component": component, "from": current,
              "to": target, "trigger": trigger, "result": result, "detail": detail[:300]}
@@ -404,7 +408,7 @@ class Lock:
             except BlockingIOError:
                 if time.monotonic() >= end:
                     self.fh.close()
-                    raise SystemExit("Ein anderer Ops-Lauf ist noch aktiv — abgebrochen.") from None
+                    raise SystemExit(tr("Another ops run is still active — stopped.")) from None
                 time.sleep(min(2, self.wait))
 
     def __exit__(self, *exc):

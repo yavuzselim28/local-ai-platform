@@ -29,6 +29,8 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
+from i18n import tr
+
 from .routing import is_background_task, text_of
 
 log = logging.getLogger("gateway.memory")
@@ -138,7 +140,7 @@ class BlockStore:
             except FileNotFoundError:
                 pass
             except (OSError, ValueError) as e:
-                log.warning("Gedächtnis-Blöcke nicht lesbar (%s) — beginne leer", e)
+                log.warning(tr("Memory blocks not readable (%s) — starting empty"), e)
 
     def get(self, text: str, wing: str = WING) -> str | None:
         key = block_key(text, wing)
@@ -170,7 +172,7 @@ class BlockStore:
                 f.write(snapshot)
             os.replace(tmp, self.path)
         except OSError as e:   # memory must never disturb the gateway
-            log.warning("Gedächtnis-Blöcke nicht gespeichert: %s", e)
+            log.warning(tr("Memory blocks not saved: %s"), e)
 
 
 def exchange_text(question: str, answer: str) -> str:
@@ -196,10 +198,10 @@ class MemoryClient:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             reply = json.load(r)
         if "error" in reply:
-            raise RuntimeError(reply["error"].get("message", "MCP-Fehler"))
+            raise RuntimeError(reply["error"].get("message", tr("MCP error")))
         result = reply.get("result") or {}
         if result.get("isError"):
-            raise RuntimeError(text_of(result.get("content")) or "Tool-Fehler")
+            raise RuntimeError(text_of(result.get("content")) or tr("Tool error"))
         return json.loads(result["content"][0]["text"])
 
     def healthy(self) -> bool:
@@ -262,7 +264,7 @@ class MemoryClient:
                                                  "wing": wing, "max_distance": MAX_DISTANCE},
                             self.search_timeout)
         except (OSError, ValueError, KeyError, RuntimeError) as e:
-            log.warning("Gedächtnis-Suche fehlgeschlagen: %s", e)
+            log.warning(tr("Memory search failed: %s"), e)
             return None
         current = "\n".join(text_of(m.get("content")) for m in messages)
         hits = []
@@ -285,7 +287,7 @@ class MemoryClient:
         try:
             self._queue.put_nowait((wing, room, exchange_text(question, answer.strip())))
         except queue.Full:
-            log.warning("Gedächtnis-Warteschlange voll — Austausch nicht abgelegt")
+            log.warning(tr("Memory queue full — exchange not saved"))
             return False
         self._ensure_worker()
         return True
@@ -302,7 +304,7 @@ class MemoryClient:
                 self.call("mempalace_add_drawer", {"wing": wing, "room": room, "content": content,
                                                    "added_by": "ai-gateway"}, self.write_timeout)
             except (OSError, ValueError, KeyError, RuntimeError) as e:
-                log.warning("Gedächtnis-Ablage fehlgeschlagen: %s", e)
+                log.warning(tr("Saving to memory failed: %s"), e)
             finally:
                 self._queue.task_done()
 

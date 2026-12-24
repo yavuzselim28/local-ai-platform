@@ -9,6 +9,10 @@ import os
 import shlex
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))     # also run as a script (ai-qwen.sh)
+from i18n import tr  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -47,11 +51,11 @@ TARGETS: dict[str, ModelConfig] = {"daily": DAILY, "coder": CODER, "vision": VIS
 
 # Public model IDs of the gateway → (fixed target or None = auto routing, description)
 PUBLIC_MODELS: dict[str, tuple[str | None, str]] = {
-    "qwen-auto": (None, "Auto-Routing: Qwen3.8-27B (Daily) / Qwen3-Coder-30B (Coder)"),
-    "qwen-daily": ("daily", "Qwen3.8-27B — Fragen, Reasoning, Texte"),
+    "qwen-auto": (None, tr("Auto routing: Qwen3.8-27B (Daily) / Qwen3-Coder-30B (Coder)")),
+    "qwen-daily": ("daily", tr("Qwen3.8-27B — questions, reasoning, texts")),
     "qwen-coder": ("coder", "Qwen3-Coder-30B-A3B — Code"),
-    "qwen-vision": ("vision", "Qwen3.8-27B mit Bildverständnis — Fotos, Screenshots, Handschrift"),
-    "qwen-fast": ("daily", "Qwen3.8-27B ohne Nachdenken — schnelle Antworten auf einfache Fragen"),
+    "qwen-vision": ("vision", tr("Qwen3.8-27B with image understanding — photos, screenshots, handwriting")),
+    "qwen-fast": ("daily", tr("Qwen3.8-27B without thinking — quick answers to simple questions")),
 }
 NO_THINKING_MODELS = frozenset({"qwen-fast"})
 # Not offered in Open WebUI's model picker but still usable (ops agents, old chats, tests): qwen-auto handles
@@ -205,4 +209,4 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "cmd" and sys.argv[2] in TARGETS:
         print(shlex.join(server_cmd(TARGETS[sys.argv[2]])))
     else:
-        sys.exit(f"Nutzung: {sys.argv[0]} cmd {{{'|'.join(TARGETS)}}}")
+        sys.exit(tr("Usage: {argv} cmd {{{targets}}}", argv=sys.argv[0], targets='|'.join(TARGETS)))

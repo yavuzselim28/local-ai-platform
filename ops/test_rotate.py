@@ -18,6 +18,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
+os.environ["AI_LANG"] = "de"   # this way the translations are checked as well
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib                                   # noqa: E402
 from agents import rotate                    # noqa: E402
@@ -117,7 +119,7 @@ class RotationTest(unittest.TestCase):
 
 class TestHappyPath(RotationTest):
     def test_rotates_everywhere_and_rejects_old_key(self):
-        self.assertTrue(self.rotator().rotate("manuell"))
+        self.assertTrue(self.rotator().rotate("manual"))
         self.assertEqual(self.key_file.read(), [NEW])
         self.assertEqual((self.webui.key, self.webui.ocr), (NEW, NEW))
         path, content, message = self.pushed[0]
@@ -129,7 +131,7 @@ class TestHappyPath(RotationTest):
         state = lib.load_state("rotation")["gateway-key"]
         self.assertEqual((state["commit"], state["fingerprint"]), ("c0ffee123456", fingerprint(NEW)))
         entry = self.changes()[-1]
-        self.assertEqual((entry["result"], entry["trigger"], entry["to"]), ("ok", "manuell", fingerprint(NEW)))
+        self.assertEqual((entry["result"], entry["trigger"], entry["to"]), ("ok", "manual", fingerprint(NEW)))
         self.assert_no_secret_leaked()
 
     def test_open_webui_is_switched_while_both_keys_are_valid(self):
@@ -140,7 +142,7 @@ class TestHappyPath(RotationTest):
             seen.append(list(self.key_file.read()))
             original(key)
         self.webui.set_gateway_key = spy
-        self.rotator().rotate("manuell")
+        self.rotator().rotate("manual")
         self.assertEqual(seen, [[NEW, OLD]], "beim Umstellen müssen alter UND neuer Schlüssel gelten")
 
     def test_old_key_still_accepted_is_not_finished(self):
@@ -149,9 +151,9 @@ class TestHappyPath(RotationTest):
                 self.setUp()
                 accepts = lambda k, e, a=answer: (200 if k in self.key_file.read() else a) == e  # noqa: E731
                 rot = self.rotator(gateway_accepts=accepts)
-                self.assertFalse(rot.rotate("manuell"))
+                self.assertFalse(rot.rotate("manual"))
                 self.assertEqual((self.level(), self.key_file.read(), self.webui.key), (FAIL, [NEW], NEW))
-                self.assertEqual(self.changes()[-1]["result"], "unbestätigt")
+                self.assertEqual(self.changes()[-1]["result"], "unconfirmed")
                 check_rotation_ready(self.r, self.deps())
                 self.assertEqual(self.level(), WARN)
                 self.assertTrue(self.rotator(new_key=lambda: "c" * 64).run_if_due())      # next day, not after 90 days
@@ -172,7 +174,7 @@ class TestRollback(RotationTest):
         from lib import Unverified
         old = self.key_file.read()[0]
         self.push_result = (False, Unverified("Stand auf GitHub nicht prüfbar"))
-        self.assertFalse(self.rotator().rotate("manuell"))
+        self.assertFalse(self.rotator().rotate("manual"))
         keys = self.key_file.read()
         self.assertEqual((len(keys), keys[1]), (2, old))
 
@@ -181,7 +183,7 @@ class TestRollback(RotationTest):
         self.assertFalse(self.rotator().rotate("auto"))
         self.assert_unchanged()
         self.assertEqual(self.webui.calls.count("set_gateway_key"), 0, "Open WebUI darf nicht angefasst werden")
-        self.assertEqual(self.changes()[-1]["result"], "zurückgerollt")
+        self.assertEqual(self.changes()[-1]["result"], "rolled back")
         self.assert_no_secret_leaked()
 
     def test_encrypt_failure_keeps_old_key(self):
@@ -216,7 +218,7 @@ class TestRollback(RotationTest):
         self.assertFalse(self.rotator().rotate("auto"))
         self.assertEqual(self.level(), FAIL)
         self.assertIn("bitte prüfen", self.r.checks[-1].message)
-        self.assertEqual(self.changes()[-1]["result"], "fehlgeschlagen")
+        self.assertEqual(self.changes()[-1]["result"], "failed")
         self.assertEqual(self.key_file.read(), [NEW, OLD], "der neue Schlüssel steht noch in Git")
 
     def test_open_webui_stuck_on_the_new_key_is_not_locked_out(self):
@@ -287,7 +289,7 @@ class TestSharedKey(RotationTest):
         self.assertEqual((self.level(), self.pushed), (WARN, []))
 
     def test_by_hand_with_a_reminder(self):
-        self.assertTrue(self.rotator(shared=lambda: True).rotate("manuell"))
+        self.assertTrue(self.rotator(shared=lambda: True).rotate("manual"))
         self.assertEqual(self.level(), WARN)
         self.assertIn("anderen Cluster", self.r.checks[-1].message)
 
@@ -336,12 +338,12 @@ class TestPreconditions(RotationTest):
 
     def test_gateway_without_key_has_nothing_to_rotate(self):
         self.key_file.write([])
-        self.assertFalse(self.rotator().rotate("manuell"))
+        self.assertFalse(self.rotator().rotate("manual"))
         self.assertEqual(self.level(), INFO)
 
     def test_dry_run_checks_but_changes_nothing(self):
         rot = Rotator(self.r, self.deps(), dry_run=True)
-        self.assertTrue(rot.rotate("manuell"))
+        self.assertTrue(rot.rotate("manual"))
         self.assert_unchanged()
         self.assertEqual(self.pushed, [])
         self.assertTrue(self.r.actions[0].startswith("[Probelauf]"))

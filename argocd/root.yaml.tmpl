@@ -1,6 +1,6 @@
-# GitOps-Einstieg ("App of Apps"): ArgoCD liest argocd/apps/ aus GitHub und legt daraus die Applications an.
-# Einmalig anwenden: argocd/bootstrap.sh setzt @REPO_URL@ ein   (danach läuft alles über git push)
-# Kein resources-finalizer: Löschen einer Application lässt die Ressourcen im Cluster stehen.
+# GitOps entry point ("app of apps"): ArgoCD reads argocd/apps/ from GitHub and creates the applications from it.
+# Apply once: argocd/bootstrap.sh fills in @REPO_URL@   (after that everything goes through git push)
+# No resources-finalizer: deleting an application leaves its resources in the cluster.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -26,5 +26,5 @@ spec:
     namespace: argocd
   syncPolicy:
     automated:
-      prune: true      # Application aus argocd/apps/ gelöscht → Application weg (ihre Ressourcen bleiben, s.o.)
+      prune: true      # application deleted from argocd/apps/ → application gone (its resources stay, see above)
       selfHeal: true

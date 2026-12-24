@@ -16,12 +16,13 @@ import logging
 import threading
 import time
 
+from i18n import tr
+
 log = logging.getLogger("gateway.watchdog")
 
 DEAD_MARKERS = (b"generation thread died",)
 MIN_GAP_S = 120.0
-FRIENDLY = ("Das Daily-Modell ist abgestürzt und wird gerade automatisch neu gestartet. "
-            "Bitte in etwa einer Minute noch einmal senden.")
+FRIENDLY = (tr("The Daily model crashed and is being restarted automatically. Please send it again in about a minute."))
 
 
 def is_dead_reply(status: int | None, body: bytes) -> bool:
@@ -39,7 +40,7 @@ def probe(host: str, port: int, model: str, timeout: float = 30) -> tuple[bool, 
         raw = r.read()
         if r.status == 200:
             return True, "antwortet"
-        return False, ("Generierung hängt" if is_dead_reply(r.status, raw) else f"HTTP {r.status}")
+        return False, (tr("Generation hangs") if is_dead_reply(r.status, raw) else f"HTTP {r.status}")
     except OSError as e:
         return False, str(e)[:80]
 
@@ -55,7 +56,7 @@ class DailyWatchdog:
     def _kill_port(self) -> None:
         import free_ports          # next to ai_gateway.py; imported here because it imports this package
         if not free_ports.terminate("daily"):
-            log.error("Auf Port %d läuft kein eigener Daily-Server — nichts beendet", self.port)
+            log.error(tr("No Daily server of ours on port %d — nothing stopped"), self.port)
 
     def report_dead(self) -> bool:
         """Daily is hung → stop the process (ai-qwen.sh restarts it). True if a restart is happening now."""
@@ -64,9 +65,9 @@ class DailyWatchdog:
                 return False
             self._last = time.time()
             self.restarts += 1
-        log.error("🩺 Daily hängt (generation thread died) → beende Prozess, ai-qwen startet ihn neu")
+        log.error(tr("🩺 Daily hangs (generation thread died) → stopping the process, ai-qwen restarts it"))
         try:
             self._kill()
         except (OSError, RuntimeError) as e:
-            log.error("Daily ließ sich nicht beenden: %s", e)
+            log.error(tr("Daily could not be stopped: %s"), e)
         return True

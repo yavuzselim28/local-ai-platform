@@ -1,6 +1,6 @@
-"""Tiny gettext-style translation for the CLIs (standard library only).
+"""Tiny gettext-style translation for everything the user sees (standard library only).
 
-English is the source language: texts are written in English in the code and wrapped in _("…") where they
+English is the source language: texts are written in English in the code and wrapped in _("…") or tr("…") where they
 are shown, or N_("…") where they are only defined (data tables) and translated later with _(). Translations
 live in scripts/locale/<lang>.json as {"English text": "translated text"}; a missing entry falls back to
 English. The tests (scripts/test_ai_cli.py) check that every wrapped text has a translation.
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -73,6 +74,15 @@ def _(text: str) -> str:
     return catalog(lang()).get(text, text) if text else text
 
 
+def tr(text: str, **values) -> str:
+    """Like _(), and fills in the placeholders: tr("backup {name}", name=path.name)."""
+    return _(text).format(**values) if values else _(text)
+
+
 def N_(text: str) -> str:
     """Mark a text for translation without translating it now (data tables); translate with _() when shown."""
     return text
+
+
+if __name__ == "__main__":      # for the shell scripts (i18n.sh): i18n.py "text {name}" name=value
+    print(tr(sys.argv[1], **dict(a.split("=", 1) for a in sys.argv[2:])))

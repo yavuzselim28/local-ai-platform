@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""ai-memory — Gedächtnis der lokalen AI (MemPalace) ansehen und aufräumen.
+"""ai-memory — look at the memory of the local AI (MemPalace) and tidy it up.
 
-  ai-memory                      Überblick + die neuesten Erinnerungen
-  ai-memory list [--all]         Erinnerungen auflisten (neueste zuerst; ohne --all die letzten 20)
-  ai-memory search "Frage"       inhaltlich suchen (wie das Gateway)
-  ai-memory show ID              eine Erinnerung vollständig anzeigen
-  ai-memory delete ID [ID …]     gezielt löschen
-  ai-memory forget "Thema"       Passendes zum Thema finden, Auswahl löschen (Nummern oder alle)
-  ai-memory clear                ALLES löschen (vorher Backup nach ~/Backups)
-  ai-memory purge                Reste gelöschter Erinnerungen endgültig entfernen (Neuaufbau, Dienst kurz aus),
-                                 auf Wunsch auch die alten Backups
+  ai-memory                      overview + the latest memories
+  ai-memory list [--all]         list memories (latest first; the last 20 without --all)
+  ai-memory search "question"    search by content (like the gateway)
+  ai-memory show ID              show one memory in full
+  ai-memory delete ID [ID …]     delete single ones
+  ai-memory forget "topic"       find what matches the topic, delete a selection (numbers or all)
+  ai-memory clear                delete EVERYTHING (backup to ~/Backups first)
+  ai-memory purge                remove the remains of deleted memories for good (rebuild, service off briefly),
+                                 on request also the old backups
 
-IDs dürfen abgekürzt werden (die letzten 8 Zeichen reichen, solange eindeutig).
-Spricht den laufenden Dienst an (http://127.0.0.1:8765); Löschen ist endgültig.
+IDs can be shortened (the last 8 characters are enough while they are unique).
+Talks to the running service (http://127.0.0.1:8765); deleting is final.
 """
 import argparse
 import contextlib
@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gateway.config import MEMORY_URL  # noqa: E402
 from gateway.memory import WING, MemoryClient  # noqa: E402
+from i18n import tr  # noqa: E402
 
 PALACE_DB = Path.home() / ".mempalace/palace/chroma.sqlite3"
 LABEL = "local-ai-platform.mempalace"
@@ -47,7 +48,9 @@ def call(tool: str, **args) -> dict:
     try:
         return mem.call(tool, args, TIMEOUT)
     except OSError:
-        sys.exit(f"{RED}MemPalace läuft nicht{RESET} ({MEMORY_URL}) — launchctl kickstart -k gui/$UID/local-ai-platform.mempalace")
+        sys.exit(tr("{red}MemPalace is not running{reset} ({memory_url}) — launchctl kickstart -k "
+                    "gui/$UID/local-ai-platform.mempalace",
+                    red=RED, reset=RESET, memory_url=MEMORY_URL))
 
 
 def all_drawers() -> list[dict]:
@@ -89,25 +92,25 @@ def first_line(text: str, width: int = 70) -> str:
 def print_rows(rows: list[dict], text_key: str, numbered: bool = False) -> None:
     for n, d in enumerate(rows, 1):
         room = d.get("room") or d.get("metadata", {}).get("room", "")
-        extra = f"  {DIM}Abstand {d['distance']:.2f}{RESET}" if "distance" in d else ""
+        extra = tr("  {dim}distance {distance:.2f}{reset}", dim=DIM, distance=d['distance'], reset=RESET) if "distance" in d else ""
         num = f"{n:3}) " if numbered else "  "
         print(f"{num}{DIM}{d['drawer_id'][-8:]}{RESET}  {when(d)}  {room:6}  {first_line(d.get(text_key, ''))}{extra}")
 
 
 def choose(rows: list[dict]) -> list[dict]:
-    """Selection by numbers ('1 3'), 'alle' or nothing (Enter)."""
+    """Selection by numbers ('1 3'), 'all' (or 'alle') or nothing (Enter)."""
     try:
-        answer = input("Welche löschen? Nummern (z.B. 1 3), 'alle' oder Enter für keine: ").strip().lower()
+        answer = input(tr("Delete which ones? Numbers (e.g. 1 3), 'all' or Enter for none: ")).strip().lower()
     except EOFError:
         return []
-    if answer == "alle":
+    if answer in ("all", "alle"):
         return rows
     try:
         picked = sorted({int(x) for x in answer.replace(",", " ").split()})
     except ValueError:
-        sys.exit("Ungültige Eingabe — nichts gelöscht")
+        sys.exit(tr("Invalid input — nothing deleted"))
     if any(not 1 <= i <= len(rows) for i in picked):
-        sys.exit("Nummer außerhalb der Liste — nichts gelöscht")
+        sys.exit(tr("Number not in the list — nothing deleted"))
     return [rows[i - 1] for i in picked]
 
 
@@ -118,14 +121,16 @@ def resolve(ids: list[str]) -> list[str]:
     for i in ids:
         matches = [f for f in full if f == i or f.endswith(i)]
         if len(matches) != 1:
-            sys.exit(f"ID {i!r}: {'nicht gefunden' if not matches else 'nicht eindeutig'}")
+            sys.exit(f"ID {i!r}: {tr("not found") if not matches else tr("not unique")}")
         out.append(matches[0])
     return out
 
 
-def confirm(question: str, word: str = "j") -> bool:
+def confirm(question: str, full: bool = False) -> bool:
+    """full: the whole word is needed. English and German answers count in either language."""
+    word = tr("yes") if full else tr("y")
     try:
-        return input(f"{question} [{word}/N] ").strip().lower() == word
+        return input(f"{question} [{word}/N] ").strip().lower() in (("yes", "ja") if full else ("y", "yes", "j", "ja"))
     except EOFError:
         return False
 
@@ -134,8 +139,8 @@ def delete(ids: list[str]) -> None:
     for start in range(0, len(ids), 500):
         res = call("mempalace_delete_drawers", drawer_ids=ids[start:start + 500])
         if res.get("errors"):
-            print(f"{YELLOW}{res['errors']} konnten nicht gelöscht werden{RESET}")
-    print(f"✓ {len(ids)} Erinnerung(en) gelöscht")
+            print(tr("{yellow}{errors} could not be deleted{reset}", yellow=YELLOW, errors=res['errors'], reset=RESET))
+    print(tr("✓ {count} memories deleted", count=len(ids)))
 
 
 # ── Commands ─────────────────────────────────────────────────
@@ -145,19 +150,20 @@ def cmd_overview(_):
     rooms = {}
     for d in rows:
         rooms[d.get("room", "?")] = rooms.get(d.get("room", "?"), 0) + 1
-    print(f"{BOLD}Gedächtnis{RESET}: {len(rows)} Erinnerungen "
-          f"({', '.join(f'{k} {v}' for k, v in sorted(rooms.items())) or '—'}), {size / 1e6:.1f} MB auf der Platte")
+    print(tr("{bold}Memory{reset}: {count} memories ({rooms}), {size:.1f} MB on disk",
+             bold=BOLD, reset=RESET, count=len(rows), rooms=', '.join(f'{k} {v}' for k, v in sorted(rooms.items())) or '—', size=size / 1e6))
     if rows:
-        print(f"\n{BOLD}Neueste{RESET}:")
+        print(tr("\n{bold}Latest{reset}:", bold=BOLD, reset=RESET))
         print_rows(rows[:10], "content_preview")
-        print(f"\n{DIM}Mehr: ai-memory list --all · show ID · search \"…\" · forget \"…\" · clear{RESET}")
+        print(tr("\n{dim}More: ai-memory list --all · show ID · search \"…\" · forget \"…\" · clear{reset}",
+                 dim=DIM, reset=RESET))
 
 
 def cmd_list(a):
     rows = all_drawers()
     print_rows(rows if a.all else rows[:20], "content_preview")
     if not a.all and len(rows) > 20:
-        print(f"{DIM}… {len(rows) - 20} weitere (ai-memory list --all){RESET}")
+        print(tr("{dim}… {count} more (ai-memory list --all){reset}", dim=DIM, count=len(rows) - 20, reset=RESET))
 
 
 def cmd_search(a):
@@ -173,7 +179,7 @@ def cmd_show(a):
 
 def cmd_delete(a):
     ids = resolve(a.ids)
-    if a.yes or confirm(f"{len(ids)} Erinnerung(en) endgültig löschen?"):
+    if a.yes or confirm(tr("Delete {count} memories for good?", count=len(ids))):
         delete(ids)
 
 
@@ -181,14 +187,14 @@ def cmd_forget(a):
     res = call("mempalace_search", query=a.query[:250], wing=WING, limit=50, max_distance=FORGET_MAX_DISTANCE)
     rows = res.get("results") or []
     if not rows:
-        return print("Nichts Passendes gefunden.")
-    print(f"{len(rows)} passende Erinnerung(en):")
+        return print(tr("Nothing matching found."))
+    print(tr("{count} matching memories:", count=len(rows)))
     print_rows(rows, "text", numbered=True)
     picked = choose(rows)
     if picked:
         delete([r["drawer_id"] for r in picked])
     else:
-        print("Nichts gelöscht.")
+        print(tr("Nothing deleted."))
 
 
 # ── Stop/start the service (for purge) ────────────────────────
@@ -211,8 +217,8 @@ def service_stop() -> None:
     # bootout returns too early; 113 = "could not find service", any other error says nothing (as in scripts/launchd.sh)
     if not _wait(lambda: _launchctl("print", service) == 113, 30):
         # the bootout may have worked although nobody confirmed it: do not leave the memory switched off
-        sys.exit("MemPalace-Dienst ließ sich nicht stoppen — nichts geändert, " +
-                 ("der Dienst antwortet noch" if service_start() else "aber der Dienst antwortet nicht. Neu einrichten: memory/install.sh"))
+        sys.exit(tr("The MemPalace service could not be stopped — nothing changed, ") +
+                 (tr("the service still answers") if service_start() else tr("but the service does not answer. Set it up again: memory/install.sh")))
 
 
 def service_start() -> bool:
@@ -227,36 +233,41 @@ def cmd_purge(a):
     after ~1000 writes — a VACUUM doesn't remove them (measured 2026-12-03). Hence
     'mempalace repair rebuild-index': rebuilds the palace from the current memories only."""
     backups = sorted(BACKUP_DIR.glob("mempalace-*.tar.gz"))
-    print(f"Baut das Gedächtnis aus allen {len(all_drawers())} aktuellen Erinnerungen neu auf; Reste gelöschter Erinnerungen "
-          "verschwinden dabei. Der Dienst ist dafür kurz aus.")
-    if not confirm("Fortfahren?"):
-        return print("Abgebrochen.")
+    print(tr("Rebuilds the memory from all {count} current memories; remains of deleted ones disappear. The service is "
+             "off briefly for that.",
+             count=len(all_drawers())))
+    if not confirm(tr("Continue?")):
+        return print(tr("Cancelled."))
     drop_backups = bool(backups) and confirm(
-        f"Auch die {len(backups)} alten Backups in ~/Backups löschen? Sie enthalten frühere Stände "
-        "(danach gibt es bis zum nächsten Ops-Lauf kein Backup).", "ja")
+        tr("Also delete the {count} old backups in ~/Backups? They contain earlier states (then there is no backup until "
+           "the next ops run).",
+           count=len(backups)), full=True)
     palace = PALACE_DB.parent
     service_stop()            # until everything is checked: nobody writes in between
     try:
         why, count, archives = rebuild(palace)
     except NoPalace as e:     # starting the service would create an empty palace in its place
-        sys.exit(f"{RED}{e}{RESET}\nDer Dienst bleibt gestoppt.")
+        sys.exit(tr("{red}{e}{reset}\nThe service stays stopped.", red=RED, e=e, reset=RESET))
     except BaseException:
-        print(f"{RED}Abgebrochen, der Zustand ist nicht geprüft: Der Dienst bleibt gestoppt.{RESET} Erst {palace} und "
-              f"{palace}.pre-rebuild-* ansehen, dann starten (memory/install.sh)")
+        print(tr("{red}Interrupted, the state is not checked: the service stays stopped.{reset} First look at {palace} "
+                 "and {palace}.pre-rebuild-*, then start it (memory/install.sh)",
+                 red=RED, reset=RESET, palace=palace))
         raise
     started = service_start()
     if why:
-        sys.exit(f"{RED}Neuaufbau fehlgeschlagen:{RESET} {why}\nDer alte Stand ist da" +
-                 (", der Dienst läuft." if started else f", {RED}der Dienst startet aber nicht{RESET} — Log prüfen"))
+        sys.exit(tr("{red}Rebuild failed:{reset} {why}\nThe old state is there", red=RED, reset=RESET, why=why) +
+                 (tr(", the service is running.") if started else tr(", {red}but the service does not start{reset} — check the log",
+                                                     red=RED, reset=RESET)))
     if not started:
-        sys.exit(f"{RED}Neu aufgebaut, aber der Dienst startet nicht{RESET} — der alte Stand bleibt: {', '.join(map(str, archives))}")
+        sys.exit(tr("{red}Rebuilt, but the service does not start{reset} — the old state is kept: {map}",
+                    red=RED, reset=RESET, map=', '.join(map(str, archives))))
     for arc in archives:                       # old state with all leftovers
         shutil.rmtree(arc)
-    print(f"✓ Neu aufgebaut, Dienst läuft, alle {count} Einträge geprüft; Reste entfernt")
+    print(tr("✓ Rebuilt, service running, all {count} entries checked; remains removed", count=count))
     if drop_backups:
         for b in backups:
             b.unlink()
-        print(f"✓ {len(backups)} Backups gelöscht")
+        print(tr("✓ {count} backups deleted", count=len(backups)))
 
 
 class NoPalace(Exception):
@@ -269,7 +280,7 @@ def rebuild(palace: Path) -> tuple[str, int, list[Path]]:
     try:
         old = snapshot(palace)
     except sqlite3.Error as e:
-        return f"Bestand nicht lesbar ({e})", 0, []
+        return tr("content not readable ({e})", e=e), 0, []
     before = {p.name for p in palace.parent.glob("palace.pre-rebuild-*")}
     archives = lambda: [p for p in sorted(palace.parent.glob("palace.pre-rebuild-*")) if p.name not in before]  # noqa: E731
 
@@ -285,61 +296,63 @@ def rebuild(palace: Path) -> tuple[str, int, list[Path]]:
         if r.returncode or "Rebuild complete" not in r.stdout:
             why = (r.stdout + r.stderr)[-500:] or f"Exit {r.returncode}"
         elif not same(palace):
-            why = "Erinnerungen fehlen oder sind verändert"
+            why = tr("memories are missing or changed")
     except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as e:       # Ctrl-C too: first back to a safe state
         why = f"{type(e).__name__}: {e}"[:300]
     if not why or same(palace):
         return why, len(old), archives()
     good = next((p for p in archives() if same(p)), None)
     if not good:
-        raise NoPalace(f"{why}\nKein vollständiger alter Stand gefunden. Bitte aus ~/Backups zurückspielen.")
+        raise NoPalace(tr("{why}\nNo complete old state found. Please restore from ~/Backups.", why=why))
     try:
         if palace.exists():
             palace.rename(palace.with_name(f"palace.failed-purge-{datetime.now():%Y%m%d%H%M%S}"))
         good.rename(palace)
     except OSError as e:
-        raise NoPalace(f"{why}\nDer alte Stand liegt in {good} und ließ sich nicht zurückbenennen ({e}).") from e
+        raise NoPalace(tr("{why}\nThe old state is in {good} and could not be renamed back ({e}).",
+                          why=why, good=good, e=e)) from e
     return why, len(old), []
 
 
 def cmd_clear(a):
     rows = all_drawers()
     if not rows:
-        return print("Gedächtnis ist schon leer.")
-    if not confirm(f"{RED}ALLE {len(rows)} Erinnerungen löschen?{RESET}", "ja"):
-        return print("Abgebrochen.")
-    backup = Path.home() / "Backups" / f"mempalace-vor-clear-{datetime.now():%Y-%m-%d_%H%M}.tar.gz"
+        return print(tr("The memory is already empty."))
+    if not confirm(tr("{red}Delete ALL {count} memories?{reset}", red=RED, count=len(rows), reset=RESET), full=True):
+        return print(tr("Cancelled."))
+    backup = Path.home() / "Backups" / f"mempalace-before-clear-{datetime.now():%Y-%m-%d_%H%M}.tar.gz"
     backup.parent.mkdir(exist_ok=True)
     with tarfile.open(backup, "w:gz") as tar:   # service keeps running: copy for emergencies, not for rollback
         tar.add(Path.home() / ".mempalace", arcname=".mempalace", filter=lambda t: None if "/locks" in t.name else t)
     print(f"Backup: {backup}")
     delete([d["drawer_id"] for d in rows])
-    print(f"{DIM}Reste bleiben in der Datenbankdatei und im Backup, bis 'ai-memory purge' läuft.{RESET}")
+    print(tr("{dim}Remains stay in the database file and in the backup until you run 'ai-memory purge'.{reset}",
+             dim=DIM, reset=RESET))
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="ai-memory", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd")
-    s = sub.add_parser("list", help="auflisten (neueste zuerst)")
+    s = sub.add_parser("list", help=tr("list them (latest first)"))
     s.add_argument("--all", action="store_true")
     s.set_defaults(fn=cmd_list)
-    s = sub.add_parser("search", help="inhaltlich suchen")
+    s = sub.add_parser("search", help=tr("search the content"))
     s.add_argument("query")
     s.add_argument("--limit", type=int, default=10)
     s.set_defaults(fn=cmd_search)
-    s = sub.add_parser("show", help="vollständig anzeigen")
+    s = sub.add_parser("show", help=tr("show in full"))
     s.add_argument("ids", nargs="+")
     s.set_defaults(fn=cmd_show)
-    s = sub.add_parser("delete", help="gezielt löschen")
+    s = sub.add_parser("delete", help=tr("delete single ones"))
     s.add_argument("ids", nargs="+")
-    s.add_argument("-y", "--yes", action="store_true", help="ohne Rückfrage")
+    s.add_argument("-y", "--yes", action="store_true", help=tr("without asking"))
     s.set_defaults(fn=cmd_delete)
-    s = sub.add_parser("forget", help="alles zu einem Thema löschen (mit Rückfrage)")
+    s = sub.add_parser("forget", help=tr("delete everything about a topic (asks first)"))
     s.add_argument("query")
     s.set_defaults(fn=cmd_forget)
-    s = sub.add_parser("clear", help="alles löschen (mit Backup)")
+    s = sub.add_parser("clear", help=tr("delete everything (with a backup)"))
     s.set_defaults(fn=cmd_clear)
-    s = sub.add_parser("purge", help="Reste gelöschter Erinnerungen endgültig entfernen")
+    s = sub.add_parser("purge", help=tr("remove the remains of deleted memories for good"))
     s.set_defaults(fn=cmd_purge)
     return p
 

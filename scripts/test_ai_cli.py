@@ -9,6 +9,7 @@ import argparse
 import contextlib
 import io
 import os
+import re
 import shlex
 import sys
 import unittest
@@ -176,16 +177,23 @@ class TestCompletion(unittest.TestCase):
                          "neu erzeugen: python3 scripts/ai.py completion zsh > scripts/completion/ai.zsh")
 
 
-TRANSLATED_FILES = ("scripts/ai.py", "ops/ops.py", "ops/cli_spec.py", "ops/agents/versions.py")
+SOURCES = [p for d in ("scripts", "ops", "memory") for p in (REPO / d).rglob("*") if p.suffix in (".py", ".sh") and not p.name.startswith("test_")]
+SHELL_TEXT = re.compile(r'''\b(?:t|stop) "((?:[^"\\]|\\.)*)"|tr\("((?:[^"\\]|\\.)*)"''')
 
 
 def marked_texts() -> list[str]:
-    """Every literal in _("…") or N_("…") in the translated files — the same rule gettext's xgettext uses."""
+    """Every literal in _("…"), tr("…") or N_("…") in the translated files — the same rule gettext's xgettext uses."""
     import ast
     seen: list[str] = []
-    for f in TRANSLATED_FILES:
-        for node in ast.walk(ast.parse((REPO / f).read_text())):
-            if (isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("_", "N_") and node.args
+    for f in SOURCES:
+        text = f.read_text()
+        if f.suffix == ".sh":
+            if "i18n.sh" in text and f.name != "i18n.sh":
+                code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+                seen += [t for a, b in SHELL_TEXT.findall(code) if (t := (a or b).replace('\\"', '"')) not in seen and t != "$@"]
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if (isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("_", "N_", "tr") and node.args
                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
                 if node.args[0].value not in seen:
                     seen.append(node.args[0].value)
@@ -219,6 +227,22 @@ class TestI18n(unittest.TestCase):
         for en, de in i18n.catalog("de").items():
             with self.subTest(text=en[:40]):
                 self.assertEqual(fields(en), fields(de))
+                percent = lambda s: re.findall(r"%[-.\d]*[sdfg]", s)  # noqa: E731
+                self.assertEqual(percent(en), percent(de))      # logging fills them in by position
+
+    def test_every_call_fills_in_exactly_its_placeholders(self):
+        import ast
+        import string
+        for f in SOURCES:
+            if f.suffix != ".py":
+                continue
+            for node in ast.walk(ast.parse(f.read_text())):
+                if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "tr" and node.args and isinstance(node.args[0], ast.Constant):
+                    given = {k.arg for k in node.keywords}
+                    wanted = {n for _l, n, _s, _c in string.Formatter().parse(node.args[0].value) if n} if given else set()
+                    with self.subTest(file=f.name, line=node.lineno):
+                        self.assertEqual(given, wanted)
+                        self.assertTrue(given or not re.search(r"\{[a-z_0-9]+[}:!]", node.args[0].value), "placeholder without a value")
 
     def test_language_choice(self):
         self.assertEqual(i18n.lang(), "en", "Standard ist Englisch")

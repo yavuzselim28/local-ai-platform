@@ -7,15 +7,18 @@ from __future__ import annotations
 import json
 import time
 
+from i18n import tr
+
 MIN_CHARS = 3000          # never report a loop below this
 CHECK_EVERY = 400         # check interval in characters (used by the server)
 BLOCK = 300               # length of the trailing block for verbatim repetition
-BLOCK_WINDOW = 10_000     # … gesucht in den letzten N Zeichen
+BLOCK_WINDOW = 10_000     # … searched in the last N characters
 BLOCK_REPEATS = 4
 LINE_WINDOW = 150         # last N non-empty lines …
 MIN_UNIQUE_RATIO = 0.30   # … at least this share of them distinct
 
-LOOP_NOTE = "\n\n> ⚠️ *Antwort automatisch beendet: Das Modell hat sich wiederholt. Frag gezielter nach einem Teil weiter.*"
+LOOP_NOTE = tr("\n\n> ⚠️ *Answer ended automatically: the model was repeating itself. Ask about a specific part to "
+               "continue.*")
 
 
 def detect_loop(text: str) -> str | None:
@@ -27,12 +30,12 @@ def detect_loop(text: str) -> str | None:
         return None
     block = text[-BLOCK:]
     if block.strip() and text[-BLOCK_WINDOW:].count(block) >= BLOCK_REPEATS:
-        return "Block wiederholt sich"
+        return tr("a block repeats")
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()][-LINE_WINDOW:]
     if len(lines) >= LINE_WINDOW:
         ratio = len(set(lines)) / len(lines)
         if ratio < MIN_UNIQUE_RATIO:
-            return f"nur {ratio:.0%} verschiedene Zeilen"
+            return tr("only {ratio:.0%} distinct lines", ratio=ratio)
     return None
 
 

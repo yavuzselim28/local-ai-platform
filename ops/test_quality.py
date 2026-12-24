@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+os.environ["AI_LANG"] = "de"   # this way the translations are checked as well
 from agents import quality as gate, quality_models as models, quality_watch as live
 
 SHA = "a" * 40
@@ -466,7 +467,7 @@ class LocalReviewTests(unittest.TestCase):
 
     def test_nine_parts_with_every_kind_of_failure(self):
         def answer(prompt, n):
-            if "FILE f2.py" in prompt and len(prompt) > 6500 and "Fortsetzung" not in prompt:
+            if "FILE f2.py" in prompt and len(prompt) > 6500 and "continued" not in prompt:
                 return models.Truncated("Antwort abgeschnitten")
             if "f3.py" in prompt:
                 return ValueError("Antwort ohne Inhalt")
@@ -572,7 +573,7 @@ class LocalReviewTests(unittest.TestCase):
         text = "FILE big.py\n" + "".join(f"@@ -{i} +{i} @@\n" + f"+{i}\n" * 900 for i in range(5)) + "+" + "y" * 25000 + "\n"
         parts = models.split("kurz: ausgenommen\n" + text + "FILE small.py\n+z\n", 5000)
         self.assertTrue(all("big.py" in t.split("\n", 1)[0] for w, t in parts if w.startswith("big.py")))
-        body = "".join(t if "Fortsetzung" not in t.split("\n", 1)[0] else t.split("\n", 1)[1] for _, t in parts)
+        body = "".join(t if "continued" not in t.split("\n", 1)[0] else t.split("\n", 1)[1] for _, t in parts)
         self.assertEqual(body, "kurz: ausgenommen\n" + text + "FILE small.py\n+z\n")
 
     def test_answers_of_the_gateway(self):

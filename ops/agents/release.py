@@ -24,6 +24,7 @@ import re
 
 from lib import (ARGO_APPS, FAIL, INFO, OK, REPO_DIR, WARN, WEBUI_APP, WEBUI_NS, WEBUI_URL, argo_app, argo_refresh, git,
                  http_json, load_state, log_change, run, save_state, version_kind)
+from i18n import tr  # noqa: E402
 from agents.health import _image_tag
 from agents.quality import approved
 
@@ -91,37 +92,40 @@ class ReleaseSync:
         """Tag to run, "" if there is nothing usable (reason is in the report)."""
         rc, out = git("fetch", "--quiet", "--tags", "origin")
         if rc != 0:   # offline, or a known tag now points elsewhere: git refuses to replace it
-            self.r.add(NAME, "Abruf", WARN, f"git fetch fehlgeschlagen: {out[-150:]}")
+            self.r.add(NAME, tr("Fetch"), WARN, tr("git fetch failed: {out}", out=out[-150:]))
             return ""
         tag = newest(git("tag", "--list")[1].split())
         if not tag:
-            self.r.add(NAME, "Version", INFO, "noch kein Release (Tag vX.Y.Z) vorhanden")
+            self.r.add(NAME, "Version", INFO, tr("no release (tag vX.Y.Z) yet"))
             return ""
         rc, sha = git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
         pins = versions_at(sha) if rc == 0 else {}
         if not pins:
-            self.r.add(NAME, "Version", WARN, f"{tag} enthält keine versions.json — nichts geändert")
+            self.r.add(NAME, "Version", WARN, tr("{tag} contains no versions.json — nothing changed", tag=tag))
             return ""
         if pins.get("open-webui") != webui_at(sha):
-            self.r.add(NAME, "Version", FAIL, f"{tag} ist widersprüchlich: Open WebUI {pins.get('open-webui')} in "
-                       f"versions.json, {webui_at(sha)} im Chart — nichts geändert")
+            self.r.add(NAME, "Version", FAIL, tr("{tag} contradicts itself: Open WebUI {open_webui} in versions.json, "
+                                                 "{webui_at} in the chart — nothing changed",
+                                                 tag=tag, open_webui=pins.get('open-webui'), webui_at=webui_at(sha)))
             return ""
         if load_state(STATE).get("failed") == tag and not self.retry_failed:
-            self.r.add(NAME, "Version", WARN, f"{tag} ist beim letzten Versuch gescheitert — wartet auf ein neueres "
-                       "Release (von Hand erneut: ops patch)")
+            self.r.add(NAME, "Version", WARN, tr("{tag} failed at the last attempt — waiting for a newer release (again "
+                                                 "by hand: ops patch)",
+                                                 tag=tag))
             return ""
         if git("status", "--porcelain", "--untracked-files=no")[1]:
-            self.r.add(NAME, "Repo", WARN, "uncommittete Änderungen — nichts geändert")
+            self.r.add(NAME, "Repo", WARN, tr("uncommitted changes — nothing changed"))
             return ""
         # ArgoCD resolves the remote tag. A local-only tag or a deleted remote must not qualify.
         remote_rc, refs = git("ls-remote", "--tags", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
         remote = {ref: oid for oid, ref in (line.split() for line in refs.splitlines())} if not remote_rc else {}
         if remote.get(f"refs/tags/{tag}^{{}}", remote.get(f"refs/tags/{tag}")) != sha:
-            self.r.add(NAME, "Quality Gate", FAIL, f"{tag} stimmt nicht mit origin überein")
+            self.r.add(NAME, "Quality Gate", FAIL, tr("{tag} does not match origin", tag=tag))
             return ""
         if not approved(sha):
-            self.r.add(NAME, "Quality Gate", FAIL, f"{tag} ({sha[:12]}) nicht freigegeben. Auf dem Dev-Mac den "
-                       "Commit mit ai quality --release prüfen.")
+            self.r.add(NAME, "Quality Gate", FAIL, tr("{tag} ({sha}) not approved. Review the commit on the dev Mac with "
+                                                     "ai quality --release.",
+                                                     tag=tag, sha=sha[:12]))
             return ""
         self.commit, self.pins = sha, pins
         return tag
@@ -131,10 +135,10 @@ class ReleaseSync:
         commit = self.commit
         ok, detail = set_argo_revision(commit)
         if ok and self.agent.wait(lambda: apps_ready(commit, webui), HEALTHY_S, 5):
-            self.r.add(NAME, "ArgoCD-Apps", OK, f"{previous} → {tag}, synchron und gesund (Backup: {self.backup.name})")
+            self.r.add(NAME, tr("ArgoCD apps"), OK, tr("{previous} → {tag}, in sync and healthy (backup: {name})", previous=previous, tag=tag, name=self.backup.name))
             return True
-        self.r.add(NAME, "ArgoCD-Apps", FAIL, f"{tag} nicht gesund {detail if not ok else ''}".strip()
-                   + f". DB-Backup: {self.backup}")
+        self.r.add(NAME, tr("ArgoCD apps"), FAIL, tr("{tag} not healthy {detail}", tag=tag, detail=detail if not ok else '').strip()
+                   + tr(". Database backup: {backup}", backup=self.backup))
         return False
 
     def _apps_back(self, previous: str, webui: str, migrated: bool) -> None:
@@ -151,49 +155,55 @@ class ReleaseSync:
         if migrated:
             restored, why = self.agent.webui_db_back(webui_back, webui, self.pins["open-webui"], self.backup,
                                                            self.rollout, started) \
-                if ok else (False, "ArgoCD ließ sich nicht zurückstellen")
-            self.r.add(NAME, "Datenbank", WARN if restored else FAIL, why if restored else
-                       f"Rückspielen nicht bestätigt: {why} — Backup: {self.backup}")
+                if ok else (False, tr("ArgoCD could not be switched back"))
+            self.r.add(NAME, tr("Database"), WARN if restored else FAIL, why if restored else
+                       tr("restore not confirmed: {why} — backup: {backup}", why=why, backup=self.backup))
         ok = ok and self.agent.wait(back, 600, 5)
         self.r.add(NAME, "Rollback", WARN if ok and restored else FAIL,
-                   f"ArgoCD-Rollback auf {previous} ({self.before[:12]}) NICHT bestätigt — bitte prüfen. {detail}" if not ok else
-                   f"ArgoCD zurück auf {previous} ({self.before[:12]})" + ("" if restored else ", Datenbank aber NICHT bestätigt — bitte prüfen"))
+                   tr("ArgoCD rollback to {previous} ({before}) NOT confirmed — please check. {detail}",
+                      previous=previous, before=self.before[:12], detail=detail) if not ok else
+                   tr("ArgoCD back to {previous} ({before})", previous=previous, before=self.before[:12]) + ("" if restored else tr(", but the database is NOT confirmed — please check")))
 
     def run(self) -> None:
         tag = self.target()
         if not tag:
             return
         if not self.agent.k8s_ready():
-            return self.r.add("Kubernetes", "API", INFO, "nicht bereit — Release-Abgleich übersprungen")
+            return self.r.add("Kubernetes", "API", INFO, tr("not ready — release sync skipped"))
         pins, previous = self.pins, argo_revision()
         if not previous:
-            return self.r.add(NAME, "ArgoCD-Apps", FAIL, "root-Application fehlt (argocd/bootstrap.sh)")
+            return self.r.add(NAME, tr("ArgoCD apps"), FAIL, tr("root application is missing (argocd/bootstrap.sh)"))
         current = _image_tag(WEBUI_NS, WEBUI_APP)
         if version_kind(pins["open-webui"], current):   # its database may already be migrated: never go back
-            return self.r.add(NAME, "Version", WARN, f"Open WebUI {current or '?'} ist neuer als in {tag} "
-                              f"({pins['open-webui']}) — wartet auf ein neueres Release")
+            return self.r.add(NAME, "Version", WARN, tr("Open WebUI {current} is newer than in {tag} ({open_webui}) — "
+                                                     "waiting for a newer release",
+                                                     current=current or '?', tag=tag, open_webui=pins['open-webui']))
         moved = previous != self.commit
         if not moved and not self.dry_run and not self.agent.wait(lambda: apps_ready(self.commit, pins["open-webui"]), 120, 5):
-            return self.r.add(NAME, "ArgoCD-Apps", WARN, f"laufen nicht vollständig auf {tag} ({self.commit[:12]}) — "
-                              "nichts geändert, bitte prüfen: ops status")
+            return self.r.add(NAME, tr("ArgoCD apps"), WARN, tr("not completely running on {tag} ({commit}) — nothing changed, "
+                                                     "please check: ops status",
+                                                     tag=tag, commit=self.commit[:12]))
         if moved:
-            self.agent.act(f"ArgoCD-Apps {previous} → {tag} (DB-Backup, Prüfung, bei Fehler zurück)")
+            self.agent.act(tr("ArgoCD apps {previous} → {tag} (database backup, check, back on failure)",
+                              previous=previous, tag=tag))
         switched = moved and not self.dry_run
         if switched:
             self.before, self.rollout = argo_app("root").get("revision", ""), self.agent.webui_rollout()
             # without a common healthy commit there is nothing a rollback could go back to
             if not self.before or not self.rollout or not self.agent.wait(lambda: apps_ready(self.before, current), 120, 5):
-                return self.r.add(NAME, "ArgoCD-Apps", WARN, "Ausgangsstand nicht bestätigt (alle Apps synchron und gesund auf "
-                                  f"demselben Commit, Open WebUI {current} erreichbar) — nichts geändert, bitte prüfen: ops status")
+                return self.r.add(NAME, tr("ArgoCD apps"), WARN, tr("starting state not confirmed (all apps in sync and healthy on the "
+                                                     "same commit, Open WebUI {current} reachable) — nothing changed, "
+                                                     "please check: ops status",
+                                                     current=current))
             self.backup = self.agent.backup_webui_db()
             if not self.backup:   # nothing changed yet, so the next run may try again
-                return self.r.add(NAME, "Backup", FAIL, "DB-Backup fehlgeschlagen — nichts geändert")
+                return self.r.add(NAME, "Backup", FAIL, tr("database backup failed — nothing changed"))
             save_state(STATE, {"failed": tag})
         try:
             if not switched or self._apps(tag, previous, pins["open-webui"]):
                 self.agent.pinned_components(pins)
         except Exception as e:           # whatever it is: the way back must not be skipped
-            self.r.add(NAME, "Ablauf", FAIL, f"unerwarteter Fehler: {type(e).__name__}: {str(e)[:200]}")
+            self.r.add(NAME, tr("Flow"), FAIL, tr("unexpected error: {type}: {e}", type=type(e).__name__, e=str(e)[:200]))
         if self.dry_run:
             return
         if self._failed():
@@ -201,23 +211,24 @@ class ReleaseSync:
                 try:
                     self._apps_back(previous, current, migrated=pins["open-webui"] != current)
                 except Exception as e:
-                    self.r.add(NAME, "Rollback", FAIL, f"abgebrochen ({type(e).__name__}: {str(e)[:200]}) — bitte prüfen. "
-                               f"DB-Backup: {self.backup}")
+                    self.r.add(NAME, "Rollback", FAIL, tr("stopped ({type}: {e}) — please check. Database backup: {backup}",
+                                                     type=type(e).__name__, e=str(e)[:200], backup=self.backup))
             else:
                 save_state(STATE, {"failed": tag})
-            log_change(NAME, previous, tag, "auto", "fehlgeschlagen",
+            log_change(NAME, previous, tag, "auto", "failed",
                        "; ".join(c.message for c in self.r.checks if c.level == FAIL))
             return
         if git("rev-parse", "HEAD")[1] != self.commit:
             rc, out = git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", self.commit)
             if rc != 0:
-                why = f"git checkout {tag} fehlgeschlagen: {out[-150:]}"
+                why = tr("git checkout {tag} failed: {out}", tag=tag, out=out[-150:])
                 save_state(STATE, {})    # the next run tries it again
-                log_change(NAME, previous, tag, "auto", "unvollständig", f"Cluster auf {tag}, Skripte und Gateway noch nicht: {why}")
-                return self.r.add(NAME, "Repo", FAIL, f"{why}. Der Cluster läuft auf {tag}, Skripte und Gateway noch auf dem "
-                                  "alten Stand; der nächste Lauf holt es nach")
+                log_change(NAME, previous, tag, "auto", "incomplete", tr("cluster on {tag}, scripts and gateway not yet: {why}", tag=tag, why=why))
+                return self.r.add(NAME, "Repo", FAIL, tr("{why}. The cluster runs on {tag}, scripts and gateway are still on "
+                                                     "the old state; the next run catches up",
+                                                     why=why, tag=tag))
             switched = True
         if switched:   # also when the checkout already was on that commit
-            log_change(NAME, previous, tag, "auto", "ok", "Skripte und Gateway: aktiv nach dem nächsten ai start")
+            log_change(NAME, previous, tag, "auto", "ok", tr("scripts and gateway: active after the next ai start"))
         save_state(STATE, {})
-        self.r.add(NAME, "Version", OK, f"auf {tag}")
+        self.r.add(NAME, "Version", OK, tr("on {tag}", tag=tag))

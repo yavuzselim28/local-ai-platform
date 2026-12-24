@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
-"""Ops-Koordinator: ruft die Agenten auf und lässt den Reporter zusammenfassen.
+"""Ops coordinator: calls the agents and lets the reporter sum up.
 
-  python3 ops/ops.py [status]            # Überblick: Zeitpläne, letzte Läufe, neuester Bericht (Alias: ops-status)
-  python3 ops/ops.py report              # Bericht + was die Agenten seit deinem letzten Blick getan haben (ai-report)
-  python3 ops/ops.py report --changes    # Änderungshistorie: was wurde wann warum aktualisiert (--days N)
-  python3 ops/ops.py approve             # vorgemerkte Neben-/Hauptversionen ansehen und mit y/n freigeben (--yes: alle)
-  python3 ops/ops.py health              # Zustand + verfügbare Updates prüfen, Bericht + Benachrichtigung
-  python3 ops/ops.py health --no-ai      # ohne KI-Zusammenfassung
-  python3 ops/ops.py health --quiet      # ohne macOS-Benachrichtigung (nur Bericht)
-  python3 ops/ops.py patch               # alles aktualisieren: Brew (inkl. Docker Desktop), Open WebUI, ArgoCD,
-                                         # ingress-nginx, mlx-lm, MemPalace — danach Health-Check
-  python3 ops/ops.py patch --dry-run     # nur anzeigen, was passieren würde
-  python3 ops/ops.py admin-key           # Open-WebUI-Admin-Schlüssel aus der Zwischenablage prüfen und hinterlegen
-  python3 ops/ops.py rotate              # Gateway-Schlüssel sofort rotieren, ohne Ausfall (sonst alle 90 Tage im
-                                         # Patch-Lauf; --dry-run prüft nur die Voraussetzungen)
-  … --auto                               # (launchd) nur laufen, wenn seit dem letzten Termin noch keiner lief
+  python3 ops/ops.py [status]            # overview: schedules, last runs, latest report (alias: ops-status)
+  python3 ops/ops.py report              # report + what the agents did since you last looked (ai-report)
+  python3 ops/ops.py report --changes    # change history: what was updated when and why (--days N)
+  python3 ops/ops.py approve             # look at queued minor/major versions and approve them with y/n (--yes: all)
+  python3 ops/ops.py health              # check state + available updates, report + notification
+  python3 ops/ops.py health --no-ai      # without the AI summary
+  python3 ops/ops.py health --quiet      # without a macOS notification (report only)
+  python3 ops/ops.py patch               # update everything: Brew (incl. Docker Desktop), Open WebUI, ArgoCD,
+                                         # ingress-nginx, mlx-lm, MemPalace — then a health check
+  python3 ops/ops.py patch --dry-run     # only show what would happen
+  python3 ops/ops.py admin-key           # check the Open WebUI admin key on the clipboard and store it
+  python3 ops/ops.py rotate              # rotate the gateway key now, without downtime (otherwise every 90 days in the
+                                         # patch run; --dry-run only checks the requirements)
+  … --auto                               # (launchd) only run if there was no run since the last scheduled time
 
-launchd startet den Lauf täglich (dev 9:30, weitere Cluster 10:30) UND bei jeder Anmeldung, jeweils mit --auto: so werden Läufe
-nachgeholt, die verpasst wurden, weil der Mac ausgeschaltet war — ohne doppelt zu laufen.
+launchd starts the run daily (dev 9:30, other clusters 10:30) AND at every login, always with --auto: this catches up runs
+that were missed because the Mac was off — without running twice.
 
-Berichte: ops/reports/ (latest.md = neuester). Zustand: ops/state/. Beides nicht im Git.
-Exit-Code: 0 ok/info, 1 Warnung, 2 Fehler, 3 abgestürzt (Crash-Bericht in reports/).
+Reports: ops/reports/ (latest.md = latest). State: ops/state/. Neither is in git.
+Exit code: 0 ok/info, 1 warning, 2 error, 3 crashed (crash report in reports/).
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ from agents.rotate import run_rotation        # noqa: E402
 from agents.scout import run_scout            # noqa: E402
 from cli_spec import COMMANDS, GROUPS         # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
-from i18n import _, lang                     # noqa: E402
+from i18n import _, lang, tr                 # noqa: E402
 from settings import updates as update_channel  # noqa: E402
 
 
@@ -160,7 +160,7 @@ def main() -> int:
         ok, msg = store_admin_key()
         print(("✅ " if ok else "❌ ") + msg)
         if ok:
-            print("   Prüfen: ops rotate --dry-run · auch in Passwörter aktualisieren")
+            print(tr("   Check: ops rotate --dry-run · also update it in Passwords"))
         return 0 if ok else 1
 
     mode = "daily"
@@ -169,8 +169,9 @@ def main() -> int:
         last = load_state("lastrun").get(mode)
         due, slot = is_due(schedule(mode), last, datetime.now())
         if not due:
-            print(f"{time.strftime('%d.%m. %H:%M')} {mode}: Termin {slot:%d.%m. %H:%M} schon erledigt "
-                  f"(letzter Lauf {datetime.fromtimestamp(last):%d.%m. %H:%M}) — nichts nachzuholen")
+            print(tr("{now} {mode}: run of {slot:%Y-%m-%d %H:%M} already done (last run {last:%Y-%m-%d %H:%M}) — nothing "
+                     "to catch up",
+                     now=time.strftime('%d.%m. %H:%M'), mode=mode, slot=slot, last=datetime.fromtimestamp(last)))
             return 0
         wait = HOST_WAIT_S
     else:
@@ -201,7 +202,7 @@ def main() -> int:
             save_state("lastrun", {**load_state("lastrun"), mode: time.time()})
 
     print(open(path).read())
-    print(f"\nBericht: {path}")
+    print(tr("\nReport: {path}", path=path))
     return 2 if level == FAIL else 1 if level == WARN else 0
 
 
@@ -209,46 +210,45 @@ def approve(a) -> int:
     """Human in the loop: show queued minor/major versions and apply them with y/n."""
     pending = pending_approvals()
     if not pending:
-        print("Keine Updates warten auf Freigabe. ✅")
+        print(tr("No updates are waiting for approval. ✅"))
         return 0
     interactive = sys.stdin.isatty() and not a.yes
-    agent = PatchAgent("freigabe", dry_run=a.dry_run)
+    agent = PatchAgent("approve", dry_run=a.dry_run)
     chosen = []
     for name, item in pending.items():
         ass = item.get("assessment") or {}
-        flags = " · ".join(x for x, on in (("🔒 Sicherheitsupdate", ass.get("security")),
-                                            ("⚠️ Breaking Changes", ass.get("breaking"))) if on)
-        print(f"\n\033[1m{name}: {item['current']} → {item['target']}\033[0m "
-              f"({'Hauptversion' if item.get('kind') == 'major' else 'Nebenversion'}, vorgemerkt seit "
-              f"{item.get('since', '?')[:16].replace('T', ' ')})")
-        print(f"  Warum nicht automatisch: {item.get('reason', '?')}")
+        flags = " · ".join(x for x, on in ((tr("🔒 security update"), ass.get("security")),
+                                            (tr("⚠️ breaking changes"), ass.get("breaking"))) if on)
+        print(tr("\n[1m{name}: {current} → {target}[0m ({state}, queued since {since})",
+                 name=name, current=item['current'], target=item['target'], state=tr("major version") if item.get('kind') == 'major' else tr("minor version"), since=item.get('since', '?')[:16].replace('T', ' ')))
+        print(tr("  Why not automatically: {reason}", reason=item.get('reason', '?')))
         if item.get("summary") and item["summary"] not in item.get("reason", ""):
             print(f"  Scout ({ass.get('source', '?')}): {item['summary']}")
         if flags:
             print(f"  {flags}")
-        print("  Sicherheitsnetz: bei Fehler automatischer Rollback auf die alte Version.")
+        print(tr("  Safety net: automatic rollback to the old version if it fails."))
         if a.yes:
             chosen.append(name)
         elif interactive:
-            if input("  Einspielen? [y/N] ").strip().lower() in ("y", "j", "ja", "yes"):
+            if input(tr("  Install? [y/N] ")).strip().lower() in ("y", "j", "ja", "yes"):
                 chosen.append(name)
             else:
-                print("  → bleibt vorgemerkt")
+                print(tr("  → stays queued"))
     if not chosen:
         if not interactive and not a.yes:
-            print("\nFreigeben: ops approve (im Terminal) oder ops approve --yes")
+            print(tr("\nTo approve: ops approve (in a terminal) or ops approve --yes"))
         return 0
     with Lock(HOST_LOCK), Lock():
         for name in chosen:
-            print(f"\n{name}: wird eingespielt …", flush=True)
+            print(tr("\n{name}: installing …", name=name), flush=True)
             agent.approve(name)
         results = [agent.r]
         if not a.dry_run:
             results.append(run_health(with_updates=False))
-        path = report(results, use_ai=not a.no_ai, send_notification=False, name="freigabe")
+        path = report(results, use_ai=not a.no_ai, send_notification=False, name="approve")
     for c in agent.r.checks:
         print(f"  {c.name}: {c.message}")
-    print(f"\nBericht: {path}")
+    print(tr("\nReport: {path}", path=path))
     level = max((r.level for r in results), key=LEVEL_ORDER.get)
     return 2 if level == FAIL else 1 if level == WARN else 0
 
@@ -259,10 +259,9 @@ EXIT_CRASH = 3
 def crash_report(argv: list[str]) -> str:
     """Write a report even on a crash — otherwise latest.md silently shows the old state."""
     stamp = time.strftime("%Y-%m-%d_%H%M")
-    md = (f"# Ops-Bericht {time.strftime('%d.%m.%Y %H:%M')} — 💥 ABGESTÜRZT\n\n"
-          f"Befehl: `ops {' '.join(argv)}`\n\n"
-          "Der Lauf ist abgebrochen, bevor ein normaler Bericht entstehen konnte.\n\n"
-          f"```\n{traceback.format_exc()}```\n")
+    md = (tr("# Ops report {now} — 💥 CRASHED\n\nCommand: `ops {argv}`\n\nThe run ended before a normal report could be "
+             "written.\n\n```\n{trace}```\n",
+             now=time.strftime('%d.%m.%Y %H:%M'), argv=' '.join(argv), trace=traceback.format_exc()))
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     path = REPORT_DIR / f"{stamp}-crash.md"
     path.write_text(md)
@@ -277,9 +276,9 @@ if __name__ == "__main__":
         traceback.print_exc()
         try:
             path = crash_report(sys.argv[1:])
-            print(f"\nCrash-Bericht: {path}")
+            print(tr("\nCrash report: {path}", path=path))
             if "--quiet" not in sys.argv:
-                notify(f"Ops-Team {ENVIRONMENT.name}", "Lauf abgestürzt — siehe ops status", "💥 Absturz")
+                notify(tr("Ops team {name}", name=ENVIRONMENT.name), tr("Run crashed — see ops status"), tr("💥 Crash"))
         except Exception:  # noqa: BLE001 — the crash report itself must not crash again
             traceback.print_exc()
         sys.exit(EXIT_CRASH)

@@ -28,6 +28,7 @@ DIM, RESET, BOLD, CYAN, GREEN, YELLOW = "\033[2m", "\033[0m", "\033[1m", "\033[3
 
 from gateway import config  # noqa: E402
 from gateway.config import GATEWAY_URL as GATEWAY  # noqa: E402
+from i18n import tr  # noqa: E402
 MODELS = {  # sampling is set by the gateway (vendor recommendations + loop protection)
     "daily": {"model": "qwen-daily", "color": CYAN},
     "coder": {"model": "qwen-coder", "color": GREEN},
@@ -98,15 +99,15 @@ def main():
 
     health = gateway_health()
     if not health:
-        sys.exit("Gateway (:8083) läuft nicht — starte mit: ai-start (oder ai-qwen-mlx)")
+        sys.exit(tr("Gateway (:8083) is not running — start it with: ai-start (or ai-qwen-mlx)"))
     online = {name: m["model"] for name, m in MODELS.items()}
 
     sys_msg = [{"role": "system", "content": a.system}] if a.system else []
     messages, mode, last, show_think = list(sys_msg), "auto", None, a.show_think
 
     print(f"{BOLD}ai-chat{RESET}  (auto-routing)")
-    status = {"daily": "bereit" if health.get("daily") else f"{YELLOW}offline{RESET}",
-              "coder": health.get("coder_state") or ("bereit" if health.get("coder") else "startet bei Bedarf")}
+    status = {"daily": tr("ready") if health.get("daily") else f"{YELLOW}offline{RESET}",
+              "coder": health.get("coder_state") or (tr("ready") if health.get("coder") else tr("starts on demand"))}
     for name, m in MODELS.items():
         print(f"  {m['color']}{name:5}{RESET} {status[name]}")
     print(f"{DIM}/code, /chat, /mode auto|code|chat, /think, /reset, /exit{RESET}\n")
@@ -152,7 +153,7 @@ def main():
         messages.append({"role": "user", "content": user})
         try:
             if target == "coder" and not (gateway_health() or {}).get("coder"):
-                print(f"{DIM}(Coder wird geladen — erste Antwort dauert etwas länger …){RESET} ", end="", flush=True)
+                print(tr("{dim}(loading the coder — the first answer takes a bit longer …){reset} ", dim=DIM, reset=RESET), end="", flush=True)
             answer = stream(online[target], messages, show_think)
         except KeyboardInterrupt:
             print("\n(interrupted)")

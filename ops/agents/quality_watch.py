@@ -11,8 +11,12 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from i18n import tr  # noqa: E402
 LINE = re.compile(r"(\d\d):(\d\d):(\d\d) (.*)")
-DONE = re.compile(r"(\w+) prüft .*: fertig nach (\d+) s")
+# the log may still have entries in the other language
+DONE = re.compile(r"(\w+) (?:reviews|prüft) .*: (?:done after|fertig nach) (\d+) s")
+REVIEWERS = re.compile(r"(?:Reviewers|Prüfer): (.*)")
 GUESS = {"Offline-Tests": 60, "Codex": 20, "Claude": 30}      # seconds, until there is an earlier run
 LOST_S = 1200        # longer than any step may take: the review was killed
 
@@ -27,9 +31,9 @@ def usual(lines):
     """{step: seconds it took last time}"""
     known, tests = {}, None
     for at, text in filter(None, map(seconds, lines)):
-        if text.startswith("Offline-Tests laufen"):
+        if re.match("Offline-Tests (running|laufen)", text):
             tests = at
-        elif text.startswith("Offline-Tests bestanden") and tests is not None:
+        elif re.match("Offline-Tests (passed|bestanden)", text) and tests is not None:
             known["Offline-Tests"], tests = (at - tests) % 86400, None
         elif m := DONE.match(text):
             known[m[1]] = int(m[2])
@@ -43,13 +47,13 @@ def percent(lines, elapsed):
     start = max((n for n, line in enumerate(lines) if " ── " in line), default=0)
     run = [text for _, text in filter(None, map(seconds, lines[start:]))]
     name = run[-1].split()[0]
-    parts = max((int(m[1]) for text in run if (m := re.search(r"Teil \d+ von (\d+)", text))), default=1)
-    reviewers = next((text.removeprefix("Prüfer: ").split(", ") for text in run if text.startswith("Prüfer: ")), ["Codex", "Claude"])
+    parts = max((int(m[1]) for text in run if (m := re.search(r"(?:part|Teil) \d+ (?:of|von) (\d+)", text))), default=1)
+    reviewers = next((m[1].split(", ") for text in run if (m := REVIEWERS.match(text))), ["Codex", "Claude"])
     plan = {"Offline-Tests": 1, **dict.fromkeys(reviewers, parts)} if "Release" in run[0] else {name: parts}
     if name not in plan or name == "Qwen":              # the number of its parts can change on the way
         return None
     known = {**GUESS, **usual(lines)}
-    done = sum(known[text.split()[0]] for text in run if text.split()[0] in plan and re.search("bestanden|fertig nach|schon geprüft", text))
+    done = sum(known[text.split()[0]] for text in run if text.split()[0] in plan and re.search("passed|done after|already reviewed|bestanden|fertig nach|schon geprüft", text))
     return min(99, int(100 * (done + min(elapsed, known[name] * 0.95)) / max(1, sum(known[n] * k for n, k in plan.items()))))
 
 
@@ -57,14 +61,14 @@ def status(lines, now, age=0):
     """The line below the log. now: second of the day; age: seconds since the last entry, the log itself has no date."""
     last = next(filter(None, map(seconds, reversed(lines))), None)
     if not last or not last[1].endswith("…"):
-        return "Warte auf die nächste Prüfung (Strg+C beendet die Anzeige)"
+        return tr("Waiting for the next review (Ctrl+C ends the view)")
     elapsed = int(now - last[0]) % 86400
     if max(elapsed, age) > LOST_S:
-        return "Keine Meldung mehr, die Prüfung wurde vermutlich beendet"
+        return tr("No more messages, the review was probably ended")
     done = percent(lines, elapsed)
     if done is None:
         return f"{elapsed} s"
-    return f"[{'█' * (done // 5)}{'░' * (20 - done // 5)}] ca. {done} % · {last[1].split()[0]} seit {elapsed} s"
+    return tr("[{value}{value2}] about {done} % · {last} for {elapsed} s", value='█' * (done // 5), value2='░' * (20 - done // 5), done=done, last=last[1].split()[0], elapsed=elapsed)
 
 
 def watch(store):
@@ -74,7 +78,7 @@ def watch(store):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            print("Die Anzeige läuft schon in einem anderen Fenster.")
+            print(tr("The view is already open in another window."))
             return 0
         with contextlib.suppress(KeyboardInterrupt):
             while True:
@@ -86,7 +90,7 @@ def watch(store):
                 if len(lines) < shown:                  # the log was started anew
                     shown = 0
                 for line in lines[shown:]:
-                    print(f"\r\033[K{line}" + ("\a" if re.search(r"^\S+ (Fertig|Abgebrochen)", line) else ""))
+                    print(f"\r\033[K{line}" + ("\a" if re.search(r"^\S+ (Done|Stopped|Fertig|Abgebrochen)", line) else ""))
                 shown, t = len(lines), time.localtime()
                 print(f"\r\033[K{status(lines, t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec, age)}", end="", flush=True)
                 time.sleep(1)
@@ -114,5 +118,5 @@ def announce(result):
     """Notification at the end of a release review."""
     with contextlib.suppress(Exception):                # only a display
         from lib import notify
-        notify("Release-Prüfung beendet", {0: "Freigegeben, nichts Kritisches. Es geht im Chat weiter.",
-                                           1: "Gesperrt, der Grund steht im Bericht."}.get(result, "Abgebrochen, keine Freigabe."))
+        notify(tr("Release review finished"), {0: tr("Approved, nothing critical. It continues in the chat."),
+                                           1: tr("Blocked, the reason is in the report.")}.get(result, tr("Stopped, not approved.")))
