@@ -128,7 +128,7 @@ class QualityTests(unittest.TestCase):
             models.ask.side_effect = [HIGH, HIGH]
             self.assertEqual(gate.review(SHA, "release"), 0)
         self.assertTrue(gate.approved(SHA))
-        self.assertEqual(sum("Hoher Befund" in str(c) and "file:1" in str(c) for c in out.call_args_list), 2)
+        self.assertEqual(sum("Hoher Befund" in str(c) and "file:1" in str(c) and "data loss" in str(c) for c in out.call_args_list), 2)
         record = json.loads((self.store / "approved" / f"{SHA}.json").read_text())
         self.assertEqual(record["reviews"]["codex"]["findings"], HIGH["findings"])
         self.assertEqual(self.blocked_release(HIGH, BAD), 1)            # one critical finding is enough
@@ -208,6 +208,19 @@ class QualityTests(unittest.TestCase):
         with patch.object(gate, "resolve", return_value=SHA), patch.object(gate, "review", return_value=2):
             self.assertEqual(gate.push([f"HEAD {SHA} refs/heads/main {'b'*40}"]), 0)
             gate.checks.assert_called_once_with(SHA)
+
+    def test_branch_push_during_a_release_review(self):
+        """The way back of an ops agent is a push. Only a tag has to wait for the lock of the release review."""
+        zero, held = "0" * 40, (self.store / "release.lock").open("a")
+        self.addCleanup(held.close)
+        gate.fcntl.flock(held, gate.fcntl.LOCK_EX)
+        with patch.object(gate, "resolve", return_value=SHA), patch.object(gate, "push", return_value=0) as push:
+            with patch.object(gate.sys, "stdin", [f"HEAD {SHA} refs/heads/main {'b' * 40}\n"]):
+                self.assertEqual(gate.main(["--pre-push"]), 0)
+            self.assertEqual(push.call_args.args[0], [f"HEAD {SHA} refs/heads/main {'b' * 40}\n"])
+            for lines in ([f"t {SHA} refs/tags/v2.0.0 {zero}\n"], [f"HEAD {SHA} refs/heads/main {zero}\n", f"t {SHA} refs/tags/v2.0.0 {zero}\n"]):
+                with patch.object(gate.sys, "stdin", lines), self.assertRaises(BlockingIOError):
+                    gate.main(["--pre-push"])
 
     def test_release_tag_deletion_denied(self):
         with self.assertRaises(ValueError):
@@ -390,7 +403,7 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual({e.get("not_kept") for e in self.log}, {"disk full"})
 
     def test_cloud_parts_that_are_done_cost_no_quota_again(self):
-        content = "".join(str(i % 10) for i in range(models.CLOUD_CHARS * 2 + 10))
+        content = "".join(f"{i:09d}\n" for i in range(models.CLOUD_CHARS // 5 + 1))      # three parts
         ask = lambda name="codex": models.ask(name, content, cache=self.cache)  # noqa: E731
         with patch.object(models, "subscription", side_effect=[OK, ValueError("usage limit")]) as run:
             self.assertRaises(ValueError, ask)
@@ -402,6 +415,28 @@ class LocalReviewTests(unittest.TestCase):
             run.side_effect = [OK, OK, OK]                      # the other reviewer has to look itself
             ask("claude")
             self.assertEqual(run.call_count, 8)
+            run.side_effect = [HIGH]                            # does not block: kept, and still in the result
+            again = lambda: models.ask("codex", "FILE high.py\n+x\n", cache=self.cache)  # noqa: E731
+            self.assertEqual((again()["findings"], again()["findings"]), (HIGH["findings"], HIGH["findings"]))
+            self.assertEqual(run.call_count, 9)
+
+    def test_cloud_parts_name_their_files(self):
+        files = [f"FILE f{n}.py\n" + f"+line {n}\n" * 6000 for n in range(6)] + ["FILE big.py\n" + "@@ -1 +1 @@\n+big\n" * 12000]
+        with patch.object(models, "subscription", return_value=OK) as run:
+            models.ask("codex", "".join(files))
+        sent = [c.args[1].split("Schema: ", 1)[1].split("\n", 1)[1] for c in run.call_args_list]
+        self.assertEqual(len(sent), 5)                          # small files share a part: 2 + 2 + 2, the big one needs two
+        self.assertTrue(all(s.startswith("FILE ") for s in sent))
+        self.assertTrue(all(len(s) <= models.CLOUD_CHARS + 200 for s in sent))
+        for n in range(6):
+            self.assertEqual([s.count(f"+line {n}\n") for s in sent if f"FILE f{n}.py\n" in s], [6000])
+        self.assertEqual(sum(s.count("+big\n") for s in sent), 12000)
+
+    def test_reviewers_know_what_blocks(self):
+        with patch.object(models, "subscription", return_value=OK) as run:
+            models.ask("codex", "FILE a\n")
+        for word in ("only critical blocks", "user data", "credentials", "gate be bypassed", "way back"):
+            self.assertIn(word, run.call_args.args[1])
 
     def test_a_part_that_never_fits_ends(self):
         result = self.ask(lambda prompt, n: models.Truncated("Antwort abgeschnitten"))
@@ -483,6 +518,16 @@ esac
             self.assertNotEqual(self.install(home, 'touch "$HOME/loaded"').returncode, 0)
             self.assertEqual(plist.read_text(), before)
 
+
+    def test_unconfirmed_first_installation_leaves_no_job(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            p = self.install(home, 'touch "$HOME/loaded" "$HOME/hangs"', 'rm -f "$HOME/hangs"')
+            self.assertNotEqual(p.returncode, 0)
+            self.assertFalse((home / "loaded").exists())
+            self.assertEqual(list((home / "Library/LaunchAgents").iterdir()), [])
+            p = self.install(home, 'touch "$HOME/loaded" "$HOME/hangs" "$HOME/stuck"', 'rm -f "$HOME/hangs"')
+            self.assertIn("may still be registered", p.stderr)
 
     def test_failed_copy_back_is_no_success(self):
         """The job may still be registered, but its plist is gone: keep the copy and say so."""

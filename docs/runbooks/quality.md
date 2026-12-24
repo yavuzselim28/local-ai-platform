@@ -48,7 +48,9 @@ strict spending cap. The CLI cannot enforce account billing settings. Subscripti
    Before that, the release agent of the commit is tried out: it has to refuse a release without approval.
    `POLICY` in `ops/agents/quality.py` is part of every approval. After raising it, update the Prod checkout as well, its agent
    compares the number.
-3. Fix critical findings, commit and repeat. Missing tools, failed tests, timeouts, malformed JSON and
+3. Only critical findings block: data loss, exposed credentials or private data, access without permission, a way around this gate,
+   or production down without a way back. The prompt in `ops/agents/quality_models.py` defines it for the reviewers.
+   Fix critical findings, commit and repeat. Missing tools, failed tests, timeouts, malformed JSON and
    incomplete reviews block release. If a reviewer is not available (e.g. usage limit), the run ends right away and names the
    reason; local Qwen does not step in. Run the same command again later: parts without a blocking finding are kept. High, medium and low findings are advisory; high ones are listed at the end
    of the run and stay in the report, plan their fix.

@@ -174,7 +174,7 @@ def report(record):
     for name, result in record["reviews"].items():
         for f in result["findings"]:
             if f["severity"] == "high":
-                print(f"Hoher Befund, sperrt nicht ({name}): {f['location']}")
+                print(f"Hoher Befund, sperrt nicht ({name}): {f['location']}\n  {' '.join(f['reason'].split())[:300]}")
     if record["mode"] == "release":
         print("Release freigegeben" if approved(record["sha"]) else "Release gesperrt")
         if record.get("blocked") and not not_acceptable(record):
@@ -340,11 +340,14 @@ def main(args=None):
     if a.release and git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("Nicht eingecheckte Änderungen. Freigabe nur für einen sauberen Commit.")
     STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lockname = "release.lock" if a.release or a.accept or a.pre_push else "review.lock"
+    lines = list(sys.stdin) if a.pre_push else []
+    tags = any(TAG.fullmatch(ref) for line in lines for ref in line.split()[2:3])
+    # a push of a branch must not wait for a release review: it can be the way back of an ops agent
+    lockname = "release.lock" if a.release or a.accept or tags else "push.lock" if a.pre_push else "review.lock"
     with (STORE / lockname).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if a.pre_push:
-            return push(sys.stdin)
+            return push(lines)
         if a.accept:
             return accept(sha)
         if a.full:

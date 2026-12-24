@@ -78,8 +78,8 @@ launchd_install() {   # NAME TEMPLATE [HH:MM] — the time replaces the one in t
   if [ -f "$tmp/$LAUNCHD_PREFIX" ] || [ -f "$tmp/$LAUNCHD_OLD_PREFIX" ]; then
     if launchd_restore "$tmp" "$1"; then echo "  the previous version is active again" >&2
     else echo "  the previous version is NOT active, its plist is still in $tmp" >&2; return 1; fi
-  else
-    rm -f "$dest"
+  elif ! launchd_restore "$tmp" "$1"; then      # nothing to bring back, but the new job can be registered without confirmation
+    echo "  the new job may still be registered: launchctl bootout gui/$(id -u)/$label" >&2
   fi
   rm -rf "$tmp"
   return 1
