@@ -271,10 +271,22 @@ class WatchTests(unittest.TestCase):
         self.assertIn("Warte", live.status(self.LOG, 50))
         self.assertIn("Warte", live.status([], 50))
         running = [*self.LOG, "00:10:00 ── Release-Prüfung b", "00:10:00 Offline-Tests laufen …"]
-        self.assertEqual(live.status(running, 630), "[" + "█" * 10 + "░" * 10 + "] 30 s, zuletzt 60 s")
-        self.assertIn("█" * 19 + "░]", live.status(running, 900))                 # never shown as done
+        self.assertEqual(live.status(running, 630), "[" + "█" * 5 + "░" * 15 + "] ca. 28 % · Offline-Tests seit 30 s")    # of 60 + 14 + 30
+        self.assertIn("ca. 54 %", live.status(running, 900))                      # late: waits for the next step
+        self.assertIn("vermutlich beendet", live.status(running, 610, age=86400))
         self.assertIn("vermutlich beendet", live.status(running, 600 + live.LOST_S + 1))
-        self.assertEqual(live.status(["00:10:00 Claude prüft Teil 1 von 1 …"], 605), "5 s")
+        self.assertEqual(live.status(["00:10:00 ── Prüfung a", "00:10:00 Qwen prüft x.py …"], 605), "5 s")
+        self.assertIn("ca. 50 %", live.status(["00:10:00 ── Prüfung a", "00:10:00 Codex prüft Teil 1 von 1 …"], 610))
+        seen, tests = [], [*running, "00:11:00 Offline-Tests bestanden"]
+        for reviewers, steps in ((["Codex", "Claude"], ["Codex 1 2", "Codex 2 2", "Claude 1 2", "Claude 2 2"]), (["Codex"], ["Codex 1 1"])):
+            run = [*tests, "00:11:00 Prüfer: " + ", ".join(reviewers)]
+            for name, part, parts in map(str.split, steps):
+                run.append(f"00:11:00 {name} prüft Teil {part} von {parts} …")
+                seen.append(live.percent(run, 0))
+                seen.append(live.percent(run, 999))
+                run.append(f"00:11:00 {name} prüft Teil {part} von {parts}: " + ("schon geprüft, 0 Befunde" if part == "2" else "fertig nach 14 s, 0 Befunde"))
+        self.assertEqual((seen[:8], seen[8:]), (sorted(seen[:8]), sorted(seen[8:])))      # never goes back within a run
+        self.assertTrue(90 <= seen[7] <= 99 and 90 <= seen[9] <= 99)
         aborted = ["10:00:00 Offline-Tests laufen …", "10:00:05 Abgebrochen", "11:00:00 ── Prüfung b", "11:00:01 Offline-Tests bestanden"]
         self.assertEqual(live.usual(aborted), {})
 
@@ -315,6 +327,10 @@ class WatchTests(unittest.TestCase):
             announce.assert_called_once_with(1)
             gate.main([])
             self.assertEqual((window.call_count, announce.call_count), (1, 1))
+            gate.review.side_effect = RuntimeError
+            with self.assertRaises(RuntimeError):
+                gate.main(["--release"])
+            announce.assert_called_with(2)
 
 
 class SnapshotTests(unittest.TestCase):

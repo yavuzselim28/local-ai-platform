@@ -262,6 +262,8 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
         critical = any(p.startswith(CRITICAL) for p in paths)
         record.update(base=base, critical=critical)
         providers = (["codex", "claude"] if critical else ["codex"]) if release else [provider or ("codex" if mode == "full" else "local")]
+        if release:
+            progress("Prüfer: " + ", ".join(name.capitalize() for name in providers))
         content = material(sha, base, paths)
         options = dict(role=git("show", f"{sha}:{ROLE}"), seconds=seconds, cache=STORE / "parts", parts=record.setdefault("parts", []), say=progress)
         for name in providers:
@@ -358,8 +360,11 @@ def main(args=None):
             return review(sha, "full", a.provider)
         if a.release:
             quality_watch.open_window(STORE)
-            result = review(sha, "release")
-            quality_watch.announce(result)
+            result = 2
+            try:
+                result = review(sha, "release")
+            finally:
+                quality_watch.announce(result)
             return result
         return review(sha, "diff", a.provider)
 

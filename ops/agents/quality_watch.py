@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 LINE = re.compile(r"(\d\d):(\d\d):(\d\d) (.*)")
 DONE = re.compile(r"(\w+) prüft .*: fertig nach (\d+) s")
+GUESS = {"Offline-Tests": 60, "Codex": 20, "Claude": 30}      # seconds, until there is an earlier run
 LOST_S = 1200        # longer than any step may take: the review was killed
 
 
@@ -37,18 +38,33 @@ def usual(lines):
     return known
 
 
-def status(lines, now):
-    """The line below the log: what is running and for how long. now: second of the day."""
+def percent(lines, elapsed):
+    """How far the running review is, estimated from earlier runs: a reviewer gets its part at once and reports nothing in between."""
+    start = max((n for n, line in enumerate(lines) if " ── " in line), default=0)
+    run = [text for _, text in filter(None, map(seconds, lines[start:]))]
+    name = run[-1].split()[0]
+    parts = max((int(m[1]) for text in run if (m := re.search(r"Teil \d+ von (\d+)", text))), default=1)
+    reviewers = next((text.removeprefix("Prüfer: ").split(", ") for text in run if text.startswith("Prüfer: ")), ["Codex", "Claude"])
+    plan = {"Offline-Tests": 1, **dict.fromkeys(reviewers, parts)} if "Release" in run[0] else {name: parts}
+    if name not in plan or name == "Qwen":              # the number of its parts can change on the way
+        return None
+    known = {**GUESS, **usual(lines)}
+    done = sum(known[text.split()[0]] for text in run if text.split()[0] in plan and re.search("bestanden|fertig nach|schon geprüft", text))
+    return min(99, int(100 * (done + min(elapsed, known[name] * 0.95)) / max(1, sum(known[n] * k for n, k in plan.items()))))
+
+
+def status(lines, now, age=0):
+    """The line below the log. now: second of the day; age: seconds since the last entry, the log itself has no date."""
     last = next(filter(None, map(seconds, reversed(lines))), None)
     if not last or not last[1].endswith("…"):
         return "Warte auf die nächste Prüfung (Strg+C beendet die Anzeige)"
-    elapsed, before = int(now - last[0]) % 86400, usual(lines).get(last[1].split()[0])
-    if elapsed > LOST_S:
+    elapsed = int(now - last[0]) % 86400
+    if max(elapsed, age) > LOST_S:
         return "Keine Meldung mehr, die Prüfung wurde vermutlich beendet"
-    if not before:
+    done = percent(lines, elapsed)
+    if done is None:
         return f"{elapsed} s"
-    filled = min(19, 20 * elapsed // before)            # never full: only the review itself knows when it is done
-    return f"[{'█' * filled}{'░' * (20 - filled)}] {elapsed} s, zuletzt {before} s"
+    return f"[{'█' * (done // 5)}{'░' * (20 - done // 5)}] ca. {done} % · {last[1].split()[0]} seit {elapsed} s"
 
 
 def watch(store):
@@ -62,7 +78,9 @@ def watch(store):
             return 0
         with contextlib.suppress(KeyboardInterrupt):
             while True:
-                lines = path.read_text(errors="replace").splitlines() if path.is_file() else []
+                lines, age = [], 0
+                with contextlib.suppress(OSError):
+                    lines, age = path.read_text(errors="replace").splitlines(), time.time() - path.stat().st_mtime
                 if shown is None:                       # start with the latest review
                     shown = max((n for n, line in enumerate(lines) if " ── " in line), default=len(lines))
                 if len(lines) < shown:                  # the log was started anew
@@ -70,7 +88,7 @@ def watch(store):
                 for line in lines[shown:]:
                     print(f"\r\033[K{line}" + ("\a" if re.search(r"^\S+ (Fertig|Abgebrochen)", line) else ""))
                 shown, t = len(lines), time.localtime()
-                print(f"\r\033[K{status(lines, t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec)}", end="", flush=True)
+                print(f"\r\033[K{status(lines, t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec, age)}", end="", flush=True)
                 time.sleep(1)
         print()
     return 0
@@ -96,5 +114,5 @@ def announce(result):
     """Notification at the end of a release review."""
     with contextlib.suppress(Exception):                # only a display
         from lib import notify
-        notify("Release-Prüfung fertig", {0: "Freigegeben, nichts Kritisches. Es geht im Chat weiter.",
-                                          1: "Gesperrt: kritische Befunde. Es geht im Chat weiter."}.get(result, "Abgebrochen, Grund steht im Bericht."))
+        notify("Release-Prüfung beendet", {0: "Freigegeben, nichts Kritisches. Es geht im Chat weiter.",
+                                           1: "Gesperrt, der Grund steht im Bericht."}.get(result, "Abgebrochen, keine Freigabe."))
