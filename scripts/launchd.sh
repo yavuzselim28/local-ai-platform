@@ -44,7 +44,7 @@ launchd_restore() {   # DIR NAME — the plists saved in DIR are in place and lo
   local prefix rc=0
   for prefix in "$LAUNCHD_PREFIX" "$LAUNCHD_OLD_PREFIX"; do
     if [ -f "$1/$prefix" ]; then
-      cp "$1/$prefix" "$LAUNCHD_DIR/$prefix.$2.plist"; chmod 644 "$LAUNCHD_DIR/$prefix.$2.plist"
+      { cp "$1/$prefix" "$LAUNCHD_DIR/$prefix.$2.plist" && chmod 644 "$LAUNCHD_DIR/$prefix.$2.plist"; } || { rc=1; continue; }
       launchd_load "$LAUNCHD_DIR/$prefix.$2.plist" "$prefix.$2" || rc=1
     else
       rm -f "$LAUNCHD_DIR/$prefix.$2.plist"
@@ -73,7 +73,7 @@ launchd_install() {   # NAME TEMPLATE [HH:MM] — the time replaces the one in t
   echo "✗ $1: launchd did not load the job" >&2
   if [ -f "$tmp/$LAUNCHD_PREFIX" ] || [ -f "$tmp/$LAUNCHD_OLD_PREFIX" ]; then
     if launchd_restore "$tmp" "$1"; then echo "  the previous version is active again" >&2
-    else echo "  the previous version is NOT active, its plist is in $LAUNCHD_DIR" >&2; fi
+    else echo "  the previous version is NOT active, its plist is still in $tmp" >&2; return 1; fi
   else
     rm -f "$dest"
   fi

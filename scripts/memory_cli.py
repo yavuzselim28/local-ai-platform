@@ -239,7 +239,8 @@ def cmd_purge(a):
     except NoPalace as e:     # starting the service would create an empty palace in its place
         sys.exit(f"{RED}{e}{RESET}\nDer Dienst bleibt gestoppt.")
     except BaseException:
-        service_start()
+        print(f"{RED}Abgebrochen, der Zustand ist nicht geprüft: Der Dienst bleibt gestoppt.{RESET} Erst {palace} und "
+              f"{palace}.pre-rebuild-* ansehen, dann starten (memory/install.sh)")
         raise
     started = service_start()
     if why:
@@ -283,7 +284,7 @@ def rebuild(palace: Path) -> tuple[str, int, list[Path]]:
             why = (r.stdout + r.stderr)[-500:] or f"Exit {r.returncode}"
         elif not same(palace):
             why = "Erinnerungen fehlen oder sind verändert"
-    except (OSError, subprocess.SubprocessError) as e:
+    except (OSError, subprocess.SubprocessError, KeyboardInterrupt) as e:       # Ctrl-C too: first back to a safe state
         why = f"{type(e).__name__}: {e}"[:300]
     if not why or same(palace):
         return why, len(old), archives()

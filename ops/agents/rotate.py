@@ -278,12 +278,13 @@ def wait_for_gateway(key: str, expected: int, timeout: float = 10) -> bool:
 
 
 def key_is_shared() -> bool:
-    """Do several clusters use this key? .sops.yaml names my own key + one per cluster. Not readable: assume so."""
+    """Do several clusters use this key? .sops.yaml names my own key + one per cluster. Not readable: assume so.
+    All rules count: with a rule for something else it may say yes for nothing, but never no by mistake."""
     try:
         rules = [line for line in (REPO_DIR / ".sops.yaml").read_text().splitlines() if not line.lstrip().startswith("#")]
     except OSError:
         return True
-    return len(re.findall(r"\b[0-9A-F]{40}\b", "\n".join(rules))) > 2
+    return len({f.upper() for f in re.findall(r"\b[0-9A-Fa-f]{40}\b", "\n".join(rules))}) > 2
 
 
 # ── Rotation ────────────────────────────────────────────────────

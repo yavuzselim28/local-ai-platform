@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -369,6 +370,21 @@ esac
             self.assertNotEqual(self.install(home, 'touch "$HOME/loaded"').returncode, 0)
             self.assertEqual(plist.read_text(), before)
 
+
+    def test_failed_copy_back_is_no_success(self):
+        """The job may still be registered, but its plist is gone: keep the copy and say so."""
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            self.assertEqual(self.install(home, 'touch "$HOME/loaded"').returncode, 0)
+            plist = home / "Library/LaunchAgents/local-ai-platform.quality-weekly.plist"
+            plist.write_text("OLDJOB")
+            (home / "bin/cp").write_text('#!/bin/bash\n[ -e "$HOME/full" ] && exit 1; /bin/cp "$@"\n')
+            p = self.install(home, 'touch "$HOME/full"; [ -e "$HOME/never" ] && touch "$HOME/loaded"; exit 5')
+            self.assertNotEqual(p.returncode, 0)
+            self.assertNotIn("active again", p.stderr)
+            saved = Path(re.search(r"still in (.+)", p.stderr).group(1))
+            self.addCleanup(shutil.rmtree, saved)
+            self.assertEqual((saved / "local-ai-platform").read_text(), "OLDJOB")
 
     def test_job_under_the_old_label_survives_a_failure(self):
         for stuck in (False, True):

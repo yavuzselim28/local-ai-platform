@@ -465,7 +465,7 @@ class TestCopyRunbook(unittest.TestCase):
                     (bin_ / name).chmod(0o755)
                 (bin_ / "python3").write_text("#!/bin/sh\nexit 0\n")       # the check of the copies; only slows the many runs down
                 (bin_ / "python3").chmod(0o755)
-                script = "\n".join(line[10:] for line in block.splitlines()).replace("/new", str(new)).replace("/old/", f"{old}/")
+                script = "\n".join(line[10:] for line in block.splitlines()).replace("cd /new", f"cd {new}").replace("/old/", f"{old}/")
 
                 def run(at, script=script, root=root, bin_=bin_):
                     (root / "steps").write_text("1\n")
@@ -474,16 +474,25 @@ class TestCopyRunbook(unittest.TestCase):
                     self.assertEqual("DONE" in p.stdout, p.returncode == 0)
                     return p.returncode
                 done = run(stop) == 0
-                if not done and run(0):              # interrupted while clearing up at the very end, or before the first change
-                    self.assertTrue((new / ".before-copy").exists())
-                content = lambda folder: {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file() and p.name not in (".copied", ".moved")}  # noqa: E731
-                if (new / ".copy").exists():         # stopped between .before-copy and .copied: refused, nothing moved yet
-                    self.assertEqual(content(new), before, stop)
-                else:
-                    self.assertEqual((content(new), content(new / ".before-copy")), (source, before), stop)
+                self.assertEqual(run(0), 0, stop)              # every interruption can be made up for
+                self.assertEqual(run(0), 0, stop)              # and once more changes nothing
+                content = lambda folder: {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}  # noqa: E731
+                self.assertEqual((content(new), content(new / ".pvc-copy/before")), (source, before), stop)
                 if done:
                     self.assertGreater(stop, 10)
                     return
+
+    def test_foreign_folder_of_the_same_name(self):
+        text = (REPO / "docs/runbooks/copy-pvc-data.md").read_text()
+        block = text[text.index("        - |\n") + len("        - |\n"):text.index("      volumeMounts:")]
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "old").mkdir()
+            (Path(d) / "new/.pvc-copy/new").mkdir(parents=True)
+            (Path(d) / "new/.pvc-copy/new/mine").write_text("x")
+            script = "\n".join(line[10:] for line in block.splitlines()).replace("cd /new", f"cd {d}/new").replace("/old/", f"{d}/old/")
+            p = subprocess.run(["sh", "-ec", script], capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertEqual([str(f.relative_to(d)) for f in sorted(Path(d).rglob("*")) if f.is_file()], ["new/.pvc-copy/new/mine"])
 
 
 class TestOneStarter(unittest.TestCase):

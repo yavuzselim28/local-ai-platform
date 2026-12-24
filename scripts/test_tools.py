@@ -85,12 +85,13 @@ class TestPurge(unittest.TestCase):
             c.commit()
 
     def purge(self, new=lambda rows: None, error=None, gone=113, starts=True):
-        """new: what the rebuild changes, None = it does not get that far."""
+        """new: what the rebuild changes, None = it does not get that far, False = nothing in the place of the old one."""
         def rebuild(*a, **k):
             self.assertIn("timeout", k)
             self.calls.append("rebuild")
-            if new:
+            if new is not None:
                 self.palace.rename(self.home / "palace.pre-rebuild-1")
+            if new:
                 self.write(self.palace, new)
             if error:
                 raise error
@@ -124,8 +125,8 @@ class TestPurge(unittest.TestCase):
                 self.assertEqual(self.calls, ["rebuild", "start"])         # started only once the old state is back
 
     def test_crash_and_timeout(self):
-        for error in (OSError("not installed"), memory_cli.subprocess.TimeoutExpired("x", 1)):
-            for new in (None, lambda r: r.clear()):
+        for error in (OSError("not installed"), memory_cli.subprocess.TimeoutExpired("x", 1), KeyboardInterrupt()):
+            for new in (None, lambda r: r.clear(), False):
                 self.setUp()
                 self.assertFalse(self.purge(new, error))
                 self.assert_old_state()
@@ -146,6 +147,11 @@ class TestPurge(unittest.TestCase):
     def test_old_state_stays_if_the_service_does_not_start(self):
         self.assertFalse(self.purge(starts=False))
         self.assertTrue((self.home / "palace.pre-rebuild-1").exists() and self.backup.exists())
+
+    def test_second_interrupt_leaves_the_service_off(self):
+        with mock.patch.object(memory_cli, "rebuild", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.purge()
+        self.assertEqual(self.calls, [])
 
     def test_unreadable_database_changes_nothing(self):
         (self.palace / "chroma.sqlite3").write_bytes(b"damaged" * 100)

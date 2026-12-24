@@ -151,6 +151,7 @@ class TestMemPalacePatch(unittest.TestCase):
         c = self.checks(a)
         self.assertEqual(c["Backup"].level, OK)
         self.assertEqual(c["Update"].level, OK)
+        self.assertEqual((lib.load_state("mempalace"), self.loaded), ({}, True))
         self.assertNotIn(["pipx", "install", "--force", "--python", lib.MEMPALACE_PYTHON, "mempalace==3.12.0"],
                          self.commands)
 
@@ -258,6 +259,29 @@ class TestMemPalacePatch(unittest.TestCase):
         self.addCleanup(setattr, patch, "wait_until", saved)
         patch.run = lambda cmd, **kw: (124, "Timeout")
         self.assertFalse(a._mempalace_service(start=False))
+
+    def test_mark_is_written_before_the_first_change(self):
+        a = self.agent(healthy_after_update=False)
+        with mock.patch.object(patch, "save_state", side_effect=OSError("disk full")):
+            a.mempalace()
+        self.assertEqual(self.checks(a)["Update"].level, FAIL)
+        self.assertFalse([c for c in self.commands if c[0] == "pipx"])
+        self.assertTrue(self.loaded)
+        for step in ("mempalace==3.13.0", "mempalace==3.12.0"):          # killed before or after the new version ran
+            with self.subTest(step):
+                lib.save_state("mempalace", {})
+                a = self.agent(healthy_after_update=False)
+                inner = patch.run
+
+                def run(cmd, step=step, inner=inner, **kw):
+                    if cmd[-1] == step:
+                        raise KeyboardInterrupt
+                    return inner(cmd, **kw)
+                patch.run = run
+                with self.assertRaises(KeyboardInterrupt):
+                    a.mempalace()
+                self.assertEqual((self.loaded, bool(lib.load_state("mempalace").get("held"))), (False, True))
+                self.commands.clear()
 
     def test_unsafe_state_is_kept_over_the_next_runs(self):
         """The next daily run must neither start the service nor push the good backup out with new ones."""
@@ -424,6 +448,15 @@ class TestScoutDecision(unittest.TestCase):
         a = scout.assess(u)
         self.assertFalse(scout.auto_ok(a))
         self.assertIn("unvollständig", a["summary"])
+        scout.release_notes = lambda *a: "## v1.15.1\ncomplete by now"
+        self.assertTrue(scout.auto_ok(scout.assess(u)))
+
+    def test_setup_names_the_installed_ingress_variant(self):
+        said = set()
+        for provider in ("cloud", "kind"):
+            with mock.patch.object(scout, "ENVIRONMENT", mock.Mock(ingress=provider)), mock.patch.object(scout, "run", lambda *a, **k: (1, "")):
+                said.add(self.saved["setup_context"]("ingress-nginx"))
+        self.assertEqual(sorted("provider/kind" in s for s in said), [False, True])
 
     def test_missing_release_notes_are_marked(self):
         def notes(*releases):
@@ -432,6 +465,7 @@ class TestScoutDecision(unittest.TestCase):
         ok = ("1.2.0", "b"), ("1.1.0", "a"), ("1.0.0", "x")
         self.assertNotIn(scout.CUT, notes(*ok))
         for name, releases in (("target missing", ok[1:]), ("target empty", (("1.2.0", ""), *ok[1:])), ("list too short", ok[:2]),
+                               ("step missing", (ok[0], ok[2])), ("step empty", (ok[0], ("1.1.0", " "), ok[2])),
                                ("long text", (("1.2.0", "b" * 20_000 + "breaking"), *ok[1:])),
                                ("long sum", (*[(f"1.2.{i}", "b" * 14_000) for i in range(1)], *[(f"1.0.{i}", "b" * 14_000) for i in range(6)]))):
             self.assertIn(scout.CUT, notes(*releases), name)

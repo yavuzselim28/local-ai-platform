@@ -31,9 +31,9 @@ kubectl get pods -n <namespace>                                            # con
 ```
 
 ### 3. Create the copy Pod
-It keeps the present content of the destination in `/new/.before-copy`, copies into `/new/.copy` and checks SQLite files there.
-Only a complete copy is moved into place. The files `.copied` and `.moved` note how far it got: **after an interruption delete the
-Pod and create it again, it goes on where it stopped.** Nothing is deleted; the old data is in `/new`, `/new/.before-copy` or both.
+It works in `/new/.pvc-copy`: a checked copy of the source first, then the present content of the destination goes to
+`.pvc-copy/before` and the copy takes its place. It notes how far it got: **after an interruption delete the Pod and create it
+again, it goes on where it stopped.** Nothing of the old data is deleted.
 ```bash
 cat > /tmp/copy-pod.yaml << 'YAML'
 apiVersion: v1
@@ -50,29 +50,30 @@ spec:
         - -ec
         - |
           cd /new
-          if [ ! -e .copied ]; then                 # 1. a complete, checked copy next to the present data
-            [ ! -e .before-copy ] || { echo "left over from an earlier copy, check first"; exit 1; }
-            rm -rf .copy
-            mkdir .copy
-            cp -a /old/. .copy/
-            find .copy -name '*.db' -o -name '*.sqlite3' | while read -r f; do
+          w=.pvc-copy                                # everything this script needs is in here
+          mkdir -p $w
+          [ -e $w/by-runbook ] || [ -z "$(ls -A $w)" ] || { echo "$w holds something else, nothing changed"; exit 1; }
+          touch $w/by-runbook
+          if [ ! -e $w/copied ]; then                # 1. a complete, checked copy next to the present data
+            rm -rf $w/new
+            mkdir $w/new
+            cp -a /old/. $w/new/
+            find $w/new -name '*.db' -o -name '*.sqlite3' | while read -r f; do
               python3 -c 'import sqlite3, sys; r = sqlite3.connect(sys.argv[1]).execute("pragma integrity_check").fetchone()[0]; sys.exit(r != "ok")' "$f"
             done
-            mkdir .before-copy
+            mkdir -p $w/before
             sync
-            touch .copied
+            touch $w/copied
           fi
-          if [ ! -e .moved ]; then                  # 2. the present data goes to .before-copy
+          if [ ! -e $w/moved ]; then                 # 2. the present data goes to .pvc-copy/before
             for f in * .[!.]*; do
-              case "$f" in .copy|.copied|.before-copy) ;; *) [ ! -e "$f" ] || mv "$f" .before-copy/;; esac
+              [ "$f" = $w ] || [ ! -e "$f" ] || mv "$f" $w/before/
             done
             sync
-            touch .moved
+            touch $w/moved
           fi
-          for f in .copy/* .copy/.[!.]*; do [ ! -e "$f" ] || mv "$f" .; done      # 3. the copy takes its place
-          rmdir .copy
+          for f in $w/new/* $w/new/.[!.]*; do [ ! -e "$f" ] || mv "$f" .; done      # 3. the copy takes its place
           sync
-          rm .copied .moved
           echo DONE
       volumeMounts:
         - name: old-storage
@@ -109,7 +110,8 @@ kubectl delete pod pvc-copy -n <namespace>
 kubectl scale deployment <deployment-name> -n <namespace> --replicas=1
 kubectl annotate application <app> -n argocd argocd.argoproj.io/skip-reconcile-
 ```
-Once the app works with the copied data, delete `.before-copy` on the volume (it needs the same space again).
+Once the app works with the copied data, delete `.pvc-copy` on the volume: it still holds the old data, and with it there
+another copy would not start from the beginning.
 
 ## Command Explanation
 

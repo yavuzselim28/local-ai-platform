@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 
-from lib import INFO, WARN, Result, Update, gateway_headers, http_json, load_state, parse_version, run, save_state
+from lib import ENVIRONMENT, INFO, WARN, Result, Update, gateway_headers, http_json, load_state, parse_version, run, save_state
 
 GATEWAY = "http://localhost:8083"
 # component → (GitHub repo, tag prefix)
@@ -63,8 +63,11 @@ def release_notes(repo: str, prefix: str, current: str, latest: str) -> str:
     notes = cut("\n\n".join(f"## {rel['tag']}\n{cut(rel.get('body') or '', MAX_RELEASE_CHARS)}"
                             for v, rel in sorted(picked, key=lambda x: x[0])), MAX_NOTES_CHARS)
     seen = [v for rel in releases if rel["tag"].startswith(prefix) and (v := parse_version(rel["tag"]))]
-    target = next((rel for v, rel in picked if v == lat), {})
-    if not (target.get("body") or "").strip() or min(seen) > cur:      # target without notes, or the list does not reach back far enough
+    there, major = {v for v, _ in picked}, lat[0] != cur[0]
+    steps = [(lat[0], 0)] if major else [(cur[0], n) for n in range(cur[1] + 1, lat[1] + 1)]     # every minor version on the way
+    # target missing, notes empty, a version on the way missing, or the list does not reach back far enough
+    if (lat not in there or any(not (rel.get("body") or "").strip() for _, rel in picked) or min(seen) > cur
+            or any(step not in {v[:2] for v in there} for step in steps)):
         notes += f"\n{CUT}"
     return notes
 
@@ -112,7 +115,7 @@ def setup_context(component: str) -> str:
             items = None
         annotations = sorted({a for i in items or [] for a in (i["metadata"].get("annotations") or {})
                               if "nginx" in a})
-        lines += [f"Installiert aus dem statischen Manifest (provider/cloud), {UNKNOWN if items is None else len(items)} Ingress-Objekt(e).",
+        lines += [f"Installiert aus dem statischen Manifest (provider/{ENVIRONMENT.ingress}), {UNKNOWN if items is None else len(items)} Ingress-Objekt(e).",
                   "Genutzte Ingress-Annotations: " + (", ".join(annotations) or "keine"),
                   "Controller-ConfigMap-Schlüssel: " + _keys("ingress-nginx", "ingress-nginx-controller", "keine (Standardwerte)")]
     elif component == "ArgoCD":
@@ -174,7 +177,7 @@ def assess(u: Update, use_ai: bool = True) -> dict | None:
         what = "Release Notes" if CUT in notes else "Setup"
         a = {**a, "affects_setup": True, "summary": f"{what} nur unvollständig lesbar, bitte selbst prüfen. {a['summary']}"}
     if a:
-        if UNKNOWN not in setup:
+        if UNKNOWN not in setup and CUT not in notes:       # may be complete next time
             save_state("scout", {**load_state("scout"), key: a})
         return a
     return heuristic(notes, u.kind)

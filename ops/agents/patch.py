@@ -425,12 +425,19 @@ class PatchAgent:
             self.r.add("MemPalace", "Backup", OK, backup.name)
             if not update:
                 return
+            try:     # before the first change, for the next runs too: only a confirmed end takes it away again
+                save_state("mempalace", {"held": f"Update {current} → {latest} ist nicht sicher abgeschlossen oder zurückgenommen. Erst "
+                                                 f"{current} installieren und den Palast aus {backup} zurückspielen."})
+            except OSError as e:
+                return self.r.add("MemPalace", "Update", FAIL, f"kein Update, Zustand nicht speicherbar: {e}")
+            start = False                                # until software and data are known to fit together
             rc, out = run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={latest}"], timeout=900)
             if rc == 0:
                 ran = True
                 self._mempalace_service(start=True)
                 ok, detail = self._mempalace_ok()
                 if ok:
+                    start = True
                     log_change("MemPalace", current, latest, "auto", "ok", f"Backup {backup.name}")
                     return self.r.add("MemPalace", "Update", OK, f"{current} → {latest}, Dienst und Suche ok")
                 if not self._mempalace_service(start=False):   # never exchange the palace under a running service
@@ -440,9 +447,6 @@ class PatchAgent:
                     return self.r.add("MemPalace", "Update", FAIL, detail)
             else:
                 detail = out[-200:]
-            start = False                                # until software and data are known to fit together, also for the next runs
-            save_state("mempalace", {"held": f"Update {current} → {latest} ist gescheitert und nicht sicher zurückgenommen. Erst "
-                                             f"{current} installieren und den Palast aus {backup} zurückspielen."})
             rc, out = run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={current}"], timeout=900)
             installed = run([str(MEMPALACE_PY), "-c", "import mempalace; print(mempalace.__version__)"], timeout=60)
             if rc != 0 or installed != (0, current):   # the old data under the new software would be migrated again
@@ -465,9 +469,9 @@ class PatchAgent:
                        + (f" wiederhergestellt. {detail}" if ok else f", läuft aber NICHT ({now}) — bitte prüfen"))
         finally:
             if start:
+                self._mempalace_service(start=True)
                 if load_state("mempalace"):
                     save_state("mempalace", {})
-                self._mempalace_service(start=True)
                 ok, detail = self._mempalace_ok()
                 if not ok:
                     self.r.add("MemPalace", "Dienst", FAIL, detail)
