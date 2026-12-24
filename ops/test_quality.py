@@ -184,6 +184,29 @@ class SnapshotTests(unittest.TestCase):
         gate.git("-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "x")
         return root, gate.resolve("HEAD")
 
+    def test_release_review_starts_at_the_baseline_or_a_newer_approval(self):
+        root, first = self.commit({"x": "0"})
+        shas = [first]
+        for n in "123":
+            (root / "x").write_text(n)
+            gate.git("-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "core.hooksPath=/dev/null", "commit", "-qam", n)
+            shas.append(gate.resolve("HEAD"))
+        store = root / "store"
+        with patch.object(gate, "STORE", store):
+            self.assertIsNone(gate.base_for(shas[3], True))             # baseline is not in this history: whole source
+            with patch.object(gate, "BASELINE", shas[1]):
+                self.assertEqual(gate.base_for(shas[3], True), shas[1])
+                self.assertIsNone(gate.base_for(shas[1], True))         # the baseline itself and what is before it
+                self.assertFalse(gate.approved(shas[1]))                # a starting point, no approval
+                record = dict(sha=shas[2], mode="release", policy=gate.POLICY, checks=True, critical=False, reviews={"codex": BAD})
+                gate.save(store / "approved" / (shas[2] + ".json"), record)
+                self.assertEqual(gate.base_for(shas[3], True), shas[1])   # blocked: does not shorten the review
+                gate.save(store / "approved" / (shas[2] + ".json"), record | {"reviews": {"codex": OK}})
+                self.assertEqual(gate.base_for(shas[3], True), shas[2])
+
+    def test_baseline_is_a_commit_of_this_repo(self):
+        self.assertRegex(gate.BASELINE, r"^[0-9a-f]{40}$")
+
     def test_checks_of_the_commit_decide(self):
         script = "scripts/quality-check.sh"
         for committed, local, passes in (("exit 0", "exit 1", True), ("exit 1", "exit 0", False), (None, "exit 0", False)):

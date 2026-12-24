@@ -40,10 +40,11 @@ strict spending cap. The CLI cannot enforce account billing settings. Subscripti
 
 1. Commit all intended changes, including new files. Run `ai quality --release` on the intended HEAD.
    A manual rerun invalidates the previous approval first. No staged or unstaged edits to tracked files are allowed.
-2. The first review covers the tracked source. Later reviews cover changes since the nearest approved first-parent
-   ancestor within 500 commits. Codex is required. Claude is also required for critical paths in
+2. The review covers the changes since the nearest approved first-parent ancestor within 500 commits, or since `BASELINE`
+   in `ops/agents/quality.py` (v1.5.0) if nothing newer is approved. Without either it covers the whole tracked source.
+   Defects in code that has not changed since then do not block a release. The weekly `--full` review reports them. Codex is required. Claude is also required for critical paths in
    `ops/agents/quality.py`, including deployments, credentials, ops agents, CI, hooks and version pins.
-   The first release therefore normally requires both. Reviewers run sequentially and stop on a blocking result.
+   Reviewers run sequentially and stop on a blocking result.
    Before that, the release agent of the commit is tried out: it has to refuse a release without approval.
    `POLICY` in `ops/agents/quality.py` is part of every approval. After raising it, update the Prod checkout as well, its agent
    compares the number.

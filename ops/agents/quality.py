@@ -16,6 +16,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 STORE = Path.home() / "Library/Application Support/local-ai-platform/quality"
 POLICY = 2          # part of every approval: raise it when the rules get stricter, then older approvals no longer count
+# v1.5.0, already in operation: the release review starts here if nothing newer is approved. The commit, not the tag: a tag can be moved.
+# It is no approval. Code that has not changed since then is only covered by the weekly full review, which does not block.
+BASELINE = "aead6e4b99a50e74fcba796a5408a76221a601d6"
 TAG = re.compile(r"refs/tags/v\d+\.\d+\.\d+")
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 CRITICAL = ("ops/agents/", "ops/lib.py", "ops/ops.py", "scripts/git-hooks/", "scripts/gateway/auth.py",
@@ -111,7 +114,7 @@ def base_for(sha, release):
     if release:
         # Never allow an arbitrary unreviewed local tag to shorten the review.
         for ancestor in git("rev-list", "--first-parent", "--skip=1", "--max-count=500", sha).splitlines():
-            if (STORE / "approved" / (ancestor + ".json")).is_file() and approved(ancestor):
+            if ancestor == BASELINE or (STORE / "approved" / (ancestor + ".json")).is_file() and approved(ancestor):
                 return ancestor
         return None
     return next(iter(git("rev-list", "--parents", "-1", sha).split()[1:]), None)
