@@ -1,5 +1,5 @@
 # GitOps-Einstieg ("App of Apps"): ArgoCD liest argocd/apps/ aus GitHub und legt daraus die Applications an.
-# Einmalig anwenden: kubectl apply -f ~/mac-setup/argocd/root.yaml   (danach läuft alles über git push)
+# Einmalig anwenden: argocd/bootstrap.sh setzt @REPO_URL@ ein   (danach läuft alles über git push)
 # Kein resources-finalizer: Löschen einer Application lässt die Ressourcen im Cluster stehen.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -9,9 +9,13 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://github.com/yavuzselim28/local-ai-platform.git
+    repoURL: @REPO_URL@
     targetRevision: main
     path: argocd/apps
+    helm:
+      parameters:
+        - name: repoURL
+          value: @REPO_URL@
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd

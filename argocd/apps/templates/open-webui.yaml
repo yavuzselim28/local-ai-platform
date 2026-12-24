@@ -7,7 +7,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://github.com/yavuzselim28/local-ai-platform.git
+    repoURL: {{ required "repoURL is set by argocd/bootstrap.sh" .Values.repoURL }}
     targetRevision: main
     path: charts/open-webui
     helm:

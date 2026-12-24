@@ -1,4 +1,4 @@
-# Open WebUI, the chat UI of the local AI platform. Deployed by ArgoCD (argocd/apps/open-webui.yaml), not by helm.
+# Open WebUI, the chat UI of the local AI platform. Deployed by ArgoCD (argocd/apps/templates/open-webui.yaml), not by helm.
 # The version lives in values.yaml (openWebui.image); change it and git push.
 apiVersion: v2
 name: open-webui

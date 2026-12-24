@@ -1,0 +1,5 @@
+# App of apps: one ArgoCD Application per template. A chart only because of repoURL, which differs per checkout
+# (a fork follows itself); argocd/bootstrap.sh passes it in through the root Application.
+apiVersion: v2
+name: apps
+version: 1.0.0

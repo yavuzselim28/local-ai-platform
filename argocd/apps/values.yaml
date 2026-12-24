@@ -1,0 +1,1 @@
+repoURL: ""   # set by the root Application (argocd/bootstrap.sh); deliberately no default, so a fork never follows the original by accident

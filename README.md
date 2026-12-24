@@ -50,7 +50,7 @@ Cluster (docker-desktop)
 
 ## Getting Started
 
-The scripts expect the repository at `~/mac-setup`:
+The repository can live anywhere; the examples use `~/mac-setup`:
 
 ```bash
 git clone https://github.com/yavuzselim28/local-ai-platform.git ~/mac-setup
@@ -144,9 +144,10 @@ a placeholder mismatch. Covered so far: `ai` and `ops --help`; the tools' own ou
 `ai __aliases`.
 
 ### GitOps: GitHub → ArgoCD → cluster
-Everything in the cluster that belongs to the platform comes from this repo: ArgoCD (`argocd/root.yaml`, app of
+Everything in the cluster that belongs to the platform comes from this repo: ArgoCD (`argocd/root.yaml.tmpl`, app of
 apps) deploys `charts/open-webui` (Open WebUI) and `k8s/` (ingresses, SearXNG) from `main`, with self-heal. A change is
-a commit + push; a rollback is `git revert` + push. Bootstrap once: `kubectl apply -f argocd/root.yaml`.
+a commit + push; a rollback is `git revert` + push. Bootstrap once: `argocd/bootstrap.sh`, which points
+ArgoCD at the `origin` of this checkout, so a fork or clone follows its own repo.
 ingress-nginx and ArgoCD itself are upstream manifests, kept up to date by the patch agent.
 
 > Open WebUI stores its model connections in its database; change them under Admin Settings → Connections.
@@ -161,7 +162,7 @@ app `secrets` renders `secrets/` with [KSOPS](https://github.com/viaduct-ai/kust
   is not in the Mac's keyring, only in the secret `argocd/sops-gpg` and in the password manager — a copy of the Mac's
   files alone cannot open `secrets/`.
 - `scripts/sops-setup.sh` (idempotent) creates the secret — from the password manager via the clipboard, or a new key
-  for a new box — and patches the repo server (`argocd/repo-server-sops.yaml`, server-side apply with its own field
+  for a fresh setup — and patches the repo server (`argocd/repo-server-sops.yaml`, server-side apply with its own field
   manager, so ArgoCD updates keep it).
 - Edit a secret: `sops secrets/gateway-key.enc.yaml`. New one: write the plain YAML, `sops -e -i` it, add it to
   `secrets/secret-generator.yaml`. Add or remove a person: fingerprint in `.sops.yaml`, then
