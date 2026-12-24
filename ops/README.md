@@ -62,14 +62,21 @@ what was written in between is lost, the replaced file stays on the volume as `w
 ## Safety rules of updates and rollbacks
 - **Backup**: only an intact file with the core tables of Open WebUI counts. It is checked before the cluster is touched and
   again (checksum) on the volume before the swap.
-- **Restore**: only once the old Open WebUI version is confirmed to be back, otherwise the new one could migrate the restored
-  file again. Not confirmed → the database is left alone, the report names the backup and shows the rollback as failed.
+- **Restore**: only once ArgoCD is confirmed to be on the old commit and Open WebUI on the old version, otherwise the new one
+  could migrate the restored file again. Not confirmed → the database is left alone, the report names the backup and shows the
+  rollback as failed. If the new version never started (rollout number of the Deployment unchanged), nothing is restored.
+- **Swap**: the live file is copied to `webui.db.failed` (with its `-wal`) and replaced in one step at the very end. If the
+  database is still in use or any step before fails, it stays as it is.
+- **Release**: ArgoCD follows the approved commit, not the tag, so a tag moved after the check changes nothing.
 - **Clean-up**: a restore takes back only its own changes (ArgoCD pause, scaling, helper pod). What could not be taken back is
-  in the report, e.g. "ArgoCD weiterhin pausiert".
+  in the report, e.g. "ArgoCD weiterhin pausiert". Our own pause carries the annotation `local-ai-platform/paused-by`.
 - **Git**: agents and `update-openwebui.sh` commit and push only from `main`, with nothing staged, no changes in the file
   itself and **no unpushed commits**; otherwise the update waits and the report says why. After the push the remote is asked
-  whether the commit is really there. A failed push is undone locally, other files stay as they are.
-- **MemPalace**: no backup, update or rollback while its service is not confirmed to be stopped.
+  whether the commit is really there. A failed push is undone locally, unless
+  the checkout was changed meanwhile or GitHub gives no clear answer: then the local commit stays and the report says so. A key
+  rotation keeps both keys in that case.
+- **MemPalace**: no backup, update or rollback while its service is not confirmed to be stopped; its data goes back only
+  once the old version is confirmed to be installed again.
 
 ## Several clusters
 A checkout manages exactly one cluster: `dev` (context `docker-desktop`) with Open WebUI on port 3000, or the one named in its

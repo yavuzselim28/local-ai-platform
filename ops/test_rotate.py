@@ -149,6 +149,15 @@ class TestHappyPath(RotationTest):
 
 
 class TestRollback(RotationTest):
+    def test_unknown_push_result_keeps_both_keys(self):
+        """The new key may already be public in git and on its way into the cluster."""
+        from lib import Unverified
+        old = self.key_file.read()[0]
+        self.push_result = (False, Unverified("Stand auf GitHub nicht prüfbar"))
+        self.assertFalse(self.rotator().rotate("manuell"))
+        keys = self.key_file.read()
+        self.assertEqual((len(keys), keys[1]), (2, old))
+
     def test_push_failure_keeps_old_key(self):
         self.push_result = (False, "git push fehlgeschlagen: Hook-Prüfung fehlgeschlagen: Ops-Tests")
         self.assertFalse(self.rotator().rotate("auto"))

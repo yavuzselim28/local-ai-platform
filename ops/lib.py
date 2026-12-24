@@ -244,31 +244,45 @@ def gitops_blocked(*paths: str) -> str:
     return _git_failure("git merge --ff-only fehlgeschlagen", out) if rc != 0 else ""
 
 
+class Unverified(str):
+    """Reason of a push whose result is unknown: the commit may be public, so nothing that belongs to it may be undone."""
+
+
 def _published(commit: str) -> bool | None:
-    """Is this commit part of main on the remote? None if the remote cannot be asked."""
+    """Is this commit part of main on the remote? None if that cannot be found out."""
     if git("fetch", "-q", "origin", f"+refs/heads/{GITOPS_BRANCH}:refs/remotes/origin/{GITOPS_BRANCH}")[0] != 0:
         return None
-    return git("merge-base", "--is-ancestor", commit, f"origin/{GITOPS_BRANCH}")[0] == 0
+    # 0 = yes, 1 = no; anything else is an error of git and says nothing about the commit
+    return {0: True, 1: False}.get(git("merge-base", "--is-ancestor", commit, f"origin/{GITOPS_BRANCH}")[0])
+
+
+def _untouched(commit: str, files: list[str]) -> bool:
+    """Is the checkout exactly as our commit left it (branch, HEAD, index and these files)?"""
+    return (git("symbolic-ref", "--quiet", "--short", "HEAD") == (0, GITOPS_BRANCH) and git("rev-parse", "HEAD") == (0, commit)
+            and git("diff", "--cached", "--quiet", commit)[0] == 0 and git("diff", "--quiet", "--", *files)[0] == 0)
 
 
 def _publish(what: str, parent: str) -> tuple[bool, str]:
     """Push our own commit (HEAD, on top of `parent`) and verify that exactly this commit is on the remote.
 
-    Not published: the commit is undone locally, files of the user stay as they are. The remote decides, not the exit
-    code: a push can arrive although the connection broke afterwards."""
+    Not published: the commit is undone locally, unless somebody worked in the checkout meanwhile. The remote decides, not
+    the exit code: a push can arrive although the connection broke afterwards. Result unknown: Unverified."""
     commit = git("rev-parse", "HEAD")[1]
     rc, out = git("push", "-q", "origin", f"{commit}:refs/heads/{GITOPS_BRANCH}", timeout=PUSH_TIMEOUT_S)
     published = _published(commit)
     if published:
         return True, commit
     if published is None:   # undoing it here could contradict what is already public
-        return False, _git_failure(f"{what}: Stand auf GitHub nicht prüfbar, lokaler Commit {commit[:7]} bleibt", out)
-    if git("rev-parse", "HEAD")[1] == commit:
-        files = git("diff", "--name-only", parent, commit)[1].splitlines()
-        untouched = git("diff", "--quiet", commit, "--", *files)[0] == 0   # nobody edited them during the push
-        git("reset", "-q", "--soft", parent)              # only undo our own commit, touch nothing else
-        git("restore", "--staged", *(["--worktree"] if untouched else []), "--", *files)
-    return False, _git_failure(f"{what} fehlgeschlagen", out or f"Commit {commit[:7]} ist nicht auf {GITOPS_BRANCH}")
+        return False, Unverified(_git_failure(f"{what}: Stand auf GitHub nicht prüfbar, lokaler Commit {commit[:7]} bleibt", out))
+    out = out or f"Commit {commit[:7]} ist nicht auf {GITOPS_BRANCH}"
+    rc, names = git("diff", "--name-only", parent, commit)
+    files = names.splitlines()
+    if rc != 0 or not files or not _untouched(commit, files):
+        return False, _git_failure(f"{what} fehlgeschlagen, lokaler Commit {commit[:7]} bleibt (Checkout wurde inzwischen "
+                                   "verändert)", out)
+    git("reset", "-q", "--soft", parent)                  # only undo our own commit, touch nothing else
+    git("restore", "--staged", "--worktree", "--", *files)
+    return False, _git_failure(f"{what} fehlgeschlagen", out)
 
 
 def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
@@ -301,7 +315,9 @@ def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
     if rc != 0:
         git("revert", "--abort")
         return False, _git_failure("git revert fehlgeschlagen", out)
-    git("commit", "-q", "--amend", "-m", message)
+    rc, out = git("commit", "-q", "--amend", "-m", message)
+    if rc != 0:   # git's own message then: a rollback must not fail because of its wording
+        _git_failure("git commit --amend fehlgeschlagen, Revert behält die Standardmeldung", out)
     return _publish("git push (Revert)", parent)
 
 

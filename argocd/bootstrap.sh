@@ -2,7 +2,7 @@
 # Points ArgoCD at this checkout's repo (idempotent): root Application → argocd/apps → everything else.
 #   argocd/bootstrap.sh             repo = "origin" of this checkout
 #   argocd/bootstrap.sh URL         another repo
-#   argocd/bootstrap.sh --revision v1.2.0   follow a tag or another branch (default: main)
+#   argocd/bootstrap.sh --revision v1.2.0   follow a tag, commit or another branch (default: main)
 #   argocd/bootstrap.sh --print     only show the manifest, change nothing
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 set -euo pipefail
@@ -11,7 +11,7 @@ PRINT=0; URL=""; REVISION=main
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) PRINT=1;;
-    --revision) REVISION="${2:?--revision needs a tag or branch}"; shift;;
+    --revision) REVISION="${2:?--revision needs a tag, commit or branch}"; shift;;
     -*) echo "✗ Unknown option: $1" >&2; exit 2;;
     *) URL="$1";;
   esac

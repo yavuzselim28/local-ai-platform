@@ -219,14 +219,23 @@ class PatchAgent:
 
     # ── Open WebUI ────────────────────────────────────────────
     backup_webui_db = staticmethod(lambda: webui_db.backup())
-    restore_webui_db = staticmethod(lambda path: webui_db.restore(path))
+    restore_webui_db = staticmethod(lambda path, version: webui_db.restore(path, version))
+    webui_rollout = staticmethod(lambda: webui_db.rollout())
 
-    def webui_db_back(self, switched_back, version: str, backup: Path) -> tuple[bool, str]:
+    def webui_db_back(self, switched_back, version: str, backup: Path, rollout: str) -> tuple[bool, str]:
         """Rollback of patch and release run: restore the database, but only once the old version is confirmed.
-        Otherwise the new version could still start and migrate the restored file again."""
+        Otherwise the new version could still start and migrate the restored file again.
+        rollout: webui_rollout() before the update. Still the same → the new version never ran, the database is
+        unchanged and restoring it would only lose the newest chats."""
         if not self.wait(switched_back, 300, 3):
             return False, f"Rückwechsel auf {version} nach 5 min nicht bestätigt, Datenbank deshalb nicht angefasst"
-        return self.restore_webui_db(backup)
+        now = self.webui_rollout()
+        if not rollout or not now:
+            return False, "nicht feststellbar, ob die neue Version lief, Datenbank deshalb nicht angefasst"
+        if now == rollout:
+            return True, "unverändert, die neue Version wurde nie gestartet"
+        ok, detail = self.restore_webui_db(backup, version)
+        return ok, f"zurückgespielt aus {detail}" if ok else detail
 
     def openwebui(self) -> None:
         current = _image_tag(WEBUI_NS, WEBUI_APP)
@@ -240,6 +249,7 @@ class PatchAgent:
                  "bei Fehler git revert)")
         if self.dry_run:
             return
+        rollout = self.webui_rollout()
         backup = self.backup_webui_db()
         if not backup:
             return self.r.add("Open WebUI", "Backup", FAIL, "DB-Backup fehlgeschlagen — Update NICHT eingespielt")
@@ -263,13 +273,14 @@ class PatchAgent:
         back, restored, why = False, False, "git revert fehlgeschlagen"
         if ok:
             argo_refresh(WEBUI_APP)
-            restored, why = self.webui_db_back(lambda: _image_tag(WEBUI_NS, WEBUI_APP) == current, current, backup)
+            restored, why = self.webui_db_back(lambda: argo_app(WEBUI_APP).get("revision") == rev
+                                               and _image_tag(WEBUI_NS, WEBUI_APP) == current, current, backup, rollout)
             back = restored and wait_until(lambda: argo_deployed(WEBUI_APP, rev) and
                               (http_json(f"{WEBUI_URL}/api/version", timeout=5) or {}).get("version")
                               == current, 600, 10)
         detail = (f"{latest} nicht gesund → git revert ({rev[:7]}), ArgoCD zurück auf {current}" if back else
                   f"{latest} nicht gesund und Rollback NICHT bestätigt ({rev}) — bitte prüfen: argocd.local")
-        detail += (f". Datenbank zurückgespielt: {backup}" if restored else
+        detail += (f". Datenbank {why} (Backup: {backup})" if restored else
                    f". Datenbank: Rückspielen nicht bestätigt ({why}) — Backup: {backup}")
         self.r.add("Open WebUI", "Update", FAIL, detail)
         log_change("Open WebUI", current, latest, "auto", "zurückgerollt" if back else "fehlgeschlagen", detail)
@@ -295,7 +306,11 @@ class PatchAgent:
         if ok:
             log_change("mlx-lm", current, latest, "auto", "ok", "ai-test --live grün")
             return self.r.add("mlx-lm", "Update", OK, f"{current} → {latest}, ai-test --live grün")
-        run(["pipx", "install", "--force", f"mlx-lm=={current}"], timeout=900)
+        rc, out = run(["pipx", "install", "--force", f"mlx-lm=={current}"], timeout=900)
+        if rc != 0:
+            detail = f"{latest} fehlerhaft ({detail}), Rückinstallation von {current} fehlgeschlagen: {out[-200:]}"
+            log_change("mlx-lm", current, latest, "auto", "fehlgeschlagen", detail)
+            return self.r.add("mlx-lm", "Update", FAIL, detail)
         log_change("mlx-lm", current, latest, "auto", "zurückgerollt", detail)
         self.r.add("mlx-lm", "Update", FAIL, f"{latest} fehlerhaft → zurück auf {current}. {detail}")
 
@@ -381,7 +396,13 @@ class PatchAgent:
                     return self.r.add("MemPalace", "Update", FAIL, detail)
             else:
                 detail = out[-200:]
-            run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={current}"], timeout=900)
+            rc, out = run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={current}"], timeout=900)
+            installed = run([str(MEMPALACE_PY), "-c", "import mempalace; print(mempalace.__version__)"], timeout=60)
+            if rc != 0 or installed != (0, current):   # the old data under the new software would be migrated again
+                detail = (f"{latest} fehlerhaft ({detail}), Rückinstallation von {current} NICHT bestätigt: {out[-150:]} — "
+                          f"Palast nicht angefasst, Backup: {backup}")
+                log_change("MemPalace", current, latest, "auto", "fehlgeschlagen", detail)
+                return self.r.add("MemPalace", "Update", FAIL, detail)
             self._restore_mempalace(backup)   # the new version may already have migrated the palace
             log_change("MemPalace", current, latest, "auto", "zurückgerollt", f"Palast aus {backup.name}; {detail}")
             self.r.add("MemPalace", "Update", FAIL, f"{latest} fehlerhaft → zurück auf {current}, Palast aus "

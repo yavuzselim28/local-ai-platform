@@ -32,8 +32,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Protocol
 
-from lib import (ENV, FAIL, INFO, OK, REPO_DIR, WARN, WEBUI_URL, Result, argo_refresh, gitops_push, gitops_revert,
-                 load_state, log_change, run, save_state)
+from lib import (ENV, FAIL, INFO, OK, REPO_DIR, WARN, WEBUI_URL, Result, Unverified, argo_refresh, gitops_push,
+                 gitops_revert, load_state, log_change, run, save_state)
 
 sys.path.insert(0, str(REPO_DIR / "scripts"))
 from settings import updates  # noqa: E402
@@ -399,6 +399,9 @@ class Rotator:
             return self._failed(label, trigger, f"Verschlüsseln fehlgeschlagen ({e}) — alter Schlüssel bleibt", back=True)
         ok, commit = d.push(d.secret_file, lambda _old_text: encrypted,
                             f"chore(secrets): rotate gateway key {label} (Ops-Agent)")
+        if not ok and isinstance(commit, Unverified):   # the new key may be public already: throwing it away would lock us out
+            return self._failed(label, trigger, f"{commit} — das Gateway nimmt vorerst beide Schlüssel an, Open WebUI nutzt "
+                                "den alten. Bitte den Stand auf GitHub prüfen", back=False)
         if not ok:
             d.key_file.write([old])
             return self._failed(label, trigger, f"{commit} — alter Schlüssel bleibt", back=True)
