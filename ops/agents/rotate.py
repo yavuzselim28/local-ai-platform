@@ -231,7 +231,9 @@ def sops_encrypt(value: str) -> str:
                         "--input-type", "yaml", "--output-type", "yaml", "/dev/stdin"],
                        input=secret_yaml(value), capture_output=True, text=True, timeout=60, cwd=REPO_DIR, env=ENV)
     if p.returncode != 0 or "ENC[" not in p.stdout:
-        raise RuntimeError(f"sops: {(p.stderr or p.stdout).strip()[-200:]}")
+        # Never stdout, and nothing in stderr that could be a key: this text ends up in reports and the change log
+        why = re.sub(r"[0-9A-Za-z+/=_-]{16,}", "***", p.stderr.replace(value, "***")).strip()
+        raise RuntimeError(f"sops: Exit {p.returncode} {why[-200:]}".strip())
     return p.stdout
 
 
@@ -275,6 +277,15 @@ def wait_for_gateway(key: str, expected: int, timeout: float = 10) -> bool:
         time.sleep(0.5)
 
 
+def key_is_shared() -> bool:
+    """Do several clusters use this key? .sops.yaml names my own key + one per cluster. Not readable: assume so."""
+    try:
+        rules = [line for line in (REPO_DIR / ".sops.yaml").read_text().splitlines() if not line.lstrip().startswith("#")]
+    except OSError:
+        return True
+    return len(re.findall(r"\b[0-9A-F]{40}\b", "\n".join(rules))) > 2
+
+
 # ── Rotation ────────────────────────────────────────────────────
 @dataclass
 class Deps:
@@ -288,6 +299,7 @@ class Deps:
     gateway_accepts: Callable[[str, int], bool] = wait_for_gateway
     new_key: Callable[[], str] = field(default=lambda: secrets.token_hex(32))
     secret_file: Path = SECRET_FILE
+    shared: Callable[[], bool] = key_is_shared
 
 
 def default_deps() -> Deps:
@@ -297,15 +309,16 @@ def default_deps() -> Deps:
     return Deps(key_file=KeyFile(config.GATEWAY_KEY_FILE), webui=lambda: OpenWebUI(WEBUI_URL, token) if token else None)
 
 
-def readiness(deps: Deps, key: str) -> tuple[str, WebUI | None]:
+def readiness(deps: Deps, key: str, also: list[str] | None = None) -> tuple[str, WebUI | None]:
     """Can a rotation run right now? Read-only: "" = ready (with the Open WebUI client), else the reason.
+    also: further keys the gateway accepts, left by an interrupted rotation; Open WebUI may use any of them.
     Shared by the rotation's precondition and the daily health check, so both always agree."""
     webui = deps.webui()
     if webui is None:
         return (f"kein Open-WebUI-Admin-Schlüssel im Schlüsselbund ({WEBUI_TOKEN_SERVICE}) — Schlüssel kopieren, "
                 "dann: ops admin-key (Einrichtung: docs/runbooks/secret-rotation.md)"), None
     try:   # everything must use the same key, otherwise a rotation would break something
-        in_sync = webui.gateway_key() == key and webui.ocr_token() == key
+        in_sync = {webui.gateway_key(), webui.ocr_token()} <= {key, *(also or [])}
     except WebUIError as e:
         hint = (" — neuen Admin-Schlüssel kopieren, dann: ops admin-key"
                 if any(c in str(e) for c in ("HTTP 401", "HTTP 403")) else "")
@@ -321,21 +334,22 @@ def check_rotation_ready(r: Result, deps: Deps | None = None) -> None:
     """Daily health check: is the next rotation (90-day or emergency "ops rotate") able to run?
     Finds a deleted/replaced admin key or a hand-edited Open WebUI the next day, not after 90 days."""
     deps = deps or default_deps()
-    key = (deps.key_file.read() or [""])[0]
-    if not key:
+    keys = deps.key_file.read()
+    if not keys:
         r.add("Secrets", "Rotation", INFO, "Gateway ohne Schlüssel — nichts zu rotieren")
         return
-    why, _ = readiness(deps, key)
+    why, _ = readiness(deps, keys[0], keys)
     if why:
         r.add("Secrets", "Rotation", WARN, f"nicht bereit: {why}")
         return
     probe = Rotator(Result(agent="probe"), deps)
-    if probe.unconfirmed():
-        r.add("Secrets", "Rotation", WARN, "Sperrung des vorigen Schlüssels nicht bestätigt — der nächste Patch-Lauf rotiert erneut")
+    shared = " — mehrere Cluster nutzen den Schlüssel, deshalb nur von Hand: ops rotate" if deps.shared() else ""
+    if open_case := probe.unfinished():
+        r.add("Secrets", "Rotation", WARN, f"{open_case}{shared or ' — der nächste Patch-Lauf rotiert erneut'}")
         return
     age = probe.age_days() or 0
     r.add("Secrets", "Rotation", OK, f"bereit (Admin-Schlüssel gültig, Open WebUI synchron) — Gateway-Schlüssel "
-          f"{age:.0f} Tage alt, nächste Rotation in {max(ROTATE_AFTER_DAYS - age, 0):.0f} Tagen")
+          f"{age:.0f} Tage alt, nächste Rotation in {max(ROTATE_AFTER_DAYS - age, 0):.0f} Tagen{shared}")
 
 
 class Rotator:
@@ -356,17 +370,21 @@ class Rotator:
             return (datetime.now() - datetime.fromisoformat(rotated)).total_seconds() / 86400
         return self.deps.key_file.age_days()
 
-    def unconfirmed(self) -> bool:
-        """Did the last rotation end without proof that the key before it is rejected?"""
-        return bool(load_state(STATE).get(SECRET_NAME, {}).get("unconfirmed"))
+    def unfinished(self) -> str:
+        """Why the last rotation is not complete, "" if it is."""
+        if len(self.deps.key_file.read()) > 1:      # interrupted, or its way back was incomplete
+            return "vorige Rotation nicht abgeschlossen, das Gateway nimmt mehrere Schlüssel an"
+        if load_state(STATE).get(SECRET_NAME, {}).get("unconfirmed"):
+            return "Sperrung des vorigen Schlüssels nicht bestätigt"
+        return ""
 
     def run_if_due(self) -> bool:
         age = self.age_days()
         if age is None:
             self.r.add("Secrets", COMPONENT, INFO, "Gateway ohne Schlüssel — nichts zu rotieren")
             return True
-        if self.unconfirmed():
-            return self.rotate("auto", reason="Sperrung des vorigen Schlüssels wurde nicht bestätigt")
+        if why := self.unfinished():
+            return self.rotate("auto", reason=why)
         if age < self.after_days:
             self.r.add("Secrets", COMPONENT, OK, f"{age:.0f} Tage alt, Rotation in {self.after_days - age:.0f} Tagen")
             return True
@@ -376,15 +394,23 @@ class Rotator:
     def rotate(self, trigger: str, reason: str = "von Hand angestoßen") -> bool:
         """Full rotation with rollback. True = rotated (or dry run passed its checks)."""
         d = self.deps
-        old = (d.key_file.read() or [""])[0]
-        if not old:
+        keys = d.key_file.read()        # more than one: left by an interrupted rotation, all stay valid until this one is through
+        if not keys:
             self.r.add("Secrets", COMPONENT, INFO, "Gateway ohne Schlüssel — nichts zu rotieren")
             return False
         if updates() == "release":   # the checkout sits on a tag, a rotated key could not be committed
             return self._skip(f"im Release-Modus kommt der Schlüssel aus dem Release ({reason})")
-        why, webui = readiness(d, old)
+        shared = d.shared()
+        if shared and trigger == "auto":
+            return self._skip(f"mehrere Cluster nutzen diesen Schlüssel, Open WebUI der anderen verlöre die Verbindung ({reason}). Von "
+                              "Hand: ops rotate, danach den neuen Schlüssel dort eintragen (docs/runbooks/secret-rotation.md)")
+        why, webui = readiness(d, keys[0], keys)
         if why or webui is None:
             return self._skip(f"{why} ({reason})")
+        try:
+            old = webui.gateway_key()   # the one really in use, what the way back leads to
+        except WebUIError as e:
+            return self._skip(f"{e} ({reason})")
 
         self.act(f"{COMPONENT} rotieren ({reason}): {fingerprint(old)} → neu, ohne Ausfall")
         if self.dry_run:
@@ -396,16 +422,16 @@ class Rotator:
         label = f"{fp_old} → {fp_new}"
 
         # 1. gateway accepts new + old
-        d.key_file.write([new, old])
+        d.key_file.write([new, *keys])
         if not d.gateway_accepts(new, 200):
-            d.key_file.write([old])
+            d.key_file.write(keys)
             return self._failed(label, trigger, "Gateway nimmt den neuen Schlüssel nicht an — alter bleibt", back=True)
 
         # 2. git (source of truth)
         try:
             encrypted = d.encrypt(new)
         except (RuntimeError, OSError, subprocess.SubprocessError) as e:
-            d.key_file.write([old])
+            d.key_file.write(keys)
             return self._failed(label, trigger, f"Verschlüsseln fehlgeschlagen ({e}) — alter Schlüssel bleibt", back=True)
         ok, commit = d.push(d.secret_file, lambda _old_text: encrypted,
                             f"chore(secrets): rotate gateway key {label} (Ops-Agent)")
@@ -413,7 +439,7 @@ class Rotator:
             return self._failed(label, trigger, f"{commit} — das Gateway nimmt vorerst beide Schlüssel an, Open WebUI nutzt "
                                 "den alten. Bitte den Stand auf GitHub prüfen", back=False)
         if not ok:
-            d.key_file.write([old])
+            d.key_file.write(keys)
             return self._failed(label, trigger, f"{commit} — alter Schlüssel bleibt", back=True)
 
         # 3. cluster (informational: Open WebUI reads the secret only on a fresh database)
@@ -432,7 +458,7 @@ class Rotator:
 
         # 5. only the new key from now on
         d.key_file.write([new])
-        old_rejected = d.gateway_accepts(old, 401)
+        old_rejected = all([d.gateway_accepts(k, 401) for k in keys])
 
         # Not confirmed = not finished: the old key is not kept anywhere to ask again later, so the next run rotates once more
         save_state(STATE, {**load_state(STATE), SECRET_NAME: {"rotated": datetime.now().isoformat(timespec="seconds"),
@@ -441,6 +467,8 @@ class Rotator:
         notes = [] if synced else ["Secret im Cluster noch nicht synchron (ArgoCD-App secrets prüfen)"]
         if not old_rejected:
             notes.append("Sperrung des alten Schlüssels NICHT bestätigt — Gateway prüfen, der nächste Lauf rotiert erneut")
+        if shared:
+            notes.append("Open WebUI der anderen Cluster braucht den neuen Schlüssel noch von Hand (docs/runbooks/secret-rotation.md)")
         level = FAIL if not old_rejected else WARN if notes else OK
         self.r.add("Secrets", COMPONENT, level, f"rotiert {label} (Commit {commit[:7]}), Open WebUI umgestellt"
                    + (f" — {'; '.join(notes)}" if notes else ""))

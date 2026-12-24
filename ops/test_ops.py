@@ -95,6 +95,7 @@ class TestMemPalacePatch(unittest.TestCase):
         patch.MEMPALACE_HOME, patch.BACKUP_DIR = self.home, root / "Backups"
         patch.MEMPALACE_PY = root / "python"          # only needs to exist
         patch.MEMPALACE_PY.write_text("")
+        lib.save_state("mempalace", {})
         self.commands = []
 
     def tearDown(self):
@@ -258,6 +259,27 @@ class TestMemPalacePatch(unittest.TestCase):
         patch.run = lambda cmd, **kw: (124, "Timeout")
         self.assertFalse(a._mempalace_service(start=False))
 
+    def test_unsafe_state_is_kept_over_the_next_runs(self):
+        """The next daily run must neither start the service nor push the good backup out with new ones."""
+        a = self.agent(healthy_after_update=False)
+        a._restore_mempalace = lambda backup: "disk full"
+        a.mempalace()
+        self.assertFalse(self.loaded)
+        backups = sorted(patch.BACKUP_DIR.iterdir())
+        for _ in range(2):
+            b, loaded = patch.PatchAgent("daily"), self.loaded
+            b.mempalace()
+            self.assertEqual((self.checks(b)["Dienst"].level, loaded, self.loaded), (FAIL, False, False))
+            self.assertIn(str(backups[-1]), self.checks(b)["Dienst"].message)
+        self.assertEqual(sorted(patch.BACKUP_DIR.iterdir()), backups)
+        self.loaded = True                                 # started by hand after the repair
+        b._mempalace_ok = lambda: (False, "kaputt")
+        b.mempalace()
+        self.assertTrue(lib.load_state("mempalace"))
+        b._mempalace_ok = lambda: (True, "")
+        b.mempalace()
+        self.assertEqual((lib.load_state("mempalace"), self.checks(b)["Backup"].level), ({}, OK))
+
     def test_no_update_still_backs_up(self):
         a = self.agent(latest="3.12.0")
         a.mempalace()
@@ -384,6 +406,41 @@ class TestScoutDecision(unittest.TestCase):
         # 1.12.9 (patch of the installed line) stays, 1.13.9/1.14.5 (backports in between) are dropped
         self.assertEqual(got, ["controller-v1.12.9", "controller-v1.13.0", "controller-v1.14.0", "controller-v1.15.0",
                                "controller-v1.15.1"])
+
+    def test_incomplete_information_never_allows_an_automatic_update(self):
+        model = {"security": False, "breaking": False, "affects_setup": False, "summary": "s", "source": "Daily-Modell"}
+        scout.ai_assessment = lambda *a: model
+        u = Update("ingress-nginx", "v1.12.8", "v1.15.1", "minor")
+        self.assertTrue(scout.auto_ok(scout.assess(u)))
+        scout.setup_context = lambda c: "Setup mit neuer Annotation"
+        scout.ai_assessment = lambda *a: {**model, "affects_setup": True}      # asked again, not from the cache
+        self.assertFalse(scout.auto_ok(scout.assess(u)))
+        scout.ai_assessment = lambda *a: model
+        scout.setup_context = lambda c: f"Ingress: {scout.UNKNOWN}"
+        before = lib.load_state("scout")
+        self.assertFalse(scout.auto_ok(scout.assess(u)))
+        self.assertEqual(lib.load_state("scout"), before)
+        scout.setup_context, scout.release_notes = lambda c: "Setup 3", lambda *a: f"## v1.15.1\n{scout.CUT}"
+        a = scout.assess(u)
+        self.assertFalse(scout.auto_ok(a))
+        self.assertIn("unvollständig", a["summary"])
+
+    def test_missing_release_notes_are_marked(self):
+        def notes(*releases):
+            with mock.patch.object(scout, "run", lambda *a, **k: (0, json.dumps([{"tag": f"v{t}", "body": b} for t, b in releases]))):
+                return self.saved["release_notes"]("x/y", "v", "v1.0.0", "v1.2.0")
+        ok = ("1.2.0", "b"), ("1.1.0", "a"), ("1.0.0", "x")
+        self.assertNotIn(scout.CUT, notes(*ok))
+        for name, releases in (("target missing", ok[1:]), ("target empty", (("1.2.0", ""), *ok[1:])), ("list too short", ok[:2]),
+                               ("long text", (("1.2.0", "b" * 20_000 + "breaking"), *ok[1:])),
+                               ("long sum", (*[(f"1.2.{i}", "b" * 14_000) for i in range(1)], *[(f"1.0.{i}", "b" * 14_000) for i in range(6)]))):
+            self.assertIn(scout.CUT, notes(*releases), name)
+
+    def test_failed_queries_are_not_an_empty_setup(self):
+        with mock.patch.object(scout, "run", lambda *a, **k: (1, "refused")):
+            for component in ("ingress-nginx", "ArgoCD"):
+                lines = self.saved["setup_context"](component).splitlines()
+                self.assertEqual([scout.UNKNOWN in line for line in lines if "Annotations" not in line], [True] * (3 if component != "ArgoCD" else 4), lines)
 
     def test_auto_ok(self):
         m = {"source": "Daily-Modell", "affects_setup": False}
@@ -693,6 +750,31 @@ class TestGitOps(unittest.TestCase):
         ok, _ = self.rejected(lambda: self.git("checkout", "-q", "-b", "feature/x"))
         self.assertEqual((ok, self.git("branch", "--show-current")), (False, "feature/x"))
         self.assertIn("0.14.0", self.git("show", "HEAD:values.yaml"))
+
+    def test_revert_never_takes_staged_changes_of_somebody_else_along(self):
+        for old_git in (False, True):
+            with self.subTest(old_git=old_git):
+                ok, commit = lib.gitops_push(self.values, lambda t, old_git=old_git: t + f"{old_git}\n", "chore: x")
+                self.assertTrue(ok, commit)
+                real = lib.git
+                self.addCleanup(setattr, lib, "git", real)
+                seen = []
+
+                def git(*a, real=real, old_git=old_git, seen=seen, **k):
+                    if old_git and a[0] == "merge-tree":
+                        return 129, "unknown option"
+                    if "--amend" in a:
+                        (lib.REPO_DIR / "foreign.txt").write_text("private")
+                        real("add", "foreign.txt")
+                        seen.append(1)
+                    return real(*a, **k)
+                lib.git = git
+                ok, new = lib.gitops_revert(commit, "revert: x")
+                lib.git = real
+                self.assertTrue(ok and seen, new)
+                self.assertNotIn("foreign.txt", self.git("ls-tree", "-r", "--name-only", new))
+                self.assertEqual(self.git("log", "-1", "--format=%s", new), "revert: x")
+                self.git("rm", "-q", "-f", "foreign.txt")
 
     def test_revert_is_published_even_if_its_message_cannot_be_changed(self):
         ok, commit = lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")
@@ -1188,6 +1270,19 @@ class TestReleaseChannel(unittest.TestCase):
         r = self.sync()
         self.assertEqual(r.checks[-1].name, "Rollback")
         self.assertEqual((r.level, lib.load_state("release")), (FAIL, {"failed": "v1.1.0"}))
+
+    def test_full_disk_does_not_skip_the_way_back(self):
+        self.tag("v1.1.0")
+        self.healthy, real, saves = False, self.release.save_state, []
+
+        def save(*a):
+            saves.append(a)
+            if len(saves) > 1:
+                raise OSError("No space left on device")
+            real(*a)
+        with mock.patch.object(self.release, "save_state", save):
+            self.assertEqual(self.sync().level, FAIL)
+        self.assertEqual((self.revision, lib.load_state("release")), (self.start, {"failed": "v1.1.0"}))
 
     def test_interrupted_switch_is_marked(self):
         self.tag("v1.1.0")
@@ -1704,6 +1799,20 @@ class TestWebuiDb(unittest.TestCase):
         self.assertEqual(self.rows("copy.db"), ["new chat"])
         self.assertTrue(self.db.intact(self.data / "copy.db"))
         c.close()
+
+    def test_old_journal_is_never_applied_to_the_restored_file(self):
+        """Damaged database with a leftover rollback journal: SQLite would play it into whatever file has that name."""
+        with contextlib.closing(self.live()) as c:
+            c.execute("insert into t values ('good')")
+            c.commit()
+        self.script(self.db.BACKUP_PY)
+        (self.data / "copy.db").rename(self.data / "webui.db.restore")
+        (self.data / "webui.db").write_bytes(b"damaged" * 1000)
+        (self.data / "webui.db-journal").write_bytes(bytes(600))
+        self.assertEqual(self.exchange(), self.db.DONE)
+        self.assertFalse((self.data / "webui.db-journal").exists())
+        self.assertEqual((self.data / "webui.db.failed-journal").read_bytes(), bytes(600))
+        self.assertEqual(self.rows("webui.db"), ["good"])
 
     def test_restore_replaces_and_keeps_the_failed_one(self):
         with contextlib.closing(self.live()) as c:

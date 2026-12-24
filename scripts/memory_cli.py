@@ -15,9 +15,12 @@ IDs dürfen abgekürzt werden (die letzten 8 Zeichen reichen, solange eindeutig)
 Spricht den laufenden Dienst an (http://127.0.0.1:8765); Löschen ist endgültig.
 """
 import argparse
+import contextlib
 import hashlib
+import itertools
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -35,6 +38,7 @@ BACKUP_DIR = Path.home() / "Backups"
 BOLD, DIM, RESET, YELLOW, RED = "\033[1m", "\033[2m", "\033[0m", "\033[33m", "\033[31m"
 FORGET_MAX_DISTANCE = 0.35     # tighter than the gateway (0.45): measured 2026-12-03 on topic 0.20–0.27, unrelated 0.48
 TIMEOUT = 60
+REBUILD_S = 1800
 
 mem = MemoryClient(MEMORY_URL)
 
@@ -57,27 +61,15 @@ def all_drawers() -> list[dict]:
     return sorted(out, key=lambda d: d.get("metadata", {}).get("filed_at", ""), reverse=True)
 
 
-def snapshot() -> dict[str, str]:
-    """ID → checksum of area and content, of every memory in the palace: also those of other users (own wings)."""
-    def ask(tool: str, **args) -> dict:
-        res = call(tool, **args)
-        if res.get("error") or res.get("errors"):
-            raise RuntimeError(f"{tool}: {res.get('error') or res['errors']}")
-        return res
-
-    ids, total = [], 1
-    while len(ids) < total:
-        page = ask("mempalace_list_drawers", limit=100, offset=len(ids))
-        total = page["total"]
-        if total and not page["drawers"]:
-            raise RuntimeError("Liste unvollständig")
-        ids += [d["drawer_id"] for d in page["drawers"]]
+def snapshot(palace: Path) -> dict[str, str]:
+    """ID → checksum of area and content of every memory, of all users. Read from the file while the service is stopped."""
     out = {}
-    for start in range(0, len(ids), 500):
-        for d in ask("mempalace_get_drawers", drawer_ids=ids[start:start + 500])["results"]:
-            out[d["drawer_id"]] = hashlib.sha256(f"{d['wing']}\0{d['room']}\0{d['content']}".encode()).hexdigest()
-    if len(out) != total:
-        raise RuntimeError(f"{len(out)} von {total} Erinnerungen gelesen")
+    with contextlib.closing(sqlite3.connect(f"{(palace / PALACE_DB.name).resolve().as_uri()}?mode=ro", uri=True)) as db:
+        rows = db.execute("select c.name, e.embedding_id, m.key, m.string_value from embeddings e "
+                          "join segments s on s.id = e.segment_id join collections c on c.id = s.collection left join embedding_metadata m "
+                          "on m.id = e.id and m.key in ('wing', 'room', 'chroma:document') order by 1, 2, 3")
+        for name, group in itertools.groupby(rows, key=lambda r: r[:2]):
+            out["/".join(name)] = hashlib.sha256(repr([r[2:] for r in group]).encode()).hexdigest()
     return out
 
 
@@ -232,12 +224,8 @@ def cmd_purge(a):
     """Deleted memories stay in ChromaDB's write-ahead log (embeddings_queue) until the index takes them over
     after ~1000 writes — a VACUUM doesn't remove them (measured 2026-12-03). Hence
     'mempalace repair rebuild-index': rebuilds the palace from the current memories only."""
-    try:
-        old = snapshot()
-    except (RuntimeError, KeyError) as e:
-        sys.exit(f"Bestand nicht vollständig lesbar ({e}) — nichts geändert")
     backups = sorted(BACKUP_DIR.glob("mempalace-*.tar.gz"))
-    print(f"Baut das Gedächtnis aus allen {len(old)} aktuellen Erinnerungen neu auf; Reste gelöschter Erinnerungen "
+    print(f"Baut das Gedächtnis aus allen {len(all_drawers())} aktuellen Erinnerungen neu auf; Reste gelöschter Erinnerungen "
           "verschwinden dabei. Der Dienst ist dafür kurz aus.")
     if not confirm("Fortfahren?"):
         return print("Abgebrochen.")
@@ -245,36 +233,70 @@ def cmd_purge(a):
         f"Auch die {len(backups)} alten Backups in ~/Backups löschen? Sie enthalten frühere Stände "
         "(danach gibt es bis zum nächsten Ops-Lauf kein Backup).", "ja")
     palace = PALACE_DB.parent
-    before = {p.name for p in palace.parent.glob("palace.pre-rebuild-*")}
-    service_stop()
+    service_stop()            # until everything is checked: nobody writes in between
     try:
-        r = subprocess.run([str(Path.home() / ".local/bin/mempalace"), "--palace", str(palace), "repair", "rebuild-index", "--yes"],
-                           capture_output=True, text=True, env={**os.environ, "MEMPALACE_HUB_FORWARD": "0"})
-        archives = [p for p in palace.parent.glob("palace.pre-rebuild-*") if p.name not in before]
-        ok = r.returncode == 0 and "Rebuild complete" in r.stdout
-    finally:
-        started = service_start()
-    try:
-        new = snapshot() if started else {}
-        lost = [i for i, checksum in old.items() if new.get(i) != checksum]
-    except (RuntimeError, KeyError, SystemExit) as e:
-        new, lost = {}, [str(e)]
-    if not ok or not started or lost:
-        print(f"{RED}Neuaufbau fehlgeschlagen oder Erinnerungen fehlen/verändert: {len(lost)} von {len(old)}{RESET}")
-        if archives:                           # restore the old state
-            service_stop()
-            palace.rename(palace.with_name(f"palace.failed-purge-{datetime.now():%Y%m%d%H%M%S}"))
-            archives[0].rename(palace)
-            print("Alter Stand wiederhergestellt" + (" — Dienst läuft" if service_start() else
-                                                     f" — {RED}Dienst startet nicht{RESET}, Log prüfen"))
-        sys.exit((r.stdout + r.stderr)[-500:])
+        why, count, archives = rebuild(palace)
+    except NoPalace as e:     # starting the service would create an empty palace in its place
+        sys.exit(f"{RED}{e}{RESET}\nDer Dienst bleibt gestoppt.")
+    except BaseException:
+        service_start()
+        raise
+    started = service_start()
+    if why:
+        sys.exit(f"{RED}Neuaufbau fehlgeschlagen:{RESET} {why}\nDer alte Stand ist da" +
+                 (", der Dienst läuft." if started else f", {RED}der Dienst startet aber nicht{RESET} — Log prüfen"))
+    if not started:
+        sys.exit(f"{RED}Neu aufgebaut, aber der Dienst startet nicht{RESET} — der alte Stand bleibt: {', '.join(map(str, archives))}")
     for arc in archives:                       # old state with all leftovers
         shutil.rmtree(arc)
-    print(f"✓ Neu aufgebaut, Dienst läuft, {len(new)} Erinnerungen vorhanden und geprüft; Reste entfernt")
+    print(f"✓ Neu aufgebaut, Dienst läuft, alle {count} Einträge geprüft; Reste entfernt")
     if drop_backups:
         for b in backups:
             b.unlink()
         print(f"✓ {len(backups)} Backups gelöscht")
+
+
+class NoPalace(Exception):
+    """The old state could not be put back in its place."""
+
+
+def rebuild(palace: Path) -> tuple[str, int, list[Path]]:
+    """(reason of a failure or "", number of entries, archives of the old state). After a failure the old state is in place
+    again, compared by content; if that is impossible: NoPalace."""
+    try:
+        old = snapshot(palace)
+    except sqlite3.Error as e:
+        return f"Bestand nicht lesbar ({e})", 0, []
+    before = {p.name for p in palace.parent.glob("palace.pre-rebuild-*")}
+    archives = lambda: [p for p in sorted(palace.parent.glob("palace.pre-rebuild-*")) if p.name not in before]  # noqa: E731
+
+    def same(folder: Path) -> bool:
+        try:
+            return snapshot(folder) == old
+        except sqlite3.Error:
+            return False
+    why = ""
+    try:
+        r = subprocess.run([str(Path.home() / ".local/bin/mempalace"), "--palace", str(palace), "repair", "rebuild-index", "--yes"],
+                           capture_output=True, text=True, timeout=REBUILD_S, env={**os.environ, "MEMPALACE_HUB_FORWARD": "0"})
+        if r.returncode or "Rebuild complete" not in r.stdout:
+            why = (r.stdout + r.stderr)[-500:] or f"Exit {r.returncode}"
+        elif not same(palace):
+            why = "Erinnerungen fehlen oder sind verändert"
+    except (OSError, subprocess.SubprocessError) as e:
+        why = f"{type(e).__name__}: {e}"[:300]
+    if not why or same(palace):
+        return why, len(old), archives()
+    good = next((p for p in archives() if same(p)), None)
+    if not good:
+        raise NoPalace(f"{why}\nKein vollständiger alter Stand gefunden. Bitte aus ~/Backups zurückspielen.")
+    try:
+        if palace.exists():
+            palace.rename(palace.with_name(f"palace.failed-purge-{datetime.now():%Y%m%d%H%M%S}"))
+        good.rename(palace)
+    except OSError as e:
+        raise NoPalace(f"{why}\nDer alte Stand liegt in {good} und ließ sich nicht zurückbenennen ({e}).") from e
+    return why, len(old), []
 
 
 def cmd_clear(a):

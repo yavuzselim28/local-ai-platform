@@ -40,24 +40,43 @@ launchd_load() {   # PLIST LABEL — bootout returns before the old job is gone,
   return 1
 }
 
+launchd_restore() {   # DIR NAME — the plists saved in DIR are in place and loaded again, nothing else of this job is
+  local prefix rc=0
+  for prefix in "$LAUNCHD_PREFIX" "$LAUNCHD_OLD_PREFIX"; do
+    if [ -f "$1/$prefix" ]; then
+      cp "$1/$prefix" "$LAUNCHD_DIR/$prefix.$2.plist"; chmod 644 "$LAUNCHD_DIR/$prefix.$2.plist"
+      launchd_load "$LAUNCHD_DIR/$prefix.$2.plist" "$prefix.$2" || rc=1
+    else
+      rm -f "$LAUNCHD_DIR/$prefix.$2.plist"
+    fi
+  done
+  return $rc
+}
+
 launchd_install() {   # NAME TEMPLATE [HH:MM] — the time replaces the one in the template; keeps the old job if the new one fails
-  local dest="$LAUNCHD_DIR/$LAUNCHD_PREFIX.$1.plist" label="$LAUNCHD_PREFIX.$1" tmp old=""
+  local dest="$LAUNCHD_DIR/$LAUNCHD_PREFIX.$1.plist" label="$LAUNCHD_PREFIX.$1" tmp prefix
   mkdir -p "$LAUNCHD_DIR" "$HOME/Library/Logs"
-  tmp="$(mktemp)"
-  launchd_render "$2" "$1" > "$tmp"
+  tmp="$(mktemp -d)" || return 1
+  launchd_render "$2" "$1" > "$tmp/new"
   if [ -n "${3:-}" ]; then
-    plutil -replace StartCalendarInterval.Hour -integer "$((10#${3%%:*}))" "$tmp"
-    plutil -replace StartCalendarInterval.Minute -integer "$((10#${3##*:}))" "$tmp"
+    plutil -replace StartCalendarInterval.Hour -integer "$((10#${3%%:*}))" "$tmp/new"
+    plutil -replace StartCalendarInterval.Minute -integer "$((10#${3##*:}))" "$tmp/new"
   fi
-  plutil -lint -s "$tmp" || { rm -f "$tmp"; echo "✗ $1: invalid plist" >&2; return 1; }   # before touching the old one
-  if [ -f "$dest" ]; then old="$(mktemp)"; cp "$dest" "$old"; fi
-  launchd_remove "$1" || { rm -f "$tmp" "$old"; return 1; }   # nothing replaced, the old job goes on
-  mv "$tmp" "$dest"; chmod 644 "$dest"
-  if launchd_load "$dest" "$label"; then rm -f "$old"; return 0; fi
+  plutil -lint -s "$tmp/new" || { rm -rf "$tmp"; echo "✗ $1: invalid plist" >&2; return 1; }   # before touching the old one
+  for prefix in "$LAUNCHD_PREFIX" "$LAUNCHD_OLD_PREFIX"; do      # the job can still be there under its old label
+    [ ! -f "$LAUNCHD_DIR/$prefix.$1.plist" ] || cp "$LAUNCHD_DIR/$prefix.$1.plist" "$tmp/$prefix" ||
+      { rm -rf "$tmp"; echo "✗ $1: cannot save the old plist" >&2; return 1; }
+  done
+  if launchd_remove "$1" && cp "$tmp/new" "$dest" && chmod 644 "$dest" && launchd_load "$dest" "$label"; then
+    rm -rf "$tmp"; return 0
+  fi
   echo "✗ $1: launchd did not load the job" >&2
-  if [ -n "$old" ]; then
-    mv "$old" "$dest"; chmod 644 "$dest"
-    launchd_load "$dest" "$label" && echo "  the previous version is active again" >&2
+  if [ -f "$tmp/$LAUNCHD_PREFIX" ] || [ -f "$tmp/$LAUNCHD_OLD_PREFIX" ]; then
+    if launchd_restore "$tmp" "$1"; then echo "  the previous version is active again" >&2
+    else echo "  the previous version is NOT active, its plist is in $LAUNCHD_DIR" >&2; fi
+  else
+    rm -f "$dest"
   fi
+  rm -rf "$tmp"
   return 1
 }

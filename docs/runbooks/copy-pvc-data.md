@@ -32,7 +32,8 @@ kubectl get pods -n <namespace>                                            # con
 
 ### 3. Create the copy Pod
 It keeps the present content of the destination in `/new/.before-copy`, copies into `/new/.copy` and checks SQLite files there.
-Only a complete copy is moved into place. If the Pod fails, the destination still has all its data.
+Only a complete copy is moved into place. The files `.copied` and `.moved` note how far it got: **after an interruption delete the
+Pod and create it again, it goes on where it stopped.** Nothing is deleted; the old data is in `/new`, `/new/.before-copy` or both.
 ```bash
 cat > /tmp/copy-pod.yaml << 'YAML'
 apiVersion: v1
@@ -49,19 +50,29 @@ spec:
         - -ec
         - |
           cd /new
-          [ ! -e .copy ] && [ ! -e .before-copy ] || { echo "left over from an earlier copy, check first"; exit 1; }
-          mkdir .copy
-          cp -a /old/. .copy/
-          find .copy -name '*.db' -o -name '*.sqlite3' | while read -r f; do
-            python3 -c 'import sqlite3, sys; r = sqlite3.connect(sys.argv[1]).execute("pragma integrity_check").fetchone()[0]; sys.exit(r != "ok")' "$f"
-          done
-          mkdir .before-copy
-          for f in * .[!.]*; do
-            case "$f" in .copy|.before-copy) ;; *) [ ! -e "$f" ] || mv "$f" .before-copy/;; esac
-          done
-          for f in .copy/* .copy/.[!.]*; do [ ! -e "$f" ] || mv "$f" .; done
+          if [ ! -e .copied ]; then                 # 1. a complete, checked copy next to the present data
+            [ ! -e .before-copy ] || { echo "left over from an earlier copy, check first"; exit 1; }
+            rm -rf .copy
+            mkdir .copy
+            cp -a /old/. .copy/
+            find .copy -name '*.db' -o -name '*.sqlite3' | while read -r f; do
+              python3 -c 'import sqlite3, sys; r = sqlite3.connect(sys.argv[1]).execute("pragma integrity_check").fetchone()[0]; sys.exit(r != "ok")' "$f"
+            done
+            mkdir .before-copy
+            sync
+            touch .copied
+          fi
+          if [ ! -e .moved ]; then                  # 2. the present data goes to .before-copy
+            for f in * .[!.]*; do
+              case "$f" in .copy|.copied|.before-copy) ;; *) [ ! -e "$f" ] || mv "$f" .before-copy/;; esac
+            done
+            sync
+            touch .moved
+          fi
+          for f in .copy/* .copy/.[!.]*; do [ ! -e "$f" ] || mv "$f" .; done      # 3. the copy takes its place
           rmdir .copy
           sync
+          rm .copied .moved
           echo DONE
       volumeMounts:
         - name: old-storage
@@ -86,7 +97,7 @@ kubectl apply -f /tmp/copy-pod.yaml
 ```bash
 kubectl logs -n <namespace> pvc-copy -f
 ```
-Wait for `DONE` at the end. Without it do not go on: the old content is in place or in `/new/.before-copy`.
+Wait for `DONE` at the end. Without it the destination may be half exchanged: do not start any consumer, create the Pod again.
 
 ### 5. Cleanup
 ```bash

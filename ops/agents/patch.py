@@ -31,7 +31,7 @@ from lib import (BACKUP_DIR, ENVIRONMENT, WEBUI_URL, WEBUI_APP, WEBUI_NS, ENV, F
                  save_state, version_kind)
 from agents import webui_db
 from agents.health import _gh_releases, _image_tag
-from agents.scout import CACHE_VERSION, assess, auto_ok, model_ready
+from agents.scout import assess, auto_ok, cached, model_ready, setup_context
 
 KEEP_BACKUPS = 5
 LAUNCHD_UNKNOWN = 113          # exit code of "launchctl print" for a service that is not loaded
@@ -410,6 +410,11 @@ class PatchAgent:
                                                               if update else ""))
         if self.dry_run:
             return
+        if held := load_state("mempalace").get("held"):   # software and data of an earlier run may not fit together
+            if run(["launchctl", "print", f"gui/{os.getuid()}/{MEMPALACE_LABEL}"], timeout=10)[0] != 0 or not self._mempalace_ok()[0]:
+                return self.r.add("MemPalace", "Dienst", FAIL, f"bleibt gestoppt, weder Backup noch Update. {held} Danach von Hand "
+                                  "starten (memory/install.sh); läuft er fehlerfrei, macht der nächste Lauf normal weiter")
+            save_state("mempalace", {})
         start, ran = True, False                         # ran: the new version may have migrated the palace
         try:
             if not self._mempalace_service(start=False):   # copying a palace in use gives an inconsistent backup
@@ -435,7 +440,9 @@ class PatchAgent:
                     return self.r.add("MemPalace", "Update", FAIL, detail)
             else:
                 detail = out[-200:]
-            start = False                                # until software and data are known to fit together
+            start = False                                # until software and data are known to fit together, also for the next runs
+            save_state("mempalace", {"held": f"Update {current} → {latest} ist gescheitert und nicht sicher zurückgenommen. Erst "
+                                             f"{current} installieren und den Palast aus {backup} zurückspielen."})
             rc, out = run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={current}"], timeout=900)
             installed = run([str(MEMPALACE_PY), "-c", "import mempalace; print(mempalace.__version__)"], timeout=60)
             if rc != 0 or installed != (0, current):   # the old data under the new software would be migrated again
@@ -458,6 +465,8 @@ class PatchAgent:
                        + (f" wiederhergestellt. {detail}" if ok else f", läuft aber NICHT ({now}) — bitte prüfen"))
         finally:
             if start:
+                if load_state("mempalace"):
+                    save_state("mempalace", {})
                 self._mempalace_service(start=True)
                 ok, detail = self._mempalace_ok()
                 if not ok:
@@ -562,11 +571,10 @@ class PatchAgent:
 
     def needs_model(self) -> bool:
         """Is there a minor/major version whose release notes no model has read yet?"""
-        cache = load_state("scout")
         for name in K8S:
             current, tags = k8s_versions(name)
             jump = current and tags and newer_version(current, tags)
-            if jump and f"{CACHE_VERSION}|{name}|{current}|{jump[0]}" not in cache:
+            if jump and not cached(name, current, jump[0], setup_context(name))[1]:
                 return True
         return False
 

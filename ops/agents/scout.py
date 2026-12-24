@@ -13,6 +13,7 @@ model read the notes and nothing affects this setup — otherwise they wait for 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 
@@ -27,14 +28,16 @@ SOURCES = {
     "mlx-lm (Modell-Server)": ("ml-explore/mlx-lm", "v"),
     "MemPalace (Gedächtnis)": ("MemPalace/mempalace", "v"),
 }
-MAX_NOTES_CHARS = 12_000
-CACHE_VERSION = "v3"   # v3: with affects_setup + .0 releases prioritised; older entries are re-assessed
+MAX_NOTES_CHARS, MAX_RELEASE_CHARS, MAX_RELEASES = 48_000, 15_000, 50
+CACHE_VERSION = "v4"   # v4: never from incomplete notes, key with the setup; older entries are re-assessed
+CUT = "[… hier fehlen Release Notes …]"      # in the notes: something was left out, so no automatic update
+UNKNOWN = "NICHT ERMITTELBAR"                 # in the setup: a query failed, so no automatic update either
 SECURITY_WORDS = re.compile(r"\b(CVE-\d{4}-\d+|security|vulnerab\w*|GHSA-[\w-]+|exploit|XSS|RCE|injection)\b", re.I)
 BREAKING_WORDS = re.compile(r"\b(breaking|BREAKING CHANGE|removed|deprecat\w*|migration required|incompatib\w*)\b", re.I)
 
 
 def release_notes(repo: str, prefix: str, current: str, latest: str) -> str:
-    rc, out = run(["gh", "api", f"repos/{repo}/releases?per_page=50", "--jq",
+    rc, out = run(["gh", "api", f"repos/{repo}/releases?per_page={MAX_RELEASES}", "--jq",
                    "[.[] | select(.draft == false and .prerelease == false) | {tag: .tag_name, body: .body}]"], timeout=30, stderr=False)
     try:
         releases = json.loads(out) if rc == 0 else []
@@ -54,8 +57,16 @@ def release_notes(repo: str, prefix: str, current: str, latest: str) -> str:
         same_line = v[:2] == cur[:2] or v[:2] == lat[:2]
         if same_line or (len(v) > 2 and v[2] == 0):
             picked.append((v, rel))
-    parts = [f"## {rel['tag']}\n{(rel.get('body') or '')[:3000]}" for v, rel in sorted(picked, key=lambda x: x[0])]
-    return "\n\n".join(parts)[:MAX_NOTES_CHARS]
+    if not picked:
+        return ""
+    cut = lambda text, limit: text if len(text) <= limit else f"{text[:limit]}\n{CUT}"  # noqa: E731
+    notes = cut("\n\n".join(f"## {rel['tag']}\n{cut(rel.get('body') or '', MAX_RELEASE_CHARS)}"
+                            for v, rel in sorted(picked, key=lambda x: x[0])), MAX_NOTES_CHARS)
+    seen = [v for rel in releases if rel["tag"].startswith(prefix) and (v := parse_version(rel["tag"]))]
+    target = next((rel for v, rel in picked if v == lat), {})
+    if not (target.get("body") or "").strip() or min(seen) > cur:      # target without notes, or the list does not reach back far enough
+        notes += f"\n{CUT}"
+    return notes
 
 
 def heuristic(notes: str, kind: str = "patch") -> dict:
@@ -77,40 +88,39 @@ def model_ready() -> bool:
     return bool((http_json(f"{GATEWAY}/health", timeout=5) or {}).get("daily"))
 
 
-def _keys(ns: str, cm: str) -> list[str]:
+def _keys(ns: str, cm: str, none: str) -> str:
     rc, out = run(["kubectl", "get", "configmap", "-n", ns, cm, "-o", "json"], timeout=15, stderr=False)
     try:
-        return sorted((json.loads(out).get("data") or {}).keys()) if rc == 0 else []
-    except ValueError:
-        return []
+        return ", ".join(sorted(json.loads(out).get("data") or {})) or none if rc == 0 else UNKNOWN
+    except (ValueError, AttributeError):
+        return UNKNOWN
 
 
 def setup_context(component: str) -> str:
     """What of the component is actually used — so the model checks breaking changes against THIS setup."""
     rc, ver = run(["kubectl", "version", "-o", "json"], timeout=15, stderr=False)
     try:
-        k8s = json.loads(ver)["serverVersion"]["gitVersion"] if rc == 0 else "?"
+        k8s = json.loads(ver)["serverVersion"]["gitVersion"] if rc == 0 else UNKNOWN
     except (ValueError, KeyError):
-        k8s = "?"
+        k8s = UNKNOWN
     lines = [f"Lokaler Einzelnutzer-Cluster (Docker Desktop), Kubernetes {k8s}."]
     if component == "ingress-nginx":
         rc, out = run(["kubectl", "get", "ingress", "-A", "-o", "json"], timeout=15, stderr=False)
         try:
-            items = json.loads(out)["items"] if rc == 0 else []
+            items = json.loads(out)["items"] if rc == 0 else None
         except (ValueError, KeyError):
-            items = []
-        annotations = sorted({a for i in items for a in (i["metadata"].get("annotations") or {})
+            items = None
+        annotations = sorted({a for i in items or [] for a in (i["metadata"].get("annotations") or {})
                               if "nginx" in a})
-        lines += [f"Installiert aus dem statischen Manifest (provider/cloud), {len(items)} Ingress-Objekt(e).",
+        lines += [f"Installiert aus dem statischen Manifest (provider/cloud), {UNKNOWN if items is None else len(items)} Ingress-Objekt(e).",
                   "Genutzte Ingress-Annotations: " + (", ".join(annotations) or "keine"),
-                  "Controller-ConfigMap-Schlüssel: " + (", ".join(_keys("ingress-nginx", "ingress-nginx-controller"))
-                                                         or "keine (Standardwerte)")]
+                  "Controller-ConfigMap-Schlüssel: " + _keys("ingress-nginx", "ingress-nginx-controller", "keine (Standardwerte)")]
     elif component == "ArgoCD":
         rc, out = run(["kubectl", "get", "applications", "-n", "argocd", "-o", "name"], timeout=15)
         lines += ["Installiert aus manifests/install.yaml (ohne HA), "
-                  f"{len(out.split()) if rc == 0 else '?'} Application(s).",
-                  "argocd-cm-Schlüssel: " + (", ".join(_keys("argocd", "argocd-cm")) or "keine"),
-                  "argocd-cmd-params-cm-Schlüssel: " + (", ".join(_keys("argocd", "argocd-cmd-params-cm")) or "keine")]
+                  f"{len(out.split()) if rc == 0 else UNKNOWN} Application(s).",
+                  "argocd-cm-Schlüssel: " + _keys("argocd", "argocd-cm", "keine"),
+                  "argocd-cmd-params-cm-Schlüssel: " + _keys("argocd", "argocd-cmd-params-cm", "keine")]
     return "\n".join(lines)
 
 
@@ -141,22 +151,31 @@ def ai_assessment(component: str, update: Update, notes: str, setup: str = "") -
         return None
 
 
+def cached(component: str, current: str, latest: str, setup: str) -> tuple[str, dict | None]:
+    """(key, earlier model assessment). The setup is part of the key: a changed one needs a new assessment."""
+    key = f"{CACHE_VERSION}|{component}|{current}|{latest}|{hashlib.sha256(setup.encode()).hexdigest()[:12]}"
+    return key, load_state("scout").get(key)
+
+
 def assess(u: Update, use_ai: bool = True) -> dict | None:
     """Assessment of an update: from the cache (model assessments only), otherwise fresh. None = no release notes."""
     src = SOURCES.get(u.component)
     if not src:
         return None
-    cache = load_state("scout")
-    key = f"{CACHE_VERSION}|{u.component}|{u.current}|{u.latest}"
-    if key in cache:
-        return cache[key]
+    setup = setup_context(u.component)
+    key, known = cached(u.component, u.current, u.latest, setup)
+    if known:
+        return known
     notes = release_notes(*src, u.current, u.latest)
     if not notes:
         return None
-    a = ai_assessment(u.component, u, notes, setup_context(u.component)) if use_ai else None
+    a = ai_assessment(u.component, u, notes, setup) if use_ai else None
+    if a and (CUT in notes or UNKNOWN in setup):       # a "does not affect you" would be a guess
+        what = "Release Notes" if CUT in notes else "Setup"
+        a = {**a, "affects_setup": True, "summary": f"{what} nur unvollständig lesbar, bitte selbst prüfen. {a['summary']}"}
     if a:
-        cache[key] = a
-        save_state("scout", cache)
+        if UNKNOWN not in setup:
+            save_state("scout", {**load_state("scout"), key: a})
         return a
     return heuristic(notes, u.kind)
 

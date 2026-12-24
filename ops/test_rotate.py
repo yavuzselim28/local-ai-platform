@@ -16,9 +16,11 @@ import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib                                   # noqa: E402
+from agents import rotate                    # noqa: E402
 from lib import FAIL, INFO, OK, WARN, Result  # noqa: E402
 from agents.rotate import (Deps, KeyFile, OpenWebUI, Rotator, WebUIError, check_rotation_ready,  # noqa: E402
                           fingerprint, secret_yaml, store_admin_key)
@@ -91,7 +93,7 @@ class RotationTest(unittest.TestCase):
 
         base = dict(key_file=self.key_file, webui=lambda: self.webui, encrypt=lambda v: f"ENC[{v}]", push=push,
                     revert=revert, cluster_synced=lambda fp: True, gateway_accepts=gateway_accepts,
-                    new_key=lambda: NEW, secret_file=Path("secrets/gateway-key.enc.yaml"))
+                    new_key=lambda: NEW, secret_file=Path("secrets/gateway-key.enc.yaml"), shared=lambda: False)
         return Deps(**{**base, **over})
 
     def rotator(self, **over):
@@ -228,6 +230,75 @@ class TestRollback(RotationTest):
         self.assertFalse(self.rotator().rotate("auto"))
         self.assertEqual((self.webui.key, self.level()), (NEW, FAIL))
         self.assertIn(self.webui.key, self.key_file.read())
+
+
+class TestInterrupted(RotationTest):
+    """The program can end after every step. The next run finishes the rotation, and nobody is locked out meanwhile."""
+    def test_after_every_step(self):
+        class Killed(BaseException):
+            pass
+
+        def killed(*a, **k):
+            raise Killed
+        steps = {"gateway_accepts": None, "encrypt": None, "push": None, "cluster_synced": None, "set_gateway_key": "webui",
+                 "set_ocr_token": "webui", "chat_ok": "webui"}
+        for step, where in steps.items():
+            with self.subTest(step):
+                self.setUp()
+                over = {} if where else {step: killed}
+                if step == "gateway_accepts":                      # the first question is still part of the preconditions
+                    real = self.deps().gateway_accepts
+                    over = {step: lambda k, e, real=real: real(k, e) if k == OLD else killed()}
+                if where:
+                    setattr(self.webui, step, killed)
+                with self.assertRaises(Killed):
+                    self.rotator(**over).rotate("auto")
+                if where:
+                    delattr(self.webui, step)
+                self.assertLessEqual({self.webui.key, self.webui.ocr}, set(self.key_file.read()))
+                check_rotation_ready(self.r, self.deps())
+                self.assertEqual(self.level(), WARN)
+                self.assertTrue(self.rotator(new_key=lambda: "c" * 64).run_if_due())       # not only after 90 days
+                self.assertEqual((self.key_file.read(), self.webui.key, self.webui.ocr), (["c" * 64],) + ("c" * 64,) * 2)
+
+    def test_failure_of_the_second_try_keeps_all_keys(self):
+        self.key_file.write([NEW, OLD])
+        self.push_result = (False, "offline")
+        self.assertFalse(self.rotator(new_key=lambda: "c" * 64).run_if_due())
+        self.assertEqual(self.key_file.read(), [NEW, OLD])
+
+
+class TestSharedKey(RotationTest):
+    """Another cluster uses the same key; its Open WebUI cannot be switched from here."""
+    def test_never_automatic(self):
+        old = time.time() - 100 * 86400
+        os.utime(self.key_file.path, (old, old))
+        self.assertFalse(self.rotator(shared=lambda: True).run_if_due())
+        self.assert_unchanged()
+        self.assertEqual((self.level(), self.pushed), (WARN, []))
+
+    def test_by_hand_with_a_reminder(self):
+        self.assertTrue(self.rotator(shared=lambda: True).rotate("manuell"))
+        self.assertEqual(self.level(), WARN)
+        self.assertIn("anderen Cluster", self.r.checks[-1].message)
+
+    def test_counts_the_clusters_of_the_sops_rule(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(rotate, "REPO_DIR", Path(d)):
+            self.assertTrue(rotate.key_is_shared())                # unreadable: be careful
+            for clusters in (1, 2):
+                keys = ",\n".join(str(i) * 40 for i in range(clusters + 1))
+                (Path(d) / ".sops.yaml").write_text(f"# {'9' * 40}\ncreation_rules:\n  - pgp: >-\n{keys}\n")
+                self.assertEqual(rotate.key_is_shared(), clusters > 1)
+
+
+class TestSopsErrors(unittest.TestCase):
+    def test_no_key_in_the_error(self):
+        for out, err, rc in ((f"api-key: {NEW}", f"failed near {NEW[:30]}: no matching rule", 1), (f"api-key: {NEW}", "", 0)):
+            with mock.patch.object(rotate.subprocess, "run", return_value=mock.Mock(returncode=rc, stdout=out, stderr=err)):
+                with self.assertRaises(RuntimeError) as e:
+                    rotate.sops_encrypt(NEW)
+            self.assertNotIn(NEW[:16], str(e.exception))
+            self.assertEqual("no matching rule" in str(e.exception), bool(err))
 
 
 class TestPreconditions(RotationTest):

@@ -323,15 +323,16 @@ def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
         return False, f"Revert von {commit[:7]} nicht möglich: {why}"
     parent = git("rev-parse", "HEAD")[1]
     rc, tree = git("merge-tree", "--write-tree", f"--merge-base={commit}", parent, f"{commit}~1")   # what the revert has to give
-    expected = tree if rc == 0 else ""      # git before 2.40 cannot tell: the way back must not fail because of that
+    expected = tree if rc == 0 else ""      # git before 2.40 cannot tell: then what "git revert" made of it counts
     rc, out = git("revert", "--no-edit", commit)
     if rc != 0:
         git("revert", "--abort")
         return False, _git_failure("git revert fehlgeschlagen", out)
-    rc, out = git("commit", "-q", "--amend", "-m", message)
+    expected = expected or git("rev-parse", "HEAD^{tree}")[1]
+    rc, out = git("commit", "-q", "--amend", "--only", "-m", message)      # --only: nothing somebody staged meanwhile
     if rc != 0:   # git's own message then: a rollback must not fail because of its wording
         _git_failure("git commit --amend fehlgeschlagen, Revert behält die Standardmeldung", out)
-    return _publish("git push (Revert)", parent, lambda c: not expected or git("rev-parse", f"{c}^{{tree}}") == (0, expected))
+    return _publish("git push (Revert)", parent, lambda c: git("rev-parse", f"{c}^{{tree}}") == (0, expected))
 
 
 # ── Change log (audit trail) and approvals ────────────

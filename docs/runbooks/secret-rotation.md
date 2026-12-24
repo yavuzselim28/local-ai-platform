@@ -5,7 +5,12 @@ The gateway API key (Open WebUI → gateway) is replaced by the ops agent (`ops/
 - **automatically** in the daily patch run once it is older than 90 days (`OPS_ROTATE_AFTER_DAYS`)
 - **on demand** with `ops rotate`, e.g. right after a suspected leak
 
-There is no downtime: chats keep working during the whole rotation.
+**Several clusters** (more than one cluster key in `.sops.yaml`) use the same gateway key, but a rotation can switch only the
+Open WebUI of its own checkout. Hence no automatic rotation then, the report only reminds of it. Run `ops rotate` by hand and right
+after it enter the first line of the key file in the Open WebUI of every other cluster (Admin → Settings → Connections `…:8083`,
+and Documents → token): until then its chats fail with HTTP 401.
+
+There is no downtime for the cluster of the checkout: chats keep working during the whole rotation.
 
 ## How it works
 The key lives in four places. The agent changes them in this order, and every step that fails undoes the

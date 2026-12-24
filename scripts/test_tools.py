@@ -4,6 +4,7 @@
 python3 scripts/test_tools.py"""
 import contextlib
 import io
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -49,39 +50,54 @@ class TestRemote(unittest.TestCase):
             self.assertEqual((rc, calls[0][0]), (0, "serve"))
 
 
+    def test_off_needs_proof(self):
+        for off, state, rc in (((1, "could not connect to daemon"), (1, "not running"), 1), ((0, ""), (0, '{"TCP": {":8443": {}}}'), 1),
+                               ((1, "handler does not exist"), (0, "{}"), 0), ((0, ""), (0, "{}"), 0)):
+            with mock.patch.object(ai_remote, "ts", lambda *a, off=off, state=state, **k: state if "status" in a else off), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(ai_remote.turn_off(), rc)
+                self.assertEqual("Freigabe aus." in out.getvalue(), not rc)
+
+
 class TestPurge(unittest.TestCase):
-    """The old state is deleted only if every memory of every user is there again, unchanged."""
+    """The old state is deleted only if every memory of every user is there again, unchanged; the service is off until then."""
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         self.palace = self.home / "palace"
-        self.palace.mkdir()
-        (self.palace / "old").touch()
         self.backup = self.home / "mempalace-1.tar.gz"
         self.backup.touch()
-        self.store = {f"d{i}": ("chats" if i % 2 else "chats-other", f"text {i}") for i in range(230)}
-        self.launchctl = []
+        self.write(self.palace)
+        self.old, self.calls = memory_cli.snapshot(self.palace), []
 
-    def call(self, tool, **args):
-        if tool == "mempalace_list_drawers":
-            ids = [i for i in self.store if args.get("wing") in (None, self.store[i][0])]
-            return {"drawers": [{"drawer_id": i} for i in ids[args["offset"]:args["offset"] + 100]], "total": len(ids)}
-        return {"results": [{"drawer_id": i, "wing": self.store[i][0], "room": "r", "content": self.store[i][1]} for i in args["drawer_ids"]],
-                "errors": 0}
+    def write(self, folder, change=lambda rows: None):
+        rows = {f"d{i}": ["chats" if i % 2 else "chats-other", f"text {i}"] for i in range(20)}
+        change(rows)
+        folder.mkdir()
+        with contextlib.closing(sqlite3.connect(folder / "chroma.sqlite3")) as c:
+            c.executescript("create table collections(id, name); create table segments(id, collection); insert into collections values (1, 'x');"
+                            "insert into segments values (1, 1); create table embeddings(id, segment_id, embedding_id);"
+                            "create table embedding_metadata(id, key, string_value);")
+            for n, (i, (wing, text)) in enumerate(rows.items()):
+                c.execute("insert into embeddings values (?, 1, ?)", (n, i))
+                c.executemany("insert into embedding_metadata values (?, ?, ?)", [(n, "wing", wing), (n, "chroma:document", text), (n, "x", str(n))])
+            c.commit()
 
-    def purge(self, rebuilt, gone=113, call=None):
+    def purge(self, new=lambda rows: None, error=None, gone=113, starts=True):
+        """new: what the rebuild changes, None = it does not get that far."""
         def rebuild(*a, **k):
-            self.palace.rename(self.home / "palace.pre-rebuild-1")
-            self.palace.mkdir()
-            rebuilt()
+            self.assertIn("timeout", k)
+            self.calls.append("rebuild")
+            if new:
+                self.palace.rename(self.home / "palace.pre-rebuild-1")
+                self.write(self.palace, new)
+            if error:
+                raise error
             return mock.Mock(returncode=0, stdout="Rebuild complete", stderr="")
-
-        def launchctl(*args):
-            self.launchctl.append(args[0])
-            return gone if args[0] == "print" else 0
-        with mock.patch.multiple(memory_cli, call=call or self.call, _launchctl=launchctl, _wait=lambda check, s: check(),
-                                 service_start=lambda: True, confirm=lambda *a: True, BACKUP_DIR=self.home, PALACE_DB=self.palace / "db"), \
+        with mock.patch.multiple(memory_cli, all_drawers=lambda: [], _launchctl=lambda *a: gone if a[0] == "print" else 0,
+                                 _wait=lambda check, s: check(), service_start=lambda: self.calls.append("start") or starts,
+                                 confirm=lambda *a: True, BACKUP_DIR=self.home, PALACE_DB=self.palace / "chroma.sqlite3"), \
                 mock.patch.object(memory_cli.subprocess, "run", rebuild), contextlib.redirect_stdout(io.StringIO()):
             try:
                 memory_cli.cmd_purge(None)
@@ -90,28 +106,57 @@ class TestPurge(unittest.TestCase):
                 return False
 
     def assert_old_state(self):
-        self.assertTrue((self.palace / "old").exists() and self.backup.exists())
+        self.assertEqual(memory_cli.snapshot(self.palace), self.old)
+        self.assertTrue(self.backup.exists())
 
     def test_complete_rebuild(self):
-        self.assertTrue(self.purge(lambda: self.store.update(new=("chats", "written meanwhile"))))
-        self.assertEqual([p.name for p in self.home.iterdir()], ["palace"])
+        self.assertTrue(self.purge())
+        self.assertEqual(([p.name for p in self.home.iterdir()], self.calls), (["palace"], ["rebuild", "start"]))
+        self.assertEqual(memory_cli.snapshot(self.palace), self.old)
 
-    def test_loss_in_another_area_and_changed_content(self):
-        for name, change in (("lost", lambda: self.store.pop("d0")), ("changed", lambda: self.store.update(d0=("chats-other", "x"))),
-                             ("moved", lambda: self.store.update(d0=("chats", "text 0")))):
+    def test_loss_and_changes_in_any_area(self):
+        for name, change in (("lost", lambda r: r.pop("d0")), ("changed", lambda r: r.update(d0=["chats-other", "x"])),
+                             ("moved", lambda r: r.update(d0=["chats", "text 0"])), ("added", lambda r: r.update(new=["chats", "x"]))):
             with self.subTest(name):
                 self.setUp()
                 self.assertFalse(self.purge(change))
                 self.assert_old_state()
+                self.assertEqual(self.calls, ["rebuild", "start"])         # started only once the old state is back
 
-    def test_unreadable_list_changes_nothing(self):
-        self.assertFalse(self.purge(lambda: None, call=lambda tool, **a: {"error": "broken"}))
-        self.assertEqual(self.launchctl, [])
-        self.assert_old_state()
+    def test_crash_and_timeout(self):
+        for error in (OSError("not installed"), memory_cli.subprocess.TimeoutExpired("x", 1)):
+            for new in (None, lambda r: r.clear()):
+                self.setUp()
+                self.assertFalse(self.purge(new, error))
+                self.assert_old_state()
+
+    def test_failed_way_back_leaves_the_service_off(self):
+        real = Path.rename
+
+        def rename(path, target):
+            if path.name.startswith("palace.pre-rebuild") and path.parent == self.home:
+                raise OSError("I/O")
+            return real(path, target)
+        with mock.patch.object(Path, "rename", rename):
+            self.assertFalse(self.purge(lambda r: r.clear()))
+        self.assertEqual(self.calls, ["rebuild"])
+        self.assertEqual(memory_cli.snapshot(self.home / "palace.pre-rebuild-1"), self.old)
+        self.assertTrue(self.backup.exists())
+
+    def test_old_state_stays_if_the_service_does_not_start(self):
+        self.assertFalse(self.purge(starts=False))
+        self.assertTrue((self.home / "palace.pre-rebuild-1").exists() and self.backup.exists())
+
+    def test_unreadable_database_changes_nothing(self):
+        (self.palace / "chroma.sqlite3").write_bytes(b"damaged" * 100)
+        self.assertFalse(self.purge())
+        self.assertEqual(self.calls, ["start"])
+        self.assertTrue(self.backup.exists())
 
     def test_unconfirmed_stop_never_rebuilds(self):
         for rc in (0, 1, 5, 125):
-            self.assertFalse(self.purge(lambda: self.fail("rebuilt"), gone=rc))
+            self.assertFalse(self.purge(gone=rc))
+            self.assertEqual(self.calls, [])
             self.assert_old_state()
 
 

@@ -65,7 +65,7 @@ def exchange():
     os.chown(new, like.st_uid, like.st_gid)
     os.chmod(new, like.st_mode & 0o666 if os.path.exists(live) else 0o644)
     def drop(name):
-        for suffix in ('-shm', '-wal', ''):
+        for suffix in ('-shm', '-wal', '-journal', ''):
             if os.path.exists(name + suffix):
                 os.remove(name + suffix)
     if os.path.exists(live):
@@ -82,23 +82,24 @@ def exchange():
         # Copies, not a move: until the last step the live file stays where it is, whatever fails before
         # .failed of an earlier restore goes only once the new copy is complete
         drop(live + '.saving')
-        for suffix in ('', '-wal'):
+        for suffix in ('', '-wal', '-journal'):
             if os.path.exists(live + suffix):
                 shutil.copy2(live + suffix, live + '.saving' + suffix)
         os.sync()
         drop(live + '.failed')
-        for suffix in ('-wal', ''):
+        for suffix in ('-wal', '-journal', ''):
             if os.path.exists(live + '.saving' + suffix):
                 os.replace(live + '.saving' + suffix, live + '.failed' + suffix)
     try:
-        for suffix in ('-shm', '-wal'):             # a leftover log must never be applied to the restored file
+        for suffix in ('-shm', '-wal', '-journal'): # a leftover log must never be applied to the restored file
             if os.path.exists(live + suffix):
                 os.remove(live + suffix)
         os.replace(new, live)
     except OSError as e:
         try:
-            if os.path.exists(live + '.failed-wal') and not os.path.exists(live + '-wal'):
-                shutil.copy2(live + '.failed-wal', live + '-wal')
+            for suffix in ('-wal', '-journal'):
+                if os.path.exists(live + '.failed' + suffix) and not os.path.exists(live + suffix):
+                    shutil.copy2(live + '.failed' + suffix, live + suffix)
         except OSError:
             sys.exit('{INCOMPLETE}: ' + str(e))
         raise

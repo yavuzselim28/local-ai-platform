@@ -174,8 +174,9 @@ def turn_on() -> int:
 
 def turn_off() -> int:
     rc, out = ts("serve", f"--https={PORT}", "off")
-    if rc != 0 and "not" not in out.lower():
-        print(f"{RED}Fehler:{RESET} {out}")
+    seen, state = ts("serve", "status", "--json")          # what counts is that nothing is shared any more
+    if seen != 0 or not state.startswith("{") or f":{PORT}" in state:
+        print(f"{RED}Abschalten nicht bestätigt, die Freigabe kann noch an sein:{RESET} {out if rc else state[-200:]}")
         return 1
     print("Freigabe aus.")
     return 0

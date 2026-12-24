@@ -1,6 +1,7 @@
 """Offline gate tests. No model calls, no production paths or cluster operations."""
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -367,6 +368,24 @@ esac
             (home / "hangs").touch()                                             # "print" fails for another reason: no proof
             self.assertNotEqual(self.install(home, 'touch "$HOME/loaded"').returncode, 0)
             self.assertEqual(plist.read_text(), before)
+
+
+    def test_job_under_the_old_label_survives_a_failure(self):
+        for stuck in (False, True):
+            with self.subTest(stuck=stuck), tempfile.TemporaryDirectory() as d:
+                home = Path(d)
+                agents = home / "Library/LaunchAgents"
+                agents.mkdir(parents=True)
+                root = Path(gate.__file__).resolve().parents[2]
+                prefix = re.search(r'^LAUNCHD_OLD_PREFIX="(.+)"', (root / "scripts/launchd.sh").read_text(), re.M).group(1)
+                old = agents / f"{prefix}.quality-weekly.plist"
+                old.write_text("OLDJOB")
+                (home / "loaded").touch()
+                if stuck:
+                    (home / "stuck").touch()
+                p = self.install(home, 'grep -q OLDJOB "$3" && touch "$HOME/loaded" || exit 5')
+                self.assertNotEqual(p.returncode, 0)
+                self.assertEqual((old.read_text(), [f.name for f in agents.iterdir()], (home / "loaded").exists()), ("OLDJOB", [old.name], True))
 
 
 class ModelTests(unittest.TestCase):

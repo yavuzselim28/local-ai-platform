@@ -197,13 +197,14 @@ class ReleaseSync:
         if self.dry_run:
             return
         if self._failed():
-            save_state(STATE, {"failed": tag})
-            if switched:
+            if switched:                 # first of all; the mark is there since before the switch
                 try:
                     self._apps_back(previous, current, migrated=pins["open-webui"] != current)
                 except Exception as e:
                     self.r.add(NAME, "Rollback", FAIL, f"abgebrochen ({type(e).__name__}: {str(e)[:200]}) — bitte prüfen. "
                                f"DB-Backup: {self.backup}")
+            else:
+                save_state(STATE, {"failed": tag})
             log_change(NAME, previous, tag, "auto", "fehlgeschlagen",
                        "; ".join(c.message for c in self.r.checks if c.level == FAIL))
             return

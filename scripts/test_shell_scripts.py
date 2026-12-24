@@ -9,6 +9,7 @@ import os
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -405,6 +406,28 @@ class TestSopsSetup(unittest.TestCase):
                 self.assertNotEqual(p.returncode, 0)
                 self.assertEqual(writes, [], p.stderr)
 
+    def test_key_from_the_clipboard(self):
+        """What is checked is what gets stored, and a key that does not decrypt gives way to the one before."""
+        old = "b2xk"                                        # base64 of "old"
+        for decrypts in (True, False):
+            with self.subTest(decrypts=decrypts):
+                self.setUp()
+                self.with_remote()
+                self.calls.write_text("")
+                stored = self.root / "stored"
+                for name, body in (
+                        ("sops", ""), ("pbcopy", "cat >/dev/null"),
+                        ("pbpaste", 'if [ -e "$CALLS.read" ]; then echo swapped; else touch "$CALLS.read"; echo "BEGIN PGP PRIVATE KEY BLOCK good"; fi'),
+                        ("gpg", 'case "$*" in *--list-keys*) echo fpr:::::::::GOOD;; *--show-keys*) grep -q good && echo fpr:::::::::GOOD;; esac; exit 0'),
+                        ("kubectl", f'case "$*" in *"-o name"*) echo secret/sops-gpg;; *"get secret"*) printf {old};; *" exec "*) {"echo ok" if decrypts else "exit 1"};;'
+                                    f' *"create secret"*) cat >> {stored}; echo >> {stored};; *" apply -f -"*) cat >/dev/null;; esac')):
+                    (self.bin / name).write_text(STUB + body + "\n")
+                    (self.bin / name).chmod(0o755)
+                p, _ = self.script("sops-setup.sh")
+                self.assertEqual(p.returncode == 0, decrypts, p.stderr)
+                self.assertEqual([s for s in stored.read_text().splitlines() if s],
+                                 ["BEGIN PGP PRIVATE KEY BLOCK good"] + ([] if decrypts else ["old"]))
+
     def test_first_setup_creates_and_never_replaces(self):
         p, writes = self.sops_setup("exit 0")
         self.assertTrue([w for w in writes if "create secret" in w and "dry-run" not in w], p.stderr)
@@ -413,6 +436,54 @@ class TestSopsSetup(unittest.TestCase):
         p, writes = self.sops_setup("exit 0", create="exit 1")         # somebody else was faster
         self.assertNotEqual(p.returncode, 0)
         self.assertEqual(len(writes), 1, writes)
+
+
+class TestCopyRunbook(unittest.TestCase):
+    """The script in docs/runbooks/copy-pvc-data.md: interrupted at any step, a second start finishes it without loss."""
+    def test_interrupted_anywhere(self):
+        text = (REPO / "docs/runbooks/copy-pvc-data.md").read_text()
+        block = text[text.index("        - |\n") + len("        - |\n"):text.index("      volumeMounts:")]
+        stop = 0
+        while True:
+            stop += 1
+            with tempfile.TemporaryDirectory() as d:
+                root, bin_ = Path(d), Path(d) / "bin"
+                old, new = root / "old", root / "new"
+                for folder in (old, new, bin_):
+                    folder.mkdir()
+                with contextlib.closing(sqlite3.connect(old / "webui.db")) as c:
+                    c.execute("create table t(x)")
+                    c.commit()
+                source = {"webui.db": (old / "webui.db").read_bytes(), "webui.db-journal": b"", ".hidden": b"h", "a b": b"source"}
+                before = {"webui.db": b"present", "webui.db-wal": b"log", "a b": b"present", ".other": b"o"}
+                for folder, content in ((old, source), (new, before)):
+                    for name, data in content.items():
+                        (folder / name).write_bytes(data)
+                for name in ("mkdir", "cp", "mv", "touch", "rm", "rmdir", "sync"):
+                    (bin_ / name).write_text(f'#!/bin/bash\nread -r n < "{root}/steps"; echo $((n + 1)) > "{root}/steps"\n[ "$n" -ne "$STOP" ] || exit 1\n'
+                                             f'PATH=/bin:/usr/bin exec {"true" if name == "sync" else name} "$@"\n')      # a real sync takes a second
+                    (bin_ / name).chmod(0o755)
+                (bin_ / "python3").write_text("#!/bin/sh\nexit 0\n")       # the check of the copies; only slows the many runs down
+                (bin_ / "python3").chmod(0o755)
+                script = "\n".join(line[10:] for line in block.splitlines()).replace("/new", str(new)).replace("/old/", f"{old}/")
+
+                def run(at, script=script, root=root, bin_=bin_):
+                    (root / "steps").write_text("1\n")
+                    p = subprocess.run(["sh", "-ec", script], env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "STOP": str(at)},
+                                       capture_output=True, text=True, timeout=30)
+                    self.assertEqual("DONE" in p.stdout, p.returncode == 0)
+                    return p.returncode
+                done = run(stop) == 0
+                if not done and run(0):              # interrupted while clearing up at the very end, or before the first change
+                    self.assertTrue((new / ".before-copy").exists())
+                content = lambda folder: {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file() and p.name not in (".copied", ".moved")}  # noqa: E731
+                if (new / ".copy").exists():         # stopped between .before-copy and .copied: refused, nothing moved yet
+                    self.assertEqual(content(new), before, stop)
+                else:
+                    self.assertEqual((content(new), content(new / ".before-copy")), (source, before), stop)
+                if done:
+                    self.assertGreater(stop, 10)
+                    return
 
 
 class TestOneStarter(unittest.TestCase):
