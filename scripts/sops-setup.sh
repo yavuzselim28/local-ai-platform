@@ -31,7 +31,10 @@ store() {   # private key on stdin → secret argocd/sops-gpg
 
 if [ -z "$FPR" ] && [ -z "$CLUSTER_FPR" ]; then          # fresh setup: make the key, never in the real keyring
   T=$(mktemp -d); chmod 700 "$T"; trap 'gpgconf --homedir "$T" --kill gpg-agent 2>/dev/null; rm -rf "$T"' EXIT
-  GNUPGHOME=$T gpg --batch --passphrase '' --quick-gen-key "$NAME" default default never 2>/dev/null
+  # RSA: readable by every GnuPG 2.x, whatever version the repo server ships
+  GNUPGHOME=$T gpg --batch --passphrase '' --quick-gen-key "$NAME" rsa3072 default never 2>/dev/null
+  GNUPGHOME=$T gpg --batch --passphrase '' --quick-add-key \
+    "$(GNUPGHOME=$T gpg --list-keys --with-colons "$NAME" | awk -F: '/^fpr/{print $10; exit}')" rsa3072 encr never 2>/dev/null
   GNUPGHOME=$T gpg --batch --armor --export "$NAME" | gpg --batch --import 2>/dev/null
   GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | store
   GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | pbcopy
@@ -57,4 +60,9 @@ grep -q "$FPR" .sops.yaml || echo "⚠ $FPR steht nicht in .sops.yaml — ArgoCD
 kubectl apply --server-side --field-manager=sops-setup -f argocd/repo-server-sops.yaml >/dev/null
 kubectl -n argocd rollout restart deploy/argocd-repo-server >/dev/null   # re-imports a changed key
 kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=180s >/dev/null
+# The imported key must really decrypt, not just be there: on 2026-12-24 a fresh pod answered "Bad secret key" for a
+# key that worked after a restart (cause unknown); ArgoCD then only shows the app as "Unknown".
+kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- \
+  sh -c 'echo ok | gpg --batch --trust-model always -r "$1" -e 2>/dev/null | gpg --batch -d 2>/dev/null' sh "$FPR" | grep -qx ok ||
+  { echo "✗ Der Repo-Server kann mit $FPR nicht entschlüsseln — Schlüssel unbrauchbar, neu erzeugen"; exit 1; }
 echo "✓ Repo-Server mit KSOPS ($(kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- kustomize version))"
