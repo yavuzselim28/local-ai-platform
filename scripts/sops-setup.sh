@@ -20,7 +20,7 @@ while IFS= read -r arg; do KUBE+=("$arg"); done < <(python3 scripts/settings.py 
 [ ${#KUBE[@]} -gt 0 ] || { echo "✗ No cluster configured (environment.json)" >&2; exit 1; }
 kubectl() { command kubectl "${KUBE[@]}" "$@"; }
 key_fpr() { gpg --batch --show-keys --with-colons 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }   # of a key on stdin
-FPR=$(gpg --list-keys --with-colons "$NAME" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}')
+FPR=$(gpg --list-keys --with-colons "$NAME" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}' || true)   # none yet: gpg fails, that is fine here
 CLUSTER_FPR=$(kubectl -n argocd get secret sops-gpg -o jsonpath='{.data.private\.asc}' 2>/dev/null | base64 -d | key_fpr || true)
 
 store() {   # private key on stdin → secret argocd/sops-gpg
