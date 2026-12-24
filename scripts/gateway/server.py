@@ -142,9 +142,13 @@ class Handler(BaseHTTPRequestHandler):
                        "noch und braucht den Speicher — Log: ~/Library/Logs/mlxvlm-vision.log"
                        if wanted == "vision" else "Weder Daily noch Coder laufen — ai-qwen-mlx starten")
                 return self.send_json(503, {"error": {"message": msg}})
-            if held and target != wanted:
-                held.end()
-                held = None
+            if target != wanted:   # answered by the other model: hold that one instead
+                if held:
+                    held.end()
+                held = self.app.manager(target)
+                if held and not held.join():
+                    held = None    # it is being unloaded right now
+                    return self.send_json(503, {"error": {"message": "Modell wird gerade gewechselt — bitte noch einmal senden"}})
             wing = memory_wing(self.headers, config.memory_owner(), config.memory_require_user())
             memory = self.app.memory if wing else None
             msgs = body.get("messages") or []

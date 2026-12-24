@@ -7,8 +7,9 @@ waiting rival can lose its turn to them, but never longer than that limit.
 
 Locking rules: rivals share one condition, so "who may load" is decided in one place. Only state is read/changed under
 it — starting up, stopping and probing happen outside. A waiting request holds nothing the other side needs (no
-deadlock); _starting/_stopping mark the memory as taken while a server is on its way up or down. A server the gateway
-did not start itself (running externally) is used but never stopped.
+deadlock); _starting/_stopping mark the memory as taken while a server is on its way up or down. A server that does not
+end even after SIGKILL stays ours and keeps the memory. A server the gateway did not start itself (running externally) is
+used but never stopped; as a rival it holds the memory, so nothing is started next to it.
 
 Dependencies (process start, reachability, clock) are injected → testable without real models.
 """
@@ -67,6 +68,9 @@ class OnDemandModel:
             self._terminate(proc, reason)
         finally:
             with self._cond:
+                if proc.poll() is None:           # did not end: its memory is not free, so do not forget it
+                    log.error("❌ %s ließ sich nicht beenden, der Speicher bleibt belegt", self.label)
+                    self._proc = proc
                 self._stopping = False
                 self._cond.notify_all()
 
@@ -83,6 +87,15 @@ class OnDemandModel:
             self._active += 1
             self._last_used = self._clock()
 
+    def join(self) -> bool:
+        """begin() for a server that must already be loaded; False (and nothing to end) if it is on its way down."""
+        with self._cond:
+            if self._stopping:
+                return False
+            self._active += 1
+            self._last_used = self._clock()
+            return True
+
     def end(self) -> None:
         with self._cond:
             self._active = max(0, self._active - 1)
@@ -91,7 +104,8 @@ class OnDemandModel:
 
     def ensure_up(self) -> bool:
         with self._cond:                          # just being unloaded: it still answers, but not for long
-            self._cond.wait_for(lambda: not self._stopping, timeout=self._rival_wait)
+            if not self._cond.wait_for(lambda: not self._stopping, timeout=self._rival_wait):
+                return False
         if self._is_up():
             return True
         if not self._claim():
@@ -99,12 +113,11 @@ class OnDemandModel:
         try:
             return self._start()
         finally:
-            with self._cond:
-                self._starting -= 1
-                self._cond.notify_all()
+            self._release()
 
     def _claim(self) -> bool:
-        """Reserve the memory: wait until no rival needs it, then stop idle ones. False after rival_wait."""
+        """Reserve the memory: wait until no rival needs it, then stop idle ones. False after rival_wait, or if a rival
+        cannot be stopped (not ours, or it does not end)."""
         def blocked() -> list[OnDemandModel]:
             return [m for m in (self, *self.rivals) if m._stopping] + \
                 [r for r in self.rivals if r._starting or (r._owned_running() and r._active)]
@@ -120,12 +133,20 @@ class OnDemandModel:
         try:
             for rival, proc in idle:              # returns once the process is gone → memory is free
                 rival._finish_stop(proc, f"Platz für {self.label}")
+            # we hold the reservation: a rival that still answers or runs now will not go away by itself
+            holding = next((r for r in self.rivals if r._owned_running() or r._is_up()), None)
         except BaseException:
-            with self._cond:
-                self._starting -= 1
-                self._cond.notify_all()
+            self._release()
             raise
-        return True
+        if holding:
+            log.warning("⚠️ %s nicht gestartet: %s läuft weiter und belegt den Speicher", self.label, holding.label)
+            self._release()
+        return holding is None
+
+    def _release(self) -> None:
+        with self._cond:
+            self._starting -= 1
+            self._cond.notify_all()
 
     def _start(self) -> bool:
         with self._cond:                          # only decide + start, don't wait
@@ -153,7 +174,7 @@ class OnDemandModel:
                 return False
             proc = self._take()
         self._finish_stop(proc, f"{int(idle_for // 60)} min Leerlauf")
-        return True
+        return proc.poll() is not None
 
     def stop(self, reason: str) -> None:
         with self._cond:

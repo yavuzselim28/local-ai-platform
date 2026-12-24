@@ -425,12 +425,42 @@ class TestRivals(unittest.TestCase):
         self.vision.end()
         self.assertTrue(self.coder.ensure_up())
 
-    def test_external_rival_is_never_stopped(self):
+    def test_external_rival_is_never_stopped_and_keeps_the_memory(self):
         ext = FakeProc()
         self.cp.append(ext)             # running, but not started by the gateway
-        self.vision.ensure_up()
-        self.assertTrue(ext.alive)
+        with self.assertLogs("gateway.coder", "WARNING"):
+            self.assertFalse(self.vision.ensure_up())
+        self.assertEqual((ext.alive, self.vp), (True, []))
         self.assertEqual(self.coder.state(), "läuft extern")
+        ext.alive = False
+        self.assertTrue(self.vision.ensure_up())        # nothing stays reserved
+
+    def test_rival_that_does_not_end_keeps_the_memory(self):
+        """Counts living processes, not _proc: that field alone looked free while the server was still running."""
+        self.coder.ensure_up()
+        stuck = self.cp[0]
+        stuck.terminate = stuck.kill = lambda: None
+
+        def wait(timeout=None):
+            raise subprocess.TimeoutExpired("coder", timeout)
+        stuck.wait = wait
+        for _ in range(2):
+            with self.assertLogs("gateway.coder", "ERROR"):
+                self.assertFalse(self.vision.ensure_up())
+            self.assertEqual((stuck.alive, self.vp), (True, []))
+        self.assertEqual(self.coder.state(), "geladen (vom Gateway gestartet)")
+        stuck.alive = False                              # ended after all
+        self.assertTrue(self.vision.ensure_up())
+
+    def test_model_on_its_way_down_is_not_offered(self):
+        self.coder.ensure_up()
+        self.coder._stopping = True                      # still answers, and the stop takes longer than the limit
+        self.assertFalse(self.coder.ensure_up())
+        self.assertFalse(self.coder.join())
+        self.assertEqual(self.coder._active, 0)
+        self.coder._stopping = False
+        self.assertTrue(self.coder.join())
+        self.assertEqual(self.coder._active, 1)
 
 
 class TestCoderManager(unittest.TestCase):
@@ -734,6 +764,33 @@ class TestThinkBudget(unittest.TestCase):
                 self.chat("qwen-vision", img_msg()["content"])
             ctx.exception.close()
         self.assertEqual((ctx.exception.code, app.vision._active), (503, 0))
+
+    def test_fallback_to_coder_holds_the_coder(self):
+        """Daily is down and Coder answers: Vision must not push it out in the middle of that answer."""
+        app = self.gateway.app
+        app.coder = CoderManager(start_process=lambda: self.fail("already up"), is_up=lambda: True, idle_seconds=60)
+        ports = {"daily": dataclasses.replace(config.DAILY, port=1), "coder": dataclasses.replace(config.CODER, port=self.fake.port)}
+        with mock.patch.dict(config.TARGETS, ports), self.assertLogs("gateway.server", "WARNING"):
+            seen, done = [], threading.Event()
+
+            def watch():
+                while not done.is_set():
+                    seen.append(app.coder._active)
+                    time.sleep(0.01)
+            t = threading.Thread(target=watch)
+            t.start()
+            _, _, row = self.chat("qwen-daily")
+            done.set(); t.join()
+            self.assertEqual((row["target"], max(seen)), ("coder", 1))
+            deadline = time.time() + 2
+            while app.coder._active and time.time() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(app.coder._active, 0)
+            app.coder._stopping = True                            # just being unloaded: no answer from it
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.chat("qwen-daily")
+            ctx.exception.close()
+            self.assertEqual((ctx.exception.code, app.coder._active), (503, 0))
 
     def test_triage_easy_question_answers_without_thinking(self):
         os.environ["QWEN_AUTO_TRIAGE"] = "1"   # off by default in this class — explicitly on here
