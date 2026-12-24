@@ -22,7 +22,12 @@ echo "⏳ Warte bis Pods ready sind..."
 # must match, so the one of another checkout keeps running (port 80 is taken then, reported below).
 FORWARD=(port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx)
 answers() { curl -s -m 3 -o /dev/null http://127.0.0.1:80; }
-webui() { curl -sf -m 3 -H 'Host: chat.local' http://127.0.0.1:80/api/version 2>/dev/null | grep -q '"version"'; }
+PROBE="chat-local-$$-$RANDOM$RANDOM"
+# Any Open WebUI could answer there; only ours shows up in the access log of the ingress controller of this cluster
+webui() {
+  curl -sf -m 3 -H 'Host: chat.local' "http://127.0.0.1:80/api/version?probe=$PROBE" 2>/dev/null | grep -q '"version"' &&
+    "${KUBECTL[@]}" logs -n ingress-nginx deploy/ingress-nginx-controller --since=2m 2>/dev/null | grep -q "probe=$PROBE"
+}
 webui_soon() { local _; for _ in $(seq 1 15); do webui && return 0; sleep 1; done; return 1; }   # nginx needs a moment for the ingress
 sudo pkill -f "^$(printf '%s' "${KUBECTL[*]} ${FORWARD[*]}" | sed 's/[][\.*^$+?(){}|]/\\&/g')\$" 2>/dev/null
 sleep 2
@@ -30,7 +35,7 @@ FORWARD_PID=""
 if answers; then   # Docker Desktop publishes LoadBalancer services on this Mac by itself
   [ "$("${KUBECTL[@]}" get svc ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.type}')" = LoadBalancer ] ||
     stop "Port 80 ist schon belegt, z. B. durch chat-local eines anderen Checkouts"
-  webui_soon || stop "Port 80 ist belegt, aber nicht von Open WebUI (http://chat.local antwortet nicht richtig)"
+  webui_soon || stop "Port 80 ist belegt, aber nicht vom Open WebUI dieses Clusters"
 else
   "${SUDO_KUBECTL[@]}" "${FORWARD[@]}" &
   FORWARD_PID=$!

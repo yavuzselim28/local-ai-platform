@@ -30,7 +30,7 @@ STUBS = {
     "kubectl": 'case "$*" in *readyReplicas*) echo 1;; *sync.revision*) echo "$(git -C "$CHECKOUT" rev-parse HEAD) Synced Healthy";;'
                ' *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *spec.type*) echo "$INGRESS_TYPE";;'
                ' *port-forward*) [ "$FORWARD_STUB" = dies ] && exit 1; touch "$CALLS.port80"; [ "$FORWARD_STUB" = stays ] && exec /bin/sleep 5;;'
-               ' "$FAIL") exit 1;; esac',
+               ' *" logs "*) [ -n "$OTHER_CLUSTER" ] || grep -o "probe=[^ ]*" "$CALLS";; "$FAIL") exit 1;; esac',
     "curl": 'case "$*" in *api.github.com*) echo \'{"tag_name": "v9.9.9"}\';;'
             ' *127.0.0.1:80/api/version*) [ -e "$CALLS.port80" ] && [ "$PORT_80" = webui ] && echo \'{"version": "9.9.9"}\';; */api/version*) echo \'{"version": "9.9.9"}\';;'
             ' */health*) echo \'{"daily": true, "memory": true}\';; *127.0.0.1:80) [ -e "$CALLS.port80" ];; esac',
@@ -69,7 +69,8 @@ class TestClusterOfTheCheckout(unittest.TestCase):
 
     def script(self, name, cwd=None, **extra):
         env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": str(self.calls), "CHECKOUT": str(self.repo),
-               "KUBECONFIG": "/user/config", "HOME": str(self.root), "FAIL": "-", "FORWARD_STUB": "", "INGRESS_TYPE": "NodePort", "PORT_80": "webui", **extra}
+               "KUBECONFIG": "/user/config", "HOME": str(self.root), "FAIL": "-", "FORWARD_STUB": "", "INGRESS_TYPE": "NodePort", "PORT_80": "webui",
+               "OTHER_CLUSTER": "", **extra}
         p = subprocess.run(["bash", str(self.repo / "scripts" / name)], env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
         return p, self.calls.read_text().splitlines()
 
@@ -152,6 +153,15 @@ class TestClusterOfTheCheckout(unittest.TestCase):
             with self.subTest(kind):
                 (Path(f"{self.calls}.port80").touch if kind == "LoadBalancer" else Path(f"{self.calls}.port80").unlink)()
                 p, _ = self.script("start.sh", INGRESS_TYPE=kind, PORT_80="something else")
+                self.assertNotEqual(p.returncode, 0)
+                self.assertNotIn("Done", p.stdout)
+
+    def test_chat_local_answered_by_the_open_webui_of_another_cluster(self):
+        """Same version, same answer; only the access log of the own ingress controller tells them apart."""
+        for kind in ("LoadBalancer", "NodePort"):
+            with self.subTest(kind):
+                (Path(f"{self.calls}.port80").touch if kind == "LoadBalancer" else Path(f"{self.calls}.port80").unlink)()
+                p, _ = self.script("start.sh", INGRESS_TYPE=kind, OTHER_CLUSTER="yes")
                 self.assertNotEqual(p.returncode, 0)
                 self.assertNotIn("Done", p.stdout)
 
