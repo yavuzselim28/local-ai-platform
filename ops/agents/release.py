@@ -8,10 +8,12 @@ If a step fails, ArgoCD goes back to the previous revision, and scheduled runs l
 newer one appears ("ops patch" by hand tries again). A tag that was moved after it was fetched is refused.
 
 Not covered: Homebrew packages and Docker Desktop have no fixed versions and are left alone; "ops versions" shows
-differences. The rollback does not restore the Open WebUI database (backup in ~/Backups)."""
+differences. If the release brought another Open WebUI version, the rollback also restores its database
+(agents/webui_db.py); what was written after the backup is lost then."""
 from __future__ import annotations
 
 import json
+import os
 import re
 
 from lib import (ARGO_APPS, FAIL, INFO, OK, REPO_DIR, WARN, WEBUI_APP, WEBUI_NS, WEBUI_URL, argo_app, argo_refresh, git,
@@ -22,6 +24,7 @@ APPS = (*ARGO_APPS, "secrets")
 STATE = "release"              # ops/state/release.json: {"failed": tag}
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 NAME = "Release"
+HEALTHY_S = int(os.environ.get("OPS_RELEASE_TIMEOUT_S", "600"))   # how long a release may take to become healthy
 
 
 def newest(tags: list[str]) -> str:
@@ -71,6 +74,7 @@ class ReleaseSync:
 
     def __init__(self, agent, retry_failed: bool = True):
         self.agent, self.r, self.dry_run, self.retry_failed = agent, agent.r, agent.dry_run, retry_failed
+        self.backup = None
 
     def _failed(self) -> bool:
         return any(c.level == FAIL for c in self.r.checks)
@@ -103,27 +107,29 @@ class ReleaseSync:
         return tag
 
     def _apps(self, tag: str, previous: str, webui: str) -> bool:
-        """All applications on the tag, otherwise back to the previous revision."""
+        """Move all applications to the tag; False if they do not become healthy."""
         commit = git("rev-parse", f"{tag}^{{commit}}")[1]
-        backup = self.agent.backup_webui_db()
-        if not backup:
-            self.r.add(NAME, "Backup", FAIL, "DB-Backup fehlgeschlagen — nichts geändert")
-            return False
         ok, detail = set_argo_revision(tag)
-        if ok and self.agent.wait(lambda: apps_ready(commit, webui), 600, 10):
-            self.r.add(NAME, "ArgoCD-Apps", OK, f"{previous} → {tag}, synchron und gesund (Backup: {backup.name})")
+        if ok and self.agent.wait(lambda: apps_ready(commit, webui), HEALTHY_S, 5):
+            self.r.add(NAME, "ArgoCD-Apps", OK, f"{previous} → {tag}, synchron und gesund (Backup: {self.backup.name})")
             return True
         self.r.add(NAME, "ArgoCD-Apps", FAIL, f"{tag} nicht gesund {detail if not ok else ''}".strip()
-                   + f". DB-Backup: {backup}")
+                   + f". DB-Backup: {self.backup}")
         return False
 
-    def _apps_back(self, previous: str) -> None:
+    def _apps_back(self, previous: str, webui: str, migrated: bool) -> None:
+        """Back to the previous revision; with another Open WebUI version also its database."""
         def back() -> bool:
             apps = [argo_app(n) for n in APPS]
             return all(a.get("sync") == "Synced" and a.get("health") == "Healthy" for a in apps) \
                 and len({a.get("revision") for a in apps}) == 1 and argo_revision() == previous
         ok, detail = set_argo_revision(previous)
-        ok = ok and self.agent.wait(back, 600, 10)
+        if ok and migrated:
+            self.agent.wait(lambda: _image_tag(WEBUI_NS, WEBUI_APP) == webui, 300, 3)
+            restored, why = self.agent.restore_webui_db(self.backup)
+            self.r.add(NAME, "Datenbank", WARN if restored else FAIL, f"zurückgespielt aus {why}" if restored else
+                       f"NICHT zurückgespielt ({why}) — Backup: {self.backup}")
+        ok = ok and self.agent.wait(back, 600, 5)
         self.r.add(NAME, "Rollback", WARN if ok else FAIL, f"ArgoCD zurück auf {previous}" if ok else
                    f"ArgoCD-Rollback auf {previous} NICHT bestätigt — bitte prüfen. {detail}")
 
@@ -144,13 +150,17 @@ class ReleaseSync:
         if moved:
             self.agent.act(f"ArgoCD-Apps {previous} → {tag} (DB-Backup, Prüfung, bei Fehler zurück)")
         switched = moved and not self.dry_run
+        if switched:
+            self.backup = self.agent.backup_webui_db()
+            if not self.backup:   # nothing changed yet, so the next run may try again
+                return self.r.add(NAME, "Backup", FAIL, "DB-Backup fehlgeschlagen — nichts geändert")
         if not switched or self._apps(tag, previous, pins["open-webui"]):
             self.agent.pinned_components(pins)
         if self.dry_run:
             return
         if self._failed():
             if switched:
-                self._apps_back(previous)
+                self._apps_back(previous, current, migrated=pins["open-webui"] != current)
             save_state(STATE, {"failed": tag})
             log_change(NAME, previous, tag, "auto", "fehlgeschlagen",
                        "; ".join(c.message for c in self.r.checks if c.level == FAIL))

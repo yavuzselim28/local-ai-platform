@@ -53,8 +53,9 @@ Preview: `AI_UPDATES=release ai ops patch --dry-run`. Back to normal: `ai config
 Making a release: `ai ops versions --write`, commit, push, then `git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0`.
 
 Limits: Homebrew and Docker Desktop are not updated in this channel (no fixed versions), mlx-vlm is only compared by
-`ai ops versions`, mlx-lm waits until the AI stack is off, the gateway key is not rotated (it comes from the release), and
-the rollback does not restore the Open WebUI database.
+`ai ops versions`, mlx-lm waits until the AI stack is off, and the gateway key is not rotated (it comes from the release).
+If a release brings another Open WebUI version and fails, its database is restored from the backup taken right before:
+what was written in between is lost, the replaced file stays on the volume as `webui.db.failed`.
 
 ## Several clusters
 A checkout manages exactly one cluster: `dev` (context `docker-desktop`) with Open WebUI on port 3000, or the one named in its
@@ -82,8 +83,8 @@ Traceability: every applied, rolled back or failed change is recorded with its t
 scout's assessment in `ops/state/changes.jsonl` → `ai-report --changes`.
 
 Limits of the rollback: manifests are reapplied, but CRD changes and newly added objects remain; the check afterwards
-detects "not running", not subtly changed behaviour. Open WebUI rolls back via `git revert`, but not the DB migration
-of a major version (the DB backup in `~/Backups` covers that).
+detects "not running", not subtly changed behaviour. Open WebUI rolls back via `git revert`, including its
+database (`agents/webui_db.py`).
 
 ## Deliberately NOT automatic
 - macOS updates, Kubernetes itself (it comes with Docker Desktop)

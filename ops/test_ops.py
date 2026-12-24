@@ -519,6 +519,7 @@ class TestReleaseChannel(unittest.TestCase):
         self.revision, self.healthy, self.webui, self.log, self.component_fails = "main", True, "0.14.0", [], False
         self.saved = [(lib, "REPO_DIR", lib.REPO_DIR)] + [(release, n, getattr(release, n)) for n in (
             "argo_revision", "set_argo_revision", "apps_ready", "argo_app", "_image_tag", "log_change")]
+        self.restored, self.backup_ok = [], True
         lib.REPO_DIR = self.repo
         release.argo_revision = lambda: self.revision
         release.set_argo_revision = self.set_revision
@@ -552,7 +553,8 @@ class TestReleaseChannel(unittest.TestCase):
 
     def sync(self, dry_run=False, retry=True):
         a = patch.PatchAgent("daily", dry_run=dry_run, channel="release", retry_failed=retry)
-        a.k8s_ready, a.backup_webui_db = (lambda: True), (lambda: Path("webui.db"))
+        a.k8s_ready, a.backup_webui_db = (lambda: True), (lambda: Path("webui.db") if self.backup_ok else None)
+        a.restore_webui_db = lambda path: (self.restored.append((self.revision, path.name)), (True, path.name))[1]
         a.wait = lambda check, *x: check()
         def components(pins):
             self.log.append(("components", pins["n"]))
@@ -604,6 +606,23 @@ class TestReleaseChannel(unittest.TestCase):
         self.assertEqual(self.revision, "v1.0.0")
         self.assertEqual(self.sync().level, OK)            # by hand
         self.assertEqual(self.revision, "v1.1.0")
+
+    def test_database_is_restored_only_if_webui_changed(self):
+        self.healthy = False
+        self.tag("v1.1.0", webui="0.14.0")                 # same Open WebUI: keep what users wrote meanwhile
+        self.sync()
+        self.assertEqual(self.restored, [])
+        self.tag("v1.2.0", webui="0.14.3")
+        self.sync()
+        self.assertEqual(self.restored, [("main", "webui.db")])   # after the applications went back
+
+    def test_failed_backup_changes_nothing_and_is_retried(self):
+        self.tag("v1.1.0")
+        self.backup_ok = False
+        self.assertEqual(self.sync().level, FAIL)
+        self.assertEqual((self.revision, self.log), ("main", []))
+        self.backup_ok = True
+        self.assertEqual(self.sync(retry=False).level, OK)
 
     def test_failed_component_also_takes_the_apps_back(self):
         self.tag("v1.1.0")
@@ -668,6 +687,82 @@ class TestClusterSelection(unittest.TestCase):
         for path in lib.OPS_DIR.rglob("*.py"):
             if not path.name.startswith("test_"):
                 self.assertNotRegex(path.read_text(), r"run\(f?[\"']kubectl", path.name)
+
+
+class TestWebuiDb(unittest.TestCase):
+    """The scripts that run inside the pod, here against a local folder; kubectl is faked."""
+    def setUp(self):
+        import sqlite3
+        from agents import webui_db
+        self.db, self.sqlite3 = webui_db, sqlite3
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def script(self, text):
+        exec(compile(text.replace(self.db.DATA, str(self.data)).replace("/tmp/webui-backup.db", str(self.data / "copy.db")), "pod", "exec"), {})
+
+    def rows(self, name):
+        with contextlib.closing(self.sqlite3.connect(self.data / name)) as c:
+            return [r[0] for r in c.execute("select x from t")]
+
+    def live(self):
+        c = self.sqlite3.connect(self.data / "webui.db")
+        c.execute("pragma journal_mode=wal")
+        c.execute("pragma wal_autocheckpoint=0")
+        c.execute("create table if not exists t(x)")
+        return c
+
+    def test_backup_contains_writes_still_in_the_wal(self):
+        c = self.live()
+        c.execute("insert into t values ('new chat')")
+        c.commit()
+        self.script(self.db.BACKUP_PY)
+        self.assertEqual(self.rows("copy.db"), ["new chat"])
+        self.assertTrue(self.db.intact(self.data / "copy.db"))
+        c.close()
+
+    def test_restore_replaces_and_keeps_the_failed_one(self):
+        with contextlib.closing(self.live()) as c:
+            c.execute("insert into t values ('good')")
+            c.commit()
+        self.script(self.db.BACKUP_PY)
+        (self.data / "copy.db").rename(self.data / "webui.db.restore")
+        with contextlib.closing(self.live()) as c:
+            c.execute("update t set x = 'migrated'")
+            c.commit()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.script(self.db.RESTORE_PY)
+        self.assertEqual(out.getvalue(), "restored\n")
+        self.assertEqual((self.rows("webui.db"), self.rows("webui.db.failed")), (["good"], ["migrated"]))
+
+    def test_webui_is_always_started_again(self):
+        c = self.live()
+        c.close()
+        calls = []
+        def fake(cmd, **k):
+            calls.append(" ".join(cmd))
+            return (1, "boom") if " run " in calls[-1] else (0, "")
+        saved = self.db.run, self.db.time.sleep, self.db.argo_refresh
+        self.db.run, self.db.time.sleep, self.db.argo_refresh = fake, (lambda s: None), (lambda n: None)
+        try:
+            ok, why = self.db.restore(self.data / "webui.db")
+        finally:
+            self.db.run, self.db.time.sleep, self.db.argo_refresh = saved
+        self.assertEqual((ok, why), (False, "boom"))
+        self.assertTrue(any("--replicas=1" in c for c in calls))
+        self.assertTrue(calls[-1].endswith("skip-reconcile-"))
+
+    def test_broken_backup_touches_nothing(self):
+        bad = self.data / "bad.db"
+        bad.write_bytes(b"x" * 5000)
+        saved, self.db.run = self.db.run, lambda *a, **k: self.fail("must not touch the cluster")
+        try:
+            self.assertFalse(self.db.restore(bad)[0])
+        finally:
+            self.db.run = saved
 
 
 class TestNoPersonalPaths(unittest.TestCase):

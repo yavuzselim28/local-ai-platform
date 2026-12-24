@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import tarfile
 import time
@@ -27,6 +26,7 @@ from pathlib import Path
 from lib import (BACKUP_DIR, ENVIRONMENT, WEBUI_URL, WEBUI_APP, WEBUI_NS, ENV, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
                  WARN, REPO_DIR, STATE_DIR, WEBUI_VALUES, Result, Update, argo_app, argo_refresh, gitops_push,
                  gitops_revert, docker_desktop_update, http_json, http_status, load_state, log_change, run, save_state, version_kind)
+from agents import webui_db
 from agents.health import _gh_releases, _image_tag
 from agents.scout import CACHE_VERSION, assess, auto_ok, model_ready
 
@@ -216,26 +216,8 @@ class PatchAgent:
                    f"{out[-150:]}")
 
     # ── Open WebUI ────────────────────────────────────────────
-    def backup_webui_db(self) -> Path | None:
-        rc, pod = run(["kubectl", "get", "pod", "-n", WEBUI_NS, "-l", f"app={WEBUI_APP}", "-o",
-                       "jsonpath={.items[0].metadata.name}"], timeout=20)
-        if rc != 0 or not pod:
-            rc, out = run(["kubectl", "get", "pods", "-n", WEBUI_NS, "-o", "name"], timeout=20, stderr=False)
-            pod = next((p.split("/")[-1] for p in out.split() if "webui" in p), "") if rc == 0 else ""
-        if not pod:
-            return None
-        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-        dest = BACKUP_DIR / f"webui-{datetime.now():%Y-%m-%d_%H%M}.db"
-        rc, out = run(["kubectl", "cp", f"{WEBUI_NS}/{pod}:/app/backend/data/webui.db", str(dest)], timeout=120)
-        try:
-            ok = rc == 0 and sqlite3.connect(dest).execute("pragma integrity_check").fetchone()[0] == "ok"
-        except sqlite3.Error:
-            ok = False
-        if not ok:
-            return None
-        for old in sorted(BACKUP_DIR.glob("webui-*.db"))[:-KEEP_BACKUPS]:
-            old.unlink()
-        return dest
+    backup_webui_db = staticmethod(lambda: webui_db.backup())
+    restore_webui_db = staticmethod(lambda path: webui_db.restore(path))
 
     def openwebui(self) -> None:
         current = _image_tag(WEBUI_NS, WEBUI_APP)
@@ -272,12 +254,14 @@ class PatchAgent:
         back = False
         if ok:
             argo_refresh(WEBUI_APP)
-            back = wait_until(lambda: argo_deployed(WEBUI_APP, rev) and
+            wait_until(lambda: _image_tag(WEBUI_NS, WEBUI_APP) == current, 300, 3)
+            restored, why = self.restore_webui_db(backup)   # the new version may have migrated it
+            back = restored and wait_until(lambda: argo_deployed(WEBUI_APP, rev) and
                               (http_json(f"{WEBUI_URL}/api/version", timeout=5) or {}).get("version")
                               == current, 600, 10)
         detail = (f"{latest} nicht gesund → git revert ({rev[:7]}), ArgoCD zurück auf {current}" if back else
                   f"{latest} nicht gesund und Rollback NICHT bestätigt ({rev}) — bitte prüfen: argocd.local")
-        detail += f". DB-Backup: {backup} (bei Hauptversionen ggf. zurückspielen — DB wurde evtl. migriert)"
+        detail += f". Datenbank {'zurückgespielt' if ok and restored else 'NICHT zurückgespielt'}: {backup}"
         self.r.add("Open WebUI", "Update", FAIL, detail)
         log_change("Open WebUI", current, latest, "auto", "zurückgerollt" if back else "fehlgeschlagen", detail)
 

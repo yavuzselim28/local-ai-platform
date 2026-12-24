@@ -22,6 +22,7 @@ URL="${URL:-$(git -C "$DIR" remote get-url origin)}"
 case "$URL" in
   https://*@*) echo "✗ The repo URL contains credentials — use a deploy key or an ArgoCD repo secret instead" >&2; exit 1;;
   https://*|ssh://*|git@*) ;;
+  http://10.254.254.254[:/]*) ;;   # a repo on this Mac (loopback alias), for trying out a release before publishing it
   *) echo "✗ Not a repo URL ArgoCD can use: $URL" >&2; exit 1;;
 esac
 KUBECTL=(kubectl)   # always the cluster of this checkout, whatever context is active (scripts/settings.py)
