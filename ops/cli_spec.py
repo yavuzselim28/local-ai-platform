@@ -33,6 +33,9 @@ COMMANDS = {
     "approve": (N_("review and approve queued major updates"),
                 N_("Minor/major versions where the scout found something relevant wait here for your y/n."),
                 [("--yes", N_("apply all queued updates without asking")), DRY_RUN, NO_AI]),
+    "versions": (N_("installed versions compared with the tested set"),
+                 N_("The tested set is versions.json in the repo. Exit code 1 if something differs."),
+                 [("--write", N_("record the installed versions as the tested set"))]),
     "rotate": (N_("replace the gateway key now, without downtime"),
                N_("Otherwise automatic every 90 days in the patch run. Run it right away if you suspect a leak.\n"
                   "Flow, failures, emergency: docs/runbooks/secret-rotation.md"),
@@ -46,6 +49,6 @@ COMMANDS = {
 # overview of "ops --help", grouped by task
 GROUPS = (
     (N_("Look"), ("status", "report")),
-    (N_("Check and update"), ("health", "patch", "approve")),
+    (N_("Check and update"), ("health", "patch", "approve", "versions")),
     (N_("Secrets"), ("rotate", "admin-key")),
 )

@@ -172,7 +172,7 @@ class TestCompletion(unittest.TestCase):
                          "neu erzeugen: python3 scripts/ai.py completion zsh > scripts/completion/ai.zsh")
 
 
-TRANSLATED_FILES = ("scripts/ai.py", "ops/ops.py", "ops/cli_spec.py")
+TRANSLATED_FILES = ("scripts/ai.py", "ops/ops.py", "ops/cli_spec.py", "ops/agents/versions.py")
 
 
 def marked_texts() -> list[str]:

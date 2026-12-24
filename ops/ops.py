@@ -107,7 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
     _help_args(p)
     # every option has a default here, so the dispatch can read any of them whatever the command
     p.set_defaults(command="status", dry_run=False, no_ai=False, quiet=False, no_updates=False, auto=False,
-                   yes=False, changes=False, days=30, daily=False)
+                   yes=False, write=False, changes=False, days=30, daily=False)
     sub = p.add_subparsers(dest="command", help=argparse.SUPPRESS)
     for name, (summary, details, options) in COMMANDS.items():
         c = sub.add_parser(name, add_help=False, formatter_class=HelpFormat, prog=f"ops {name}",
@@ -142,6 +142,9 @@ def main() -> int:
         return 0
     if a.command == "approve":
         return approve(a)
+    if a.command == "versions":
+        from agents.versions import main as versions
+        return versions(write=a.write)
     if a.command == "admin-key":   # Open WebUI admin key for the rotation agent → keychain
         from agents.rotate import store_admin_key
         ok, msg = store_admin_key()

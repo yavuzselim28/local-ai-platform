@@ -124,5 +124,13 @@
   "only run if today's scheduled run has not happened (launchd)": "nur laufen, wenn der heutige Termin noch nicht lief (für launchd)",
   "apply all queued updates without asking": "alle vorgemerkten Updates ohne Rückfrage einspielen",
   "only check whether a rotation would work now": "nur prüfen, ob eine Rotation jetzt klappen würde",
+  "installed versions compared with the tested set": "installierte Versionen im Vergleich zum getesteten Stand",
+  "The tested set is versions.json in the repo. Exit code 1 if something differs.": "Der getestete Stand ist versions.json im Repo. Exit-Code 1, wenn etwas abweicht.",
+  "record the installed versions as the tested set": "installierte Versionen als getesteten Stand festhalten",
+  "Not written, no fixed version for: {names}": "Nicht geschrieben, keine feste Version für: {names}",
+  "Recorded in {file}": "Festgehalten in {file}",
+  "Component": "Komponente",
+  "installed": "installiert",
+  "recorded": "festgehalten",
   "default": "Standard"
 }

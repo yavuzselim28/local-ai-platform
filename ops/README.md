@@ -31,6 +31,7 @@ python3 ops/ops.py approve                    # review queued major updates, app
 python3 ops/ops.py health                     # check state + updates
 python3 ops/ops.py patch                     # what runs automatically every day
 python3 ops/ops.py patch --dry-run           # show what the run would do
+python3 ops/ops.py versions                  # installed versions vs. versions.json (--write: record them)
 python3 ops/ops.py rotate                    # rotate the gateway key now, no downtime (--dry-run: check only)
 python3 ops/ops.py admin-key                 # store the Open WebUI admin key from the clipboard (keychain)
 python3 ops/test_ops.py                       # tests

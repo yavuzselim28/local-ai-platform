@@ -476,6 +476,33 @@ class TestAutoSchedule(unittest.TestCase):
         self.assertEqual(schedule("daily"), self.DAILY)
 
 
+class TestTestedVersions(unittest.TestCase):
+    """ops versions: compare and record the tested version set."""
+    def run_main(self, now, write, path):
+        from agents import versions
+        orig, versions.installed = versions.installed, lambda: now
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                return versions.main(write=write, path=path)
+        finally:
+            versions.installed = orig
+
+    def test_write_then_drift(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "versions.json"
+            self.assertEqual(self.run_main({"a": "1.0"}, False, path), 1)      # nothing recorded yet
+            self.assertEqual(self.run_main({"a": "1.0"}, True, path), 0)
+            self.assertEqual(self.run_main({"a": "1.1"}, False, path), 1)
+            self.assertEqual(json.loads(path.read_text()), {"a": "1.0"})       # comparing never writes
+
+    def test_moving_or_unknown_version_is_not_recorded(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "versions.json"
+            for bad in ("latest", ""):
+                self.assertEqual(self.run_main({"a": "1.0", "b": bad}, True, path), 1)
+                self.assertFalse(path.exists())
+
+
 class TestNoPersonalPaths(unittest.TestCase):
     """The platform runs from any checkout: no user name, home path, checkout path or repo owner in code or manifests."""
     # README (badges, clone URL), the personal reference ~/.zshrc and docs/ may name them
