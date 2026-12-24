@@ -24,5 +24,9 @@ case "$URL" in
   https://*|ssh://*|git@*) ;;
   *) echo "✗ Not a repo URL ArgoCD can use: $URL" >&2; exit 1;;
 esac
-manifest() { sed -e "s|@REPO_URL@|$URL|g" -e "s|@REVISION@|$REVISION|g" "$DIR/root.yaml.tmpl"; }
-if [ "$PRINT" = 1 ]; then manifest; else manifest | kubectl apply -f -; fi
+KUBECTL=(kubectl)   # always the cluster of this checkout, whatever context is active (scripts/settings.py)
+while IFS= read -r arg; do KUBECTL+=("$arg"); done < <(python3 "$DIR/../scripts/settings.py" kubectl)
+[ ${#KUBECTL[@]} -gt 1 ] || { echo "✗ No cluster configured (environment.json)" >&2; exit 1; }
+SERVICE="$(python3 "$DIR/../scripts/settings.py" webui-service)"
+manifest() { sed -e "s|@REPO_URL@|$URL|g" -e "s|@REVISION@|$REVISION|g" -e "s|@WEBUI_SERVICE@|$SERVICE|g" "$DIR/root.yaml.tmpl"; }
+if [ "$PRINT" = 1 ]; then manifest; else manifest | "${KUBECTL[@]}" apply -f -; fi

@@ -9,7 +9,7 @@ import json
 import re
 import shutil
 
-from lib import (ARGO_APPS, WEBUI_APP, WEBUI_NS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, OK, WARN, REPO_DIR, Result, Update, argo_app, docker_desktop_update, http_json,
+from lib import (ARGO_APPS, WEBUI_APP, WEBUI_NS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, ENVIRONMENT, OK, WEBUI_URL, WARN, REPO_DIR, Result, Update, argo_app, docker_desktop_update, http_json,
                  http_status, load_state, run, save_state, version_kind)
 
 DISK_WARN_GB, DISK_FAIL_GB = 50, 15
@@ -124,13 +124,14 @@ def check_ai_stack(r: Result) -> None:
         r.add("KI-Stack", "Gedächtnis", FAIL, "MemPalace: Datenbank-Integritätsprüfung fehlgeschlagen (Backup in ~/Backups)")
     else:
         r.add("KI-Stack", "Gedächtnis", OK, f"MemPalace {st.get('server', {}).get('version', '?')} läuft")
-    code = http_status("http://localhost:3000", timeout=5)
+    code = http_status(WEBUI_URL, timeout=5)
     if code == 200:
-        r.add("KI-Stack", "Open WebUI", OK, "erreichbar (localhost:3000)")
+        r.add("KI-Stack", "Open WebUI", OK, f"erreichbar ({WEBUI_URL})")
     else:
         r.add("KI-Stack", "Open WebUI", WARN, "nicht erreichbar (Pod/Service prüfen: kubectl -n ai get pods,svc)")
         return
-    check_remote(r)
+    if ENVIRONMENT.host:   # phone access and its login check belong to the everyday Open WebUI
+        check_remote(r)
 
 
 def check_gitops(r: Result) -> None:
@@ -272,6 +273,9 @@ def _guarded(r: Result, area: str, check, *args):
 
 
 def check_secrets(r: Result) -> None:
+    from settings import updates
+    if updates() == "release":
+        return r.add("Secrets", "Rotation", INFO, "Release-Modus: der Schlüssel kommt aus dem Release")
     from agents.rotate import check_rotation_ready
     check_rotation_ready(r)
 

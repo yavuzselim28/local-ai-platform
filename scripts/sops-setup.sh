@@ -15,6 +15,10 @@ cd "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 NAME="${1:-argocd-sops (local-ai-platform lab)}"
 command -v sops >/dev/null && command -v gpg >/dev/null || { echo "✗ sops/gpg fehlen: brew install sops gnupg"; exit 1; }
 
+KUBE=()   # the cluster of this checkout, whatever context is active (scripts/settings.py)
+while IFS= read -r arg; do KUBE+=("$arg"); done < <(python3 scripts/settings.py kubectl)
+[ ${#KUBE[@]} -gt 0 ] || { echo "✗ No cluster configured (environment.json)" >&2; exit 1; }
+kubectl() { command kubectl "${KUBE[@]}" "$@"; }
 key_fpr() { gpg --batch --show-keys --with-colons 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }   # of a key on stdin
 FPR=$(gpg --list-keys --with-colons "$NAME" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}')
 CLUSTER_FPR=$(kubectl -n argocd get secret sops-gpg -o jsonpath='{.data.private\.asc}' 2>/dev/null | base64 -d | key_fpr || true)

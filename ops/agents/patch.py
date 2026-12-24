@@ -24,18 +24,18 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from lib import (WEBUI_APP, WEBUI_NS, ENV, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
+from lib import (BACKUP_DIR, ENVIRONMENT, WEBUI_URL, WEBUI_APP, WEBUI_NS, ENV, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
                  WARN, REPO_DIR, STATE_DIR, WEBUI_VALUES, Result, Update, argo_app, argo_refresh, gitops_push,
                  gitops_revert, docker_desktop_update, http_json, http_status, load_state, log_change, run, save_state, version_kind)
 from agents.health import _gh_releases, _image_tag
 from agents.scout import CACHE_VERSION, assess, auto_ok, model_ready
 
-BACKUP_DIR = Path.home() / "Backups"
 KEEP_BACKUPS = 5
 PIPX_PY = Path.home() / ".local/pipx/venvs/mlx-lm/bin/python"
 ARGOCD_MANIFEST = "https://raw.githubusercontent.com/argoproj/argo-cd/{v}/manifests/install.yaml"
-# ingress-nginx is installed with the "cloud" variant (service type LoadBalancer)
-INGRESS_MANIFEST = "https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-{v}/deploy/static/provider/cloud/deploy.yaml"
+# variant "cloud" (service type LoadBalancer) or "kind", see settings.py
+INGRESS_MANIFEST = ("https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-{v}/deploy/static/provider/"
+                    + ENVIRONMENT.ingress + "/deploy.yaml")
 
 
 def _delete_ingress_admission_jobs() -> None:   # jobs are immutable → delete before applying
@@ -148,8 +148,9 @@ class PatchAgent:
                 self.act(f"{name} {current} → {target} (Release; Rollback auf {current} bei Fehler)")
                 if not self.dry_run:
                     self._k8s_apply(name, current, target, "auto")
-        self.mlxlm()
-        self.mempalace()
+        if ENVIRONMENT.host:
+            self.mlxlm()
+            self.mempalace()
 
     def _wanted(self, package: str) -> str:
         """Version to install for a PyPI package: from the release, otherwise the newest one."""
@@ -219,11 +220,11 @@ class PatchAgent:
         rc, pod = run(["kubectl", "get", "pod", "-n", WEBUI_NS, "-l", f"app={WEBUI_APP}", "-o",
                        "jsonpath={.items[0].metadata.name}"], timeout=20)
         if rc != 0 or not pod:
-            rc, out = run(f"kubectl get pods -n {WEBUI_NS} -o name | grep webui | head -1 | cut -d/ -f2", timeout=20)
-            pod = out.strip()
+            rc, out = run(["kubectl", "get", "pods", "-n", WEBUI_NS, "-o", "name"], timeout=20, stderr=False)
+            pod = next((p.split("/")[-1] for p in out.split() if "webui" in p), "") if rc == 0 else ""
         if not pod:
             return None
-        BACKUP_DIR.mkdir(exist_ok=True)
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         dest = BACKUP_DIR / f"webui-{datetime.now():%Y-%m-%d_%H%M}.db"
         rc, out = run(["kubectl", "cp", f"{WEBUI_NS}/{pod}:/app/backend/data/webui.db", str(dest)], timeout=120)
         try:
@@ -258,7 +259,7 @@ class PatchAgent:
         self.act(f"committet und gepusht: Open WebUI {current} → {latest} ({commit[:7]}) — ArgoCD rollt aus")
 
         def healthy() -> bool:
-            v = http_json("http://localhost:3000/api/version", timeout=5)
+            v = http_json(f"{WEBUI_URL}/api/version", timeout=5)
             return argo_deployed(WEBUI_APP, commit) and bool(v) and v.get("version") == latest
         argo_refresh(WEBUI_APP)
         if wait_until(healthy, 600, 10):
@@ -272,7 +273,7 @@ class PatchAgent:
         if ok:
             argo_refresh(WEBUI_APP)
             back = wait_until(lambda: argo_deployed(WEBUI_APP, rev) and
-                              (http_json("http://localhost:3000/api/version", timeout=5) or {}).get("version")
+                              (http_json(f"{WEBUI_URL}/api/version", timeout=5) or {}).get("version")
                               == current, 600, 10)
         detail = (f"{latest} nicht gesund → git revert ({rev[:7]}), ArgoCD zurück auf {current}" if back else
                   f"{latest} nicht gesund und Rollback NICHT bestätigt ({rev}) — bitte prüfen: argocd.local")
@@ -336,7 +337,7 @@ class PatchAgent:
 
     def backup_mempalace(self) -> Path | None:
         """Stopped service → consistent copy of ~/.mempalace (palace + configuration), keep the last 5."""
-        BACKUP_DIR.mkdir(exist_ok=True)
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         dest = BACKUP_DIR / f"mempalace-{datetime.now():%Y-%m-%d_%H%M}.tar.gz"
         try:
             with tarfile.open(dest, "w:gz") as tar:
@@ -544,14 +545,16 @@ class PatchAgent:
             from agents.release import ReleaseSync
             ReleaseSync(self, self.retry_failed).run()
             return self.r
-        self.brew()
-        self.docker_desktop()
+        if ENVIRONMENT.host:
+            self.brew()
+            self.docker_desktop()
         if not k8s_ready():   # Docker Desktop not running: try again on the next run
             self.r.add("Kubernetes", "API", INFO, "nicht bereit — Open WebUI/Kubernetes-Updates übersprungen")
         else:
             self.openwebui()
             self.kubernetes()
             self.rotation()
-        self.mlxlm()
-        self.mempalace()
+        if ENVIRONMENT.host:
+            self.mlxlm()
+            self.mempalace()
         return self.r

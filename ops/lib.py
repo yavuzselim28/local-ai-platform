@@ -20,6 +20,12 @@ REPORT_DIR = OPS_DIR / "reports"    # gitignored
 ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:"
        + os.path.expanduser("~/.local/bin") + ":" + os.environ.get("PATH", "")}  # launchd has a minimal PATH
 
+sys.path.insert(0, str(REPO_DIR / "scripts"))
+from settings import ENVIRONMENT  # noqa: E402
+
+WEBUI_URL = f"http://localhost:{ENVIRONMENT.webui_port}"
+BACKUP_DIR = Path.home() / "Backups" / ENVIRONMENT.name   # own folder per environment: each keeps its last 5
+
 # memory of the local AI (memory/install.sh)
 MEMPALACE_PY = Path.home() / ".local/pipx/venvs/mempalace/bin/python"
 MEMPALACE_PYTHON = "/opt/homebrew/opt/python@3.13/bin/python3.13"   # 3.15 doesn't have all wheels yet
@@ -81,7 +87,10 @@ def run(cmd: list[str] | str, timeout: float = 60, cwd: str | Path | None = None
     """Runs a command; returns (exit code, stdout+stderr), never raises.
 
     stderr=False: stdout only — for JSON output, otherwise warnings (e.g. from brew) end up after the JSON.
-    On a non-zero exit code stderr is appended anyway so error messages stay visible."""
+    On a non-zero exit code stderr is appended anyway so error messages stay visible.
+    kubectl always gets the cluster of this environment (settings.py), whatever context is active."""
+    if isinstance(cmd, list) and cmd[0] == "kubectl":
+        cmd = ["kubectl", *ENVIRONMENT.kubectl, *cmd[1:]]
     try:
         p = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout,
                            cwd=cwd, env=ENV)

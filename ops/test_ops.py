@@ -651,6 +651,25 @@ class TestReleaseChannel(unittest.TestCase):
             patch.http_json = saved
 
 
+class TestClusterSelection(unittest.TestCase):
+    def test_kubectl_always_names_the_cluster(self):
+        seen = []
+        saved, lib.subprocess.run = lib.subprocess.run, lambda cmd, **k: seen.append(cmd) or \
+            lib.subprocess.CompletedProcess(cmd, 0, "", "")
+        try:
+            lib.run(["kubectl", "get", "pods"])
+            lib.run(["git", "status"])
+        finally:
+            lib.subprocess.run = saved
+        self.assertEqual(seen, [["kubectl", *lib.ENVIRONMENT.kubectl, "get", "pods"], ["git", "status"]])
+        self.assertIn("--context", seen[0])
+
+    def test_no_kubectl_in_shell_strings(self):   # those would bypass the check above
+        for path in lib.OPS_DIR.rglob("*.py"):
+            if not path.name.startswith("test_"):
+                self.assertNotRegex(path.read_text(), r"run\(f?[\"']kubectl", path.name)
+
+
 class TestNoPersonalPaths(unittest.TestCase):
     """The platform runs from any checkout: no user name, home path, checkout path or repo owner in code or manifests."""
     # README (badges, clone URL), the personal reference ~/.zshrc and docs/ may name them

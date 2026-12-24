@@ -21,6 +21,9 @@ __pycache__/
 .env
 .zshrc.local
 
+# Which cluster this checkout manages (scripts/settings.py)
+/environment.json
+
 # Ops-Agenten: Laufzeitdaten
 ops/state/
 ops/reports/

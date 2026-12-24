@@ -6,9 +6,12 @@ metadata:
   name: {{ .Release.Name }}-host
   namespace: {{ .Release.Namespace }}
 spec:
-  type: LoadBalancer
+  type: {{ .Values.openWebui.serviceType }}
   selector:
     app: {{ .Release.Name }}
   ports:
     - port: {{ .Values.openWebui.hostPort }}
       targetPort: {{ .Values.openWebui.port }}
+      {{- if eq .Values.openWebui.serviceType "NodePort" }}
+      nodePort: {{ .Values.openWebui.nodePort }}
+      {{- end }}

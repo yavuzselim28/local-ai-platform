@@ -12,6 +12,11 @@ spec:
     path: charts/open-webui
     helm:
       releaseName: open-webui
+      {{- if ne .Values.webuiService "LoadBalancer" }}
+      parameters:
+        - name: openWebui.serviceType
+          value: {{ .Values.webuiService }}
+      {{- end }}
   destination:
     server: https://kubernetes.default.svc
     namespace: ai

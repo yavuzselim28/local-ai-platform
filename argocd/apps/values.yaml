@@ -1,2 +1,3 @@
 repoURL: ""   # set by the root Application (argocd/bootstrap.sh); deliberately no default, so a fork never follows the original by accident
 revision: main   # branch or tag all applications follow (argocd/bootstrap.sh --revision)
+webuiService: LoadBalancer   # NodePort where nothing provides load balancers, e.g. kind (scripts/settings.py)

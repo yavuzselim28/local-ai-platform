@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 
-from lib import (ARGO_APPS, FAIL, INFO, OK, REPO_DIR, WARN, WEBUI_APP, WEBUI_NS, argo_app, argo_refresh, git,
+from lib import (ARGO_APPS, FAIL, INFO, OK, REPO_DIR, WARN, WEBUI_APP, WEBUI_NS, WEBUI_URL, argo_app, argo_refresh, git,
                  http_json, load_state, log_change, run, save_state, version_kind)
 from agents.health import _image_tag
 
@@ -63,7 +63,7 @@ def apps_ready(commit: str, webui: str) -> bool:
         a = argo_app(name)
         if (a.get("revision"), a.get("sync"), a.get("health")) != (commit, "Synced", "Healthy"):
             return False
-    return (http_json("http://localhost:3000/api/version", timeout=5) or {}).get("version") == webui
+    return (http_json(f"{WEBUI_URL}/api/version", timeout=5) or {}).get("version") == webui
 
 
 class ReleaseSync:

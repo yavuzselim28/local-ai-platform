@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Protocol
 
-from lib import (ENV, FAIL, INFO, OK, REPO_DIR, WARN, Result, argo_refresh, gitops_push, gitops_revert,
+from lib import (ENV, FAIL, INFO, OK, REPO_DIR, WARN, WEBUI_URL, Result, argo_refresh, gitops_push, gitops_revert,
                  load_state, log_change, run, save_state)
 
 sys.path.insert(0, str(REPO_DIR / "scripts"))
@@ -44,7 +44,6 @@ SECRET_FILE = REPO_DIR / "secrets" / "gateway-key.enc.yaml"
 SECRET_NAME, SECRET_NAMESPACE = "gateway-key", "ai"
 GATEWAY_URL = "http://127.0.0.1:8083"
 GATEWAY_CONNECTION = ":8083"            # Open WebUI connection that points to the gateway (by its base URL)
-WEBUI_URL = "http://localhost:3000"
 WEBUI_TOKEN_SERVICE = "ai-ops-openwebui-admin"   # macOS keychain item with the Open WebUI admin API key
 WEBUI_CHECK_MODEL = "qwen-fast"
 STATE = "rotation"                      # ops/state/rotation.json: {"gateway-key": {"rotated": iso, "commit": …}}

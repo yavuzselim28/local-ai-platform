@@ -1,17 +1,67 @@
-"""Settings beyond the language, saved with "ai config …" in ~/.config/ai/config.json (standard library only)."""
+"""Settings beyond the language (standard library only).
+
+Per user, saved with "ai config …" in ~/.config/ai/config.json: updates.
+Per checkout, in environment.json next to README.md (not in git): which cluster this checkout manages. Without the
+file it is the everyday one (docker-desktop, port 3000). Example for a second cluster (kind, terraform/bootstrap):
+
+  {"name": "prod", "context": "kind-prod", "kubeconfig": "/path/to/terraform/bootstrap/kubeconfig",
+   "webui_port": 3001, "webui_service": "NodePort", "ingress": "kind", "host": false, "updates": "release"}
+
+  python3 scripts/settings.py kubectl         kubectl options for shell scripts, one per line
+  python3 scripts/settings.py webui-service   service type for Open WebUI
+"""
 from __future__ import annotations
 
+import json
 import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
 
 from i18n import _config, save_config
 
 CHANNELS = ("latest", "release")
+ENVIRONMENT_FILE = Path(__file__).resolve().parent.parent / "environment.json"
+
+
+@dataclass(frozen=True)
+class Environment:
+    name: str = ""                        # "" = the everyday one; otherwise also the backup folder ~/Backups/<name>
+    context: str = "docker-desktop"       # kubectl context: always passed, never "whatever is active right now"
+    kubeconfig: str = ""                  # "" = kubectl's default
+    webui_port: int = 3000                # Open WebUI on this Mac
+    webui_service: str = "LoadBalancer"   # NodePort where nothing provides load balancers (kind)
+    ingress: str = "cloud"                # ingress-nginx manifest: deploy/static/provider/<ingress>
+    host: bool = True                     # manages Homebrew, Docker Desktop, mlx-lm, MemPalace on this Mac
+    updates: str = ""                     # latest | release, "" = the user's setting
+
+    @property
+    def kubectl(self) -> list[str]:
+        return (["--kubeconfig", os.path.expanduser(self.kubeconfig)] if self.kubeconfig else []) + \
+            ["--context", self.context]
+
+
+def load_environment(path: Path = ENVIRONMENT_FILE) -> Environment:
+    """A broken or unknown setting is an error: falling back to the defaults would hit the wrong cluster."""
+    if not path.exists():
+        return Environment()
+    try:
+        env = Environment(**json.loads(path.read_text()))
+    except (ValueError, TypeError) as e:
+        raise SystemExit(f"{path}: {e}") from None
+    if env.updates not in ("", *CHANNELS) or (env.context != Environment.context and not env.name):
+        raise SystemExit(f"{path}: updates must be one of {', '.join(CHANNELS)}; another context needs a name")
+    return env
+
+
+ENVIRONMENT = load_environment()
 
 
 def updates() -> str:
     """Where the daily patch run takes versions from: "latest" = newest upstream versions (default),
-    "release" = newest release tag of this repo with its versions.json. AI_UPDATES overrides it for one call."""
-    for value in (os.environ.get("AI_UPDATES", ""), str(_config().get("updates", ""))):
+    "release" = newest release tag of this repo with its versions.json.
+    First match: AI_UPDATES (one call), environment.json (this checkout), ai config updates (user)."""
+    for value in (os.environ.get("AI_UPDATES", ""), ENVIRONMENT.updates, str(_config().get("updates", ""))):
         if value.strip().lower() in CHANNELS:
             return value.strip().lower()
     return CHANNELS[0]
@@ -21,3 +71,10 @@ def set_updates(value: str) -> None:
     if value not in CHANNELS:
         raise ValueError(value)
     save_config(updates=value)
+
+
+if __name__ == "__main__":
+    what = {"kubectl": ENVIRONMENT.kubectl, "webui-service": [ENVIRONMENT.webui_service]}
+    if len(sys.argv) != 2 or sys.argv[1] not in what:
+        sys.exit(f"usage: settings.py {'|'.join(what)}")
+    print("\n".join(what[sys.argv[1]]))

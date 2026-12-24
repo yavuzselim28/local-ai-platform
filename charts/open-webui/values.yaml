@@ -4,6 +4,8 @@ openWebui:
   # Docker Desktop exposes LoadBalancer services on the Mac (all interfaces) → http://localhost:3000.
   # Replaces kubectl port-forward, which died on every broken connection ("Load failed" in the browser).
   hostPort: 3000
+  serviceType: LoadBalancer   # or NodePort (nodePort below), where the cluster has no load balancers
+  nodePort: 30001
   auth: "True"          # login on (required for phone access via Tailscale, ai-remote)
   storage: 2Gi
   resources:

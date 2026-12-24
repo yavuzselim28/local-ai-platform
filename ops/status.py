@@ -5,9 +5,8 @@ from __future__ import annotations
 import plistlib
 import re
 from datetime import datetime, timedelta
-from pathlib import Path
 
-from lib import ICON, OPS_DIR, REPO_DIR, REPORT_DIR, load_changes, load_state, pending_approvals, run, save_state
+from lib import BACKUP_DIR, ICON, OPS_DIR, REPO_DIR, REPORT_DIR, load_changes, load_state, pending_approvals, run, save_state
 
 B, D, R = "\033[1m", "\033[2m", "\033[0m"
 LEVEL_OF_EXIT = {"0": "✅ ok", "1": "⚠️ Warnung", "2": "❌ Fehler", "3": "💥 abgestürzt"}
@@ -106,7 +105,7 @@ def show() -> None:
     rc, commits = run(["git", "log", "--oneline", "-3", "--fixed-strings", "--grep=(Ops-Agent)"], cwd=REPO_DIR)
     print(f"\n{B}Commits der Agenten{R}")
     print("\n".join(f"  {c}" for c in commits.splitlines()) if commits.strip() else "  noch keine")
-    backups = sorted((Path.home() / "Backups").glob("webui-*.db"))
+    backups = sorted(BACKUP_DIR.glob("webui-*.db"))
     if backups:
         print(f"\n{B}Open-WebUI-Backups{R}: {len(backups)}, neuestes {backups[-1].name}")
     print(f"\n{D}Bericht lesen: ai-report · Änderungen: ai-report --changes · Live-Log: tail -f "
