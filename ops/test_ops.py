@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -1542,6 +1543,7 @@ class FakeCluster:
         self.notes = {"other": "x"} | ({} if pause is None else {SKIP: pause})
         self.replicas, self.fail, self.hidden, self.on = replicas, dict(fail), hidden, on or {}
         self.calls, self.pods, self.image = [], {"someone-elses": ""}, "img:1"
+        self.touched = 0
         self.marks, self.answer, self.result = {"deployment.kubernetes.io/revision": "7"}, "restored", ""
 
     @property
@@ -1560,6 +1562,10 @@ class FakeCluster:
             if part in line:
                 change(self)
         return (124, "Timeout") if any(p in line for p in self.hidden) else (self.refused, out)
+
+    def version(self):
+        """Changes with every change of the application, like resourceVersion."""
+        return str(self.touched) + json.dumps(self.notes, sort_keys=True)
 
     def json_patch(self, cmd):
         """All steps or none, like the API server."""
@@ -1586,7 +1592,7 @@ class FakeCluster:
 
     def apply(self, cmd, line):
         if "get application" in line:
-            return json.dumps({"metadata": {"annotations": self.notes}})
+            return json.dumps({"metadata": {"annotations": self.notes, "resourceVersion": self.version()}})
         if "get deployment" in line:
             return json.dumps({"metadata": {"annotations": self.marks}, "spec": {
                 "replicas": self.replicas, "template": {"spec": {"containers": [{"image": self.image}]}}}})
@@ -1598,7 +1604,11 @@ class FakeCluster:
             return self.json_patch(cmd)
         elif "annotate" in line:
             for arg in cmd[cmd.index("--overwrite") + 1:]:
-                if arg.endswith("-"):
+                if arg.startswith("--resource-version="):
+                    if arg.split("=", 1)[1] != self.version():
+                        self.refused = 1
+                        return "the object has been modified; please apply your changes to the latest version"
+                elif arg.endswith("-"):
                     self.notes.pop(arg[:-1], None)
                 else:
                     self.notes.__setitem__(*arg.split("=", 1))
@@ -1698,6 +1708,38 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
         self.assertFalse(self.restore(fail={"get pod -l": 1})[0])
         self.assertEqual(self.cluster.changes, [])
 
+    def test_second_restore_changes_nothing_while_one_is_running(self):
+        """Wherever the first one is: the second neither ends its pause nor starts Open WebUI, and the first one succeeds."""
+        for part in (f"{SKIP}=true", STOP, " run ", "python3 -c"):
+            for pause in (None, "true"):
+                with self.subTest(part, pause=pause):
+                    seen = []
+
+                    def second(c, seen=seen):
+                        c.on, before = {}, (c.replicas, dict(c.notes), dict(c.marks), dict(c.pods))
+                        seen.append(self.db.restore(self.path)[0])
+                        self.assertEqual((c.replicas, c.notes, c.marks, c.pods), before)
+                    self.assertTrue(self.restore(pause=pause, on={part: second})[0])
+                    self.assertEqual(seen, [False])
+                    self.assertEqual((self.cluster.replicas, self.cluster.pause), (1, pause))
+
+    def test_only_one_of_two_restores_gets_the_pause(self):
+        """Both have seen an idle cluster; the other one writes its pause first."""
+        def other(c):
+            c.on = {}
+            c.notes.update({SKIP: "true", self.db.OWNER: "other"})
+        ok, why = self.restore(on={"get pod -l": other})
+        self.assertFalse(ok)
+        self.assertIn("anderes Rückspielen", why)
+        self.assertEqual((self.cluster.notes[self.db.OWNER], self.cluster.pause, self.cluster.replicas), ("other", "true", 1))
+
+    def test_status_written_by_argocd_does_not_stop_the_restore(self):
+        def status(c):
+            c.touched += 1
+            if c.touched > 2:
+                c.on = {}
+        self.assertTrue(self.restore(on={"get application": status})[0])
+
     def test_lost_answer_is_read_from_the_pod(self):
         for result, ok, replicas in (("restored", True, 1), (self.db.UNTOUCHED + ": x", False, 1), (self.db.INCOMPLETE + ": x", False, 0)):
             with self.subTest(result):
@@ -1753,25 +1795,35 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
                 self.assertIn("Teilkopien", self.restore(fail={part: rc, "rm -f": 1})[1])
 
     def test_did_the_new_version_start(self):
-        events = []
+        failed_pull = {"reason": "Failed", "message": 'Failed to pull image "x/open-webui:0.14.3": not found',
+                       "involvedObject": {"name": "open-webui-1"}}
+        events, age = [failed_pull], [5]
 
         def pods(*states):
+            born = (datetime.now(UTC) - timedelta(minutes=age[0])).strftime("%Y-%m-%dT%H:%M:%SZ")
+            sets = [{"metadata": {"creationTimestamp": born}, "spec": {"template": {"spec": {"containers": [
+                {"name": "open-webui", "image": "x/open-webui:v0.14.3"}]}}}}]
             items = [{"spec": {"containers": [{"name": "sidecar", "image": "x/proxy:1"}, {"name": "open-webui", "image": f"x/open-webui:{tag}"}]},
                       "status": {"containerStatuses": [{"name": "sidecar", "containerID": "containerd://9"}, *([{"name": "open-webui"} | s] if s else [])]}}
                      for tag, s in states]
-            self.db.run = lambda cmd, **k: (0, json.dumps({"items": events if "events" in cmd else items}))
+            self.db.run = lambda cmd, **k: (0, json.dumps({"items": events if "events" in cmd else sets if "replicaset" in cmd else items}))
             return self.db.started("0.14.3")
         no_image = {"restartCount": 0, "state": {"waiting": {"reason": "ImagePullBackOff"}}}
         self.assertTrue(pods(("v0.14.3", {"containerID": "containerd://1"})))
         self.assertTrue(pods(("0.14.3", {"restartCount": 2})))
         self.assertIs(pods(("0.14.3", no_image)), False)          # the sidecar runs, that proves nothing
+        age[0] = 90                                               # the events of its first pod are gone, it may have run
+        self.assertIsNone(pods(("0.14.3", no_image)))
+        age[0], events[:] = 5, []                                 # no events at all prove nothing
+        self.assertIsNone(pods(("0.14.3", no_image)))
+        events[:] = [failed_pull]
         self.assertIsNone(pods(("0.14.3", None)))                 # maybe a replacement of a pod that ran
         self.assertIsNone(pods(("0.14.3", {"state": {"waiting": {"reason": "ContainerCreating"}}})))
         for image, result in (("x/open-webui:v0.14.3", None), ("x/open-webui:0.14.3@sha256:1", None), ("x/open-webui:0.14.0", False),
                               ("x/open-webui:0.14.30", False)):
-            events[:] = [{"message": f'Container image "{image}" already present on machine', "involvedObject": {"name": "open-webui-1"}}]
+            events[:] = [failed_pull, {"reason": "Pulled", "message": f'Container image "{image}" already present on machine', "involvedObject": {"name": "open-webui-1"}}]
             self.assertIs(pods(("0.14.3", no_image)), result, image)
-        events[:] = [{"message": 'pulled image "x/other:0.14.3"', "involvedObject": {"name": "searxng-1"}}]
+        events[:] = [failed_pull, {"reason": "Pulled", "message": 'pulled image "x/other:0.14.3"', "involvedObject": {"name": "searxng-1"}}]
         self.assertIs(pods(("0.14.3", no_image)), False)
         self.assertIsNone(pods(("0.14.0", {"containerID": "containerd://1"})))
         self.assertIsNone(pods())

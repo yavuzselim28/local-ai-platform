@@ -65,7 +65,9 @@ what was written in between is lost, the replaced file stays on the volume as `w
 - **Restore**: only once ArgoCD is confirmed to be on the old commit and Open WebUI on the old version, otherwise the new one
   could migrate the restored file again. Not confirmed → the database is left alone, the report names the backup and shows the
   rollback as failed. If the new version provably never started (same rollout number, or its image could not
-  be pulled and never was there), nothing is restored. If that cannot be told, a human decides: a restore would delete the chats since the backup.
+  be pulled and never was there, with events that reach back to its first pod), nothing is restored. If that cannot be told, a human decides: a restore would delete the chats since the backup.
+- **One restore at a time**: its pause of ArgoCD is also the lock, written only if the application is unchanged since it was
+  read. A second restore, also from another checkout, is refused and changes nothing.
 - **Swap**: the live file is copied to `webui.db.failed` (with its `-wal`) and replaced in one step at the very end. If the
   database is still in use or any step before fails, it stays as it is. An earlier `webui.db.failed` goes only once the new
   copy is complete. If the live database ends up without its log, Open WebUI stays stopped and ArgoCD paused.

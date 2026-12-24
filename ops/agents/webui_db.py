@@ -17,6 +17,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from lib import BACKUP_DIR, WEBUI_APP, WEBUI_NS, argo_refresh, new_backup, prune_backups, run
@@ -25,11 +26,15 @@ KEEP = 5
 DATA = "/app/backend/data"
 HELPER = "webui-db-restore"                     # + a random suffix: a pod of another run is never touched
 SKIP = "argocd.argoproj.io/skip-reconcile"      # pauses ArgoCD for one application, otherwise it undoes the scaling
-OWNER = "local-ai-platform/paused-by"           # set together with SKIP: tells our pause from somebody else's
+OWNER = "local-ai-platform/paused-by"           # set together with SKIP: whose pause it is, and the lock of a restore
 ROLLOUT = "deployment.kubernetes.io/revision"   # Kubernetes counts it up with every change of the pod template
 CLEANUP_TRIES = 3
+PAUSE_TRIES = 5                                 # ArgoCD writes its status into the same object
+EVENTS_REACH = timedelta(minutes=45)            # Kubernetes keeps events for an hour
 PAUSED = "ArgoCD weiterhin pausiert"
 STOPPED = "Open WebUI weiterhin gestoppt"
+BUSY = ("ein anderes Rückspielen läuft gerade oder ein früheres ist nicht abgeschlossen (ArgoCD von ihm pausiert, Open WebUI "
+        "gestoppt oder sein Hilfs-Pod besteht noch) — nichts geändert, bitte zuerst klären: ops/README.md")
 # Tables every supported Open WebUI version has (checked with the backups of 0.13 to 0.14). Deliberately few: a table
 # renamed upstream must not turn every backup into a "broken" one.
 TABLES = ("user", "auth", "chat")
@@ -190,13 +195,14 @@ def _helper_spec(name: str, image: str) -> str:
                         "volumeMounts": [{"name": "data", "mountPath": DATA}]}]}})
 
 
-def _pause_state() -> tuple[str, str]:
-    """(pause annotation, who set it), "" if not set. Raises RuntimeError if it cannot be read."""
+def _application() -> tuple[str, str, str]:
+    """(pause annotation, who set it, resourceVersion), "" if not set. Raises RuntimeError if it cannot be read."""
     rc, out = run(["kubectl", "-n", "argocd", "get", "application", WEBUI_APP, "-o", "json"], timeout=20, stderr=False)
     try:
         if rc == 0:
-            notes = json.loads(out)["metadata"].get("annotations") or {}
-            return notes.get(SKIP, ""), notes.get(OWNER, "")
+            meta = json.loads(out)["metadata"]
+            notes = meta.get("annotations") or {}
+            return notes.get(SKIP, ""), notes.get(OWNER, ""), meta["resourceVersion"]
     except (ValueError, KeyError, TypeError, AttributeError):
         pass
     raise RuntimeError(f"ArgoCD-Application nicht lesbar: {out[-150:]}")
@@ -233,20 +239,38 @@ def rollout() -> str:
 
 
 def pulled(version: str) -> bool | None:
-    """Was the image of this version available to a pod of Open WebUI within the last hour (events live that long)?"""
-    rc, out = run(["kubectl", "get", "events", "-n", WEBUI_NS, "--field-selector", "reason=Pulled", "-o", "json"], timeout=20,
-                  stderr=False)
+    """Was the image of this version available to a pod of Open WebUI within the last hour (events live that long)?
+
+    None = cannot be told, also if no event names the version at all: then they are missing, which proves nothing."""
+    rc, out = run(["kubectl", "get", "events", "-n", WEBUI_NS, "--field-selector", "involvedObject.kind=Pod", "-o", "json"],
+                  timeout=20, stderr=False)
     try:
-        return any(re.search(rf':v?{re.escape(version)}["@]', e.get("message") or "") for e in json.loads(out)["items"]
-                   if e["involvedObject"]["name"].startswith(f"{WEBUI_APP}-")) if rc == 0 else None
+        if rc != 0:
+            return None
+        reasons = {e.get("reason") for e in json.loads(out)["items"] if e["involvedObject"]["name"].startswith(f"{WEBUI_APP}-")
+                   and re.search(rf':v?{re.escape(version)}["@]', e.get("message") or "")}
+        return "Pulled" in reasons if reasons else None
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+def _within_events(version: str) -> bool:
+    """Was this version rolled out so recently that the events of its first pod still exist? (The Mac may have slept.)"""
+    rc, out = run(["kubectl", "get", "replicaset", "-n", WEBUI_NS, "-l", f"app={WEBUI_APP}", "-o", "json"], timeout=20, stderr=False)
+    try:
+        born = [datetime.fromisoformat(r["metadata"]["creationTimestamp"]) for r in json.loads(out)["items"]
+                if any(_tag(c["image"]) == version for c in r["spec"]["template"]["spec"]["containers"] if c["name"] == WEBUI_APP)] \
+            if rc == 0 else []
+        return bool(born) and datetime.now(UTC) - min(born) < EVENTS_REACH
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def started(version: str) -> bool | None:
     """Did a container of this Open WebUI version ever start? None = cannot be told.
 
-    False needs proof, because a pod may have been replaced: the image cannot be pulled and never was there."""
+    False needs proof, because a pod may have been replaced: the image cannot be pulled and never was there, according to
+    events that reach back to the first pod of this version."""
     rc, out = run(["kubectl", "get", "pod", "-n", WEBUI_NS, "-l", f"app={WEBUI_APP}", "-o", "json"], timeout=20, stderr=False)
     try:
         if rc != 0:
@@ -261,7 +285,8 @@ def started(version: str) -> bool | None:
             if state.get("containerID") or state.get("restartCount"):
                 return True
             waiting.append(((state.get("state") or {}).get("waiting") or {}).get("reason"))
-        return False if waiting and all(r in NO_IMAGE for r in waiting) and pulled(version) is False else None
+        return False if waiting and all(r in NO_IMAGE for r in waiting) and _within_events(version) and pulled(version) is False \
+            else None
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -354,24 +379,42 @@ def _swap(path: Path, image: str, undo: _Undo) -> tuple[bool, str]:
     return (True, DONE) if _outcome(out) == DONE else tidy(out[:200])
 
 
-def _exchange(path: Path, paused: str, replicas: int, image: str, undo: _Undo, version: str) -> tuple[bool, str]:
+def _pause(me: str, undo: _Undo) -> str:
+    """Pause ArgoCD under our mark, "" if done. This is also the lock against a second restore (another checkout or Mac):
+    written only if the application is still as it was read, so of two only one gets it. Also if it was paused already."""
+    out = ""
+    for _ in range(PAUSE_TRIES):
+        paused, owner, seen = _application()
+        if paused == "true" and owner:
+            return BUSY
+        unpause = (PAUSED, _patch("argocd", "application", ("test", _note(OWNER), me), ("remove", _note(OWNER)),
+                                  ("replace", _note(SKIP), paused) if paused else ("remove", _note(SKIP))),
+                   lambda: _application()[:2] != ("true", me))
+        rc, out = run(["kubectl", "-n", "argocd", "annotate", "application", WEBUI_APP, "--overwrite",
+                       f"--resource-version={seen}", f"{OWNER}={me}", f"{SKIP}=true"], timeout=20)
+        if rc == 0:
+            undo.add(*unpause)
+            return ""
+        with contextlib.suppress(RuntimeError):      # a timeout can hide that it was applied after all
+            if _application()[:2] == ("true", me):
+                undo.add(*unpause)
+                break
+        if "has been modified" not in out:
+            break
+    return f"ArgoCD nicht pausiert: {out[-150:]}"
+
+
+def _exchange(path: Path, replicas: int, image: str, undo: _Undo, version: str) -> tuple[bool, str]:
     """Pause ArgoCD, stop Open WebUI, swap the file. Every own change is noted in `undo` before the next step.
 
     Our changes carry a mark (OWNER, STOPPED_BY); taking them back tests the mark in the same step."""
     me = uuid.uuid4().hex
-    if paused != "true":
-        unpause = (PAUSED, _patch("argocd", "application", ("test", _note(OWNER), me), ("remove", _note(OWNER)),
-                                  ("replace", _note(SKIP), paused) if paused else ("remove", _note(SKIP))),
-                   lambda: _pause_state() != ("true", me))
-        rc, out = run(["kubectl", "-n", "argocd", "annotate", "application", WEBUI_APP, "--overwrite", f"{OWNER}={me}",
-                       f"{SKIP}=true"], timeout=20)
-        if rc != 0:
-            with contextlib.suppress(RuntimeError):      # a timeout can hide that it was applied after all
-                if _pause_state() == ("true", me):
-                    undo.add(*unpause)
-            return False, f"ArgoCD nicht pausiert: {out[-150:]}"
-        undo.add(*unpause)
-        time.sleep(3)   # let a sync that is already running finish its apply
+    try:
+        if why := _pause(me, undo):
+            return False, why
+    except RuntimeError as e:
+        return False, f"{e} — nichts geändert"
+    time.sleep(3)   # let a sync that is already running finish its apply
 
     def other_version() -> str:
         try:
@@ -412,16 +455,15 @@ def restore(path: Path, version: str = "") -> tuple[bool, str]:
     if why := problem(path):
         return False, f"Backup {path.name} {why}"
     try:
-        paused, _ = _pause_state()
+        paused, owner, _ = _application()
         replicas, image, stopped_by = _deployment()
-        if stopped_by or _helpers():
-            return False, ("ein früheres Rückspielen ist nicht abgeschlossen (Open WebUI von ihm gestoppt oder sein Hilfs-Pod "
-                           "besteht noch) — nichts geändert, bitte zuerst klären: ops/README.md")
+        if stopped_by or (paused == "true" and owner) or _helpers():
+            return False, BUSY
     except RuntimeError as e:
         return False, f"{e} — nichts geändert"
     undo, failed, swapped = _Undo(), [], False
     try:
-        swapped, detail = _exchange(path, paused, replicas, image, undo, version)
+        swapped, detail = _exchange(path, replicas, image, undo, version)
     finally:
         failed = undo.run()
         if any(step[0] == PAUSED for step in undo.steps):

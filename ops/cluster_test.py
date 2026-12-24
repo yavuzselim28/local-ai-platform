@@ -193,6 +193,15 @@ def tests() -> None:
     r = restore(backup, run=during(" run ", answer=(124, "Timeout")))
     ready()
     check("helper pod created despite an error: deleted by its label", not r[0] and state() == CLEAN, (r, state()))
+    second: list = []
+    for part in ("annotate application", "python3 -c"):      # right after the first one has its pause, and during the exchange
+        def other() -> None:
+            before = state()
+            second.append((db.restore(backup, OLD)[0], state() == before))
+        r = restore(backup, run=during(part, lambda: (setattr(db, "run", lib.run), other())))
+        ready()
+        check(f"second restore meanwhile ({part}): refused, changes nothing, the first one succeeds",
+              r[0] and second[-1] == (False, True) and app(READ) == "before" and state() == CLEAN, (r, second, state()))
     r = restore(backup, version=NEW)
     check("another version than expected: nothing changed", not r[0] and state() == CLEAN, (r, state()))
 
