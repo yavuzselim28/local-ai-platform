@@ -137,14 +137,16 @@ class ReleaseSync:
             return all(a.get("sync") == "Synced" and a.get("health") == "Healthy" for a in apps) \
                 and len({a.get("revision") for a in apps}) == 1 and argo_revision() == previous
         ok, detail = set_argo_revision(previous)
-        if ok and migrated:
-            self.agent.wait(lambda: _image_tag(WEBUI_NS, WEBUI_APP) == webui, 300, 3)
-            restored, why = self.agent.restore_webui_db(self.backup)
+        restored = True
+        if migrated:
+            restored, why = self.agent.webui_db_back(lambda: _image_tag(WEBUI_NS, WEBUI_APP) == webui, webui, self.backup) \
+                if ok else (False, "ArgoCD ließ sich nicht zurückstellen")
             self.r.add(NAME, "Datenbank", WARN if restored else FAIL, f"zurückgespielt aus {why}" if restored else
-                       f"NICHT zurückgespielt ({why}) — Backup: {self.backup}")
+                       f"Rückspielen nicht bestätigt: {why} — Backup: {self.backup}")
         ok = ok and self.agent.wait(back, 600, 5)
-        self.r.add(NAME, "Rollback", WARN if ok else FAIL, f"ArgoCD zurück auf {previous}" if ok else
-                   f"ArgoCD-Rollback auf {previous} NICHT bestätigt — bitte prüfen. {detail}")
+        self.r.add(NAME, "Rollback", WARN if ok and restored else FAIL,
+                   f"ArgoCD-Rollback auf {previous} NICHT bestätigt — bitte prüfen. {detail}" if not ok else
+                   f"ArgoCD zurück auf {previous}" + ("" if restored else ", Datenbank aber NICHT bestätigt — bitte prüfen"))
 
     def run(self) -> None:
         tag = self.target()

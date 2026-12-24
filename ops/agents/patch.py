@@ -25,12 +25,14 @@ from pathlib import Path
 
 from lib import (BACKUP_DIR, ENVIRONMENT, WEBUI_URL, WEBUI_APP, WEBUI_NS, ENV, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
                  WARN, REPO_DIR, STATE_DIR, WEBUI_VALUES, Result, Update, argo_app, argo_refresh, gitops_push,
-                 gitops_revert, docker_desktop_update, http_json, http_status, load_state, log_change, run, save_state, version_kind)
+                 gitops_revert, docker_desktop_update, http_json, http_status, load_state, log_change, new_backup, prune_backups, run,
+                 save_state, version_kind)
 from agents import webui_db
 from agents.health import _gh_releases, _image_tag
 from agents.scout import CACHE_VERSION, assess, auto_ok, model_ready
 
 KEEP_BACKUPS = 5
+LAUNCHD_UNKNOWN = 113          # exit code of "launchctl print" for a service that is not loaded
 PIPX_PY = Path.home() / ".local/pipx/venvs/mlx-lm/bin/python"
 ARGOCD_MANIFEST = "https://raw.githubusercontent.com/argoproj/argo-cd/{v}/manifests/install.yaml"
 # variant "cloud" (service type LoadBalancer) or "kind", see settings.py
@@ -219,6 +221,13 @@ class PatchAgent:
     backup_webui_db = staticmethod(lambda: webui_db.backup())
     restore_webui_db = staticmethod(lambda path: webui_db.restore(path))
 
+    def webui_db_back(self, switched_back, version: str, backup: Path) -> tuple[bool, str]:
+        """Rollback of patch and release run: restore the database, but only once the old version is confirmed.
+        Otherwise the new version could still start and migrate the restored file again."""
+        if not self.wait(switched_back, 300, 3):
+            return False, f"Rückwechsel auf {version} nach 5 min nicht bestätigt, Datenbank deshalb nicht angefasst"
+        return self.restore_webui_db(backup)
+
     def openwebui(self) -> None:
         current = _image_tag(WEBUI_NS, WEBUI_APP)
         tags = _gh_releases("open-webui/open-webui", 5)
@@ -251,17 +260,17 @@ class PatchAgent:
             return
         # back: undo the commit, ArgoCD rolls the old state out
         ok, rev = gitops_revert(commit, f"revert: Open WebUI {latest} nicht gesund → zurück auf {current} (Ops-Agent)")
-        back = False
+        back, restored, why = False, False, "git revert fehlgeschlagen"
         if ok:
             argo_refresh(WEBUI_APP)
-            wait_until(lambda: _image_tag(WEBUI_NS, WEBUI_APP) == current, 300, 3)
-            restored, why = self.restore_webui_db(backup)   # the new version may have migrated it
+            restored, why = self.webui_db_back(lambda: _image_tag(WEBUI_NS, WEBUI_APP) == current, current, backup)
             back = restored and wait_until(lambda: argo_deployed(WEBUI_APP, rev) and
                               (http_json(f"{WEBUI_URL}/api/version", timeout=5) or {}).get("version")
                               == current, 600, 10)
         detail = (f"{latest} nicht gesund → git revert ({rev[:7]}), ArgoCD zurück auf {current}" if back else
                   f"{latest} nicht gesund und Rollback NICHT bestätigt ({rev}) — bitte prüfen: argocd.local")
-        detail += f". Datenbank {'zurückgespielt' if ok and restored else 'NICHT zurückgespielt'}: {backup}"
+        detail += (f". Datenbank zurückgespielt: {backup}" if restored else
+                   f". Datenbank: Rückspielen nicht bestätigt ({why}) — Backup: {backup}")
         self.r.add("Open WebUI", "Update", FAIL, detail)
         log_change("Open WebUI", current, latest, "auto", "zurückgerollt" if back else "fehlgeschlagen", detail)
 
@@ -292,17 +301,17 @@ class PatchAgent:
 
     # ── MemPalace (memory) ─────────────────────────────────
     @staticmethod
-    def _mempalace_service(start: bool) -> None:
-        """Stop/start the launchd service. bootout returns before the service is fully gone — an immediate
-        bootstrap then fails (measured 2026-12-02); so wait for it to disappear and retry the start."""
+    def _mempalace_service(start: bool) -> bool:
+        """Stop/start the launchd service; True if confirmed. bootout returns before the service is fully gone — an
+        immediate bootstrap then fails (measured 2026-12-02); so wait for it to disappear and retry the start."""
         domain, service = f"gui/{os.getuid()}", f"gui/{os.getuid()}/{MEMPALACE_LABEL}"
-        loaded = lambda: run(["launchctl", "print", service], timeout=10)[0] == 0   # noqa: E731
+        state = lambda: run(["launchctl", "print", service], timeout=10)[0]   # noqa: E731
+        loaded = lambda: state() == 0   # noqa: E731
         if not start:
             run(["launchctl", "bootout", service], timeout=60)
-            wait_until(lambda: not loaded(), 30, 1)
-            return
+            return wait_until(lambda: state() == LAUNCHD_UNKNOWN, 30, 1)   # a hanging launchctl is no proof
         plist = str(Path.home() / f"Library/LaunchAgents/{MEMPALACE_LABEL}.plist")
-        wait_until(lambda: loaded() or run(["launchctl", "bootstrap", domain, plist], timeout=30)[0] == 0, 30, 2)
+        return wait_until(lambda: loaded() or run(["launchctl", "bootstrap", domain, plist], timeout=30)[0] == 0, 30, 2)
 
     @staticmethod
     def _mempalace_ok() -> tuple[bool, str]:
@@ -322,20 +331,19 @@ class PatchAgent:
     def backup_mempalace(self) -> Path | None:
         """Stopped service → consistent copy of ~/.mempalace (palace + configuration), keep the last 5."""
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-        dest = BACKUP_DIR / f"mempalace-{datetime.now():%Y-%m-%d_%H%M}.tar.gz"
+        dest = new_backup(BACKUP_DIR, "mempalace", ".tar.gz")
         try:
             with tarfile.open(dest, "w:gz") as tar:
                 tar.add(MEMPALACE_HOME, arcname=".mempalace", filter=lambda t: None if "/locks" in t.name else t)
         except OSError:
             dest.unlink(missing_ok=True)
             return None
-        for old in sorted(BACKUP_DIR.glob("mempalace-2*.tar.gz"))[:-KEEP_BACKUPS]:
-            old.unlink()
+        prune_backups(BACKUP_DIR, "mempalace", ".tar.gz", KEEP_BACKUPS)
         return dest
 
     @staticmethod
     def _restore_mempalace(backup: Path) -> None:
-        broken = MEMPALACE_HOME.with_name(f".mempalace.broken-{datetime.now():%Y%m%d%H%M}")
+        broken = MEMPALACE_HOME.with_name(f".mempalace.broken-{datetime.now():%Y%m%d%H%M%S}")
         MEMPALACE_HOME.rename(broken)
         with tarfile.open(backup) as tar:
             tar.extractall(MEMPALACE_HOME.parent, filter="data")
@@ -350,8 +358,9 @@ class PatchAgent:
                                                               if update else ""))
         if self.dry_run:
             return
-        self._mempalace_service(start=False)
         try:
+            if not self._mempalace_service(start=False):   # copying a palace in use gives an inconsistent backup
+                return self.r.add("MemPalace", "Backup", FAIL, "Dienst ließ sich nicht stoppen — weder Backup noch Update")
             backup = self.backup_mempalace()
             if not backup:
                 return self.r.add("MemPalace", "Backup", FAIL, "Backup fehlgeschlagen — kein Update")
@@ -365,7 +374,11 @@ class PatchAgent:
                 if ok:
                     log_change("MemPalace", current, latest, "auto", "ok", f"Backup {backup.name}")
                     return self.r.add("MemPalace", "Update", OK, f"{current} → {latest}, Dienst und Suche ok")
-                self._mempalace_service(start=False)
+                if not self._mempalace_service(start=False):   # never exchange the palace under a running service
+                    detail = (f"{latest} fehlerhaft ({detail}), Rollback NICHT möglich: Dienst ließ sich nicht stoppen — "
+                              f"Backup: {backup}")
+                    log_change("MemPalace", current, latest, "auto", "fehlgeschlagen", detail)
+                    return self.r.add("MemPalace", "Update", FAIL, detail)
             else:
                 detail = out[-200:]
             run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={current}"], timeout=900)

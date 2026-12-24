@@ -48,24 +48,37 @@ def _json(path: Path) -> dict:
         return {}
 
 
-def dailies(now: datetime, folder: Path | None = None) -> list[Daily]:
-    found = []
+def _daily(path: Path, now: datetime) -> Daily:
+    plist = plistlib.loads(path.read_bytes())
+    repo = Path(plist["WorkingDirectory"])
+    at = plist["StartCalendarInterval"]
+    slot = now.replace(hour=at["Hour"], minute=at["Minute"], second=0, microsecond=0)
+    last = _json(repo / "ops/state/lastrun.json").get("daily")
+    return Daily(name=_json(repo / "environment.json").get("name", "dev"), repo=repo,
+                 slot=slot if slot <= now else slot - timedelta(days=1),
+                 last=datetime.fromtimestamp(last) if last else None,
+                 status=_json(repo / "ops/state/status.json"))
+
+
+def dailies(now: datetime, folder: Path | None = None) -> tuple[list[Daily], dict[str, str]]:
+    """(daily runs, {file name: reason} of the unusable ones): one broken file must not end the watch over the others."""
+    found, broken = [], {}
     for path in sorted((folder or AGENTS).glob(PATTERN)):
-        plist = plistlib.loads(path.read_bytes())
-        repo = Path(plist["WorkingDirectory"])
-        at = plist["StartCalendarInterval"]
-        slot = now.replace(hour=at["Hour"], minute=at["Minute"], second=0, microsecond=0)
-        last = _json(repo / "ops/state/lastrun.json").get("daily")
-        found.append(Daily(name=_json(repo / "environment.json").get("name", "dev"), repo=repo,
-                           slot=slot if slot <= now else slot - timedelta(days=1),
-                           last=datetime.fromtimestamp(last) if last else None,
-                           status=_json(repo / "ops/state/status.json")))
-    return found
+        try:
+            found.append(_daily(path, now))
+        except Exception as e:   # broken XML, missing keys, impossible times … each raises something else
+            broken[path.name] = f"{type(e).__name__}: {e}"[:120]
+    return found, broken
 
 
-def check(found: list[Daily], state: dict) -> tuple[list[str], dict]:
-    """(messages to send, new state). One message per missed scheduled time, so a lasting problem is repeated daily."""
+def check(found: list[Daily], state: dict, broken: dict[str, str] | None = None, today: str = "") -> tuple[list[str], dict]:
+    """(messages to send, new state). One message per missed scheduled time, so a lasting problem is repeated daily;
+    a broken schedule file is reported once per day (`today`), right away: its run cannot be watched at all."""
     messages, new = [], {}
+    for name, why in (broken or {}).items():
+        if state.get(name, {}).get("told") != today:
+            messages.append(f"{name} ist defekt, Lauf nicht überwacht ({why}) — neu anlegen: ops/install-launchd.sh")
+        new[name] = {"told": today}
     for d in found:
         if not d.overdue:
             continue
@@ -88,12 +101,14 @@ def notify(message: str) -> None:
 
 def main(argv: list[str]) -> int:
     now = datetime.now()
-    found = dailies(now)
+    found, broken = dailies(now)
     if argv == ["--list"]:
         for d in found:
             print(f"{d.name}\t{d.repo}\t{d.last or '-'}\t{'overdue' if d.overdue else 'ok'}")
+        for name, why in broken.items():
+            print(f"{name}\t-\t-\tbroken: {why}")
         return 0
-    messages, state = check(found, _json(STATE))
+    messages, state = check(found, _json(STATE), broken, f"{now:%Y-%m-%d}")
     for m in messages:
         print(f"{now:%d.%m. %H:%M} {m}", flush=True)
         notify(m)             # an error here ends the run before the state is saved: the next tick tries again

@@ -4,29 +4,47 @@ backup():  consistent copy through SQLite itself. The database runs in WAL mode:
            webui.db-wal, so copying webui.db alone (until 2026-12-24) could miss them.
 restore(): after a failed update, when the new version may already have migrated the database. Open WebUI is stopped,
            a helper pod swaps the file, Open WebUI starts again. The replaced file stays as webui.db.failed.
-Everything written between backup and restore is lost, so callers restore only if the Open WebUI version changed."""
+           It leaves the cluster as it found it: only its own changes (pause, scaling, helper pod) are taken back.
+Everything written between backup and restore is lost, so callers restore only if the Open WebUI version changed and only
+once the old version is confirmed to be back (PatchAgent.webui_db_back) — a newer one would migrate the file again."""
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import sqlite3
 import time
-from datetime import datetime
+import uuid
 from pathlib import Path
 
-from lib import BACKUP_DIR, WEBUI_APP, WEBUI_NS, argo_refresh, run
+from lib import BACKUP_DIR, WEBUI_APP, WEBUI_NS, argo_refresh, new_backup, prune_backups, run
 
 KEEP = 5
 DATA = "/app/backend/data"
-HELPER = "webui-db-restore"
+HELPER = "webui-db-restore"                     # + a random suffix: a pod of another run is never touched
 SKIP = "argocd.argoproj.io/skip-reconcile"      # pauses ArgoCD for one application, otherwise it undoes the scaling
+CLEANUP_TRIES = 3
+PAUSED = "ArgoCD weiterhin pausiert"
+# Tables every supported Open WebUI version has (checked with the backups of 0.13 to 0.14). Deliberately few: a table
+# renamed upstream must not turn every backup into a "broken" one.
+TABLES = ("user", "auth", "chat")
 BACKUP_PY = f"""import sqlite3
 src, dst = sqlite3.connect('{DATA}/webui.db'), sqlite3.connect('/tmp/webui-backup.db')
 src.backup(dst)
 dst.execute('pragma journal_mode=delete')
 """
-RESTORE_PY = f"""import os, shutil, sqlite3
+# argv[1] = sha256 of the backup on the Mac: the copy on the volume must be exactly the file that was checked there
+RESTORE_PY = f"""import hashlib, os, shutil, sqlite3, sys
 new, live = '{DATA}/webui.db.restore', '{DATA}/webui.db'
-assert sqlite3.connect(new).execute('pragma integrity_check').fetchone()[0] == 'ok'
+with open(new, 'rb') as f:
+    if hashlib.sha256(f.read()).hexdigest() != sys.argv[1]:
+        sys.exit('copy on the volume differs from the backup')
+db = sqlite3.connect('file:' + new + '?mode=ro&immutable=1', uri=True)
+ok = db.execute('pragma integrity_check').fetchone()[0] == 'ok'
+tables = {{r[0] for r in db.execute("select name from sqlite_master where type = 'table'")}}
+db.close()
+if not ok or not tables.issuperset({TABLES!r}):
+    sys.exit('copy on the volume is not an intact Open WebUI database')
 if os.path.exists(live):
     old = sqlite3.connect(live)
     try:
@@ -58,18 +76,32 @@ def _pods() -> list[str]:
     return [p.split("/")[-1] for p in out.split()] if rc == 0 else ["?"]
 
 
-def intact(path: Path) -> bool:
+def problem(path: Path) -> str:
+    """Why this file is not a usable Open WebUI backup, "" if it is one. Never creates or changes anything.
+
+    immutable: checks exactly the bytes that get copied. Without it SQLite puts -wal/-shm files next to the backup (also
+    with mode=ro) and would read a -wal that restore() does not copy."""
     try:
-        with sqlite3.connect(path) as db:
-            return db.execute("pragma integrity_check").fetchone()[0] == "ok"
-    except sqlite3.Error:
-        return False
+        if not path.is_file():
+            return "fehlt"
+        if path.stat().st_size == 0:
+            return "ist leer"
+        with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+            if db.execute("pragma integrity_check").fetchone()[0] != "ok":
+                return "ist beschädigt"
+            tables = {r[0] for r in db.execute("select name from sqlite_master where type = 'table'")}
+    except (sqlite3.Error, OSError) as e:
+        return f"ist beschädigt oder nicht lesbar ({e})"
+    missing = [t for t in TABLES if t not in tables]
+    return f"ist keine Open-WebUI-Datenbank (Tabellen fehlen: {', '.join(missing)})" if missing else ""
+
+
+def intact(path: Path) -> bool:
+    return not problem(path)
 
 
 def prune(folder: Path) -> None:
-    """Keep the last KEEP automatic backups; files with a name added by hand (webui-…-before-x.db) are never deleted."""
-    for old in sorted(folder.glob("webui-????-??-??_????.db"))[:-KEEP]:
-        old.unlink()
+    prune_backups(folder, "webui", ".db", KEEP)
 
 
 def backup() -> Path | None:
@@ -77,55 +109,133 @@ def backup() -> Path | None:
     if not pod:
         return None
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    dest = BACKUP_DIR / f"webui-{datetime.now():%Y-%m-%d_%H%M}.db"
+    dest = new_backup(BACKUP_DIR, "webui", ".db")
     rc, _ = run(["kubectl", "exec", "-n", WEBUI_NS, pod, "--", "python3", "-c", BACKUP_PY], timeout=120)
     if rc == 0:
         rc, _ = run(["kubectl", "cp", f"{WEBUI_NS}/{pod}:/tmp/webui-backup.db", str(dest)], timeout=120)
         run(["kubectl", "exec", "-n", WEBUI_NS, pod, "--", "rm", "-f", "/tmp/webui-backup.db"], timeout=20)
     if rc != 0 or not intact(dest):
+        dest.unlink(missing_ok=True)    # a partial file would count as one of the KEEP backups and push out a good one
         return None
     prune(BACKUP_DIR)
     return dest
 
 
-def _helper_spec(image: str) -> str:
+def _helper_spec(name: str, image: str) -> str:
     return json.dumps({"apiVersion": "v1", "spec": {
         "restartPolicy": "Never", "terminationGracePeriodSeconds": 0,
         "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": f"{WEBUI_APP}-data"}}],
-        "containers": [{"name": HELPER, "image": image, "command": ["sleep", "900"],
+        "containers": [{"name": name, "image": image, "command": ["sleep", "900"],
                         "volumeMounts": [{"name": "data", "mountPath": DATA}]}]}})
 
 
-def restore(path: Path) -> tuple[bool, str]:
-    """Put the backup back. Open WebUI is started again in every case, also after an error."""
-    if not intact(path):
-        return False, f"Backup {path.name} ist beschädigt"
+def _pause_state() -> str | None:
+    """Value of the pause annotation, "" if not set. Raises RuntimeError if it cannot be read."""
+    rc, out = run(["kubectl", "-n", "argocd", "get", "application", WEBUI_APP, "-o", "json"], timeout=20, stderr=False)
+    try:
+        if rc == 0:
+            return (json.loads(out)["metadata"].get("annotations") or {}).get(SKIP, "")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    raise RuntimeError(f"ArgoCD-Application nicht lesbar: {out[-150:]}")
+
+
+def _deployment() -> tuple[int, str]:
+    """(replicas, image) of Open WebUI. Raises RuntimeError if it cannot be read."""
+    rc, out = run(["kubectl", "-n", WEBUI_NS, "get", "deployment", WEBUI_APP, "-o", "json"], timeout=20, stderr=False)
+    try:
+        if rc == 0:
+            spec = json.loads(out)["spec"]
+            return int(spec.get("replicas", 1)), spec["template"]["spec"]["containers"][0]["image"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        pass
+    raise RuntimeError(f"Deployment nicht lesbar: {out[-150:]}")
+
+
+class _Undo:
+    """Steps that take back our own changes, run in reverse order of the changes; failures are kept, not swallowed."""
+
+    def __init__(self) -> None:
+        self.steps: list[tuple[str, list[str]]] = []
+
+    def add(self, what: str, cmd: list[str]) -> None:
+        self.steps.append((what, cmd))
+
+    def run(self) -> list[str]:
+        failed = []
+        for what, cmd in reversed(self.steps):
+            for attempt in range(CLEANUP_TRIES):
+                if attempt:
+                    time.sleep(5)
+                rc, out = run(cmd, timeout=60)
+                if rc == 0:
+                    break
+            else:
+                failed.append(f"{what}: {out[-150:]}")
+        return failed
+
+
+def _swap(path: Path, image: str, undo: _Undo) -> tuple[bool, str]:
+    """Open WebUI is stopped: exchange the file on the volume through a helper pod."""
+    helper = f"{HELPER}-{uuid.uuid4().hex[:8]}"
+    undo.add(f"Hilfs-Pod {helper} nicht gelöscht", ["kubectl", "-n", WEBUI_NS, "delete", "pod", helper, "--ignore-not-found"])
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    out = ""
+    for cmd, timeout in (
+            (["kubectl", "-n", WEBUI_NS, "run", helper, f"--image={image}", "--restart=Never",
+              f"--overrides={_helper_spec(helper, image)}"], 30),
+            (["kubectl", "-n", WEBUI_NS, "wait", "--for=condition=Ready", f"pod/{helper}", "--timeout=180s"], 200),
+            (["kubectl", "cp", str(path), f"{WEBUI_NS}/{helper}:{DATA}/webui.db.restore"], 120),
+            (["kubectl", "-n", WEBUI_NS, "exec", helper, "--", "python3", "-c", RESTORE_PY, sha], 120)):
+        rc, out = run(cmd, timeout=timeout)
+        if rc != 0:
+            return False, out[-200:]
+    return out.strip().endswith("restored"), out[-200:]
+
+
+def _exchange(path: Path, paused: str, replicas: int, image: str, undo: _Undo) -> tuple[bool, str]:
+    """Pause ArgoCD, stop Open WebUI, swap the file. Every own change is noted in `undo` before the next step."""
     app = ["kubectl", "-n", "argocd", "annotate", "application", WEBUI_APP, "--overwrite"]
     scale = ["kubectl", "-n", WEBUI_NS, "scale", "deployment", WEBUI_APP]
-    try:
+    if paused != "true":
+        unpause = (PAUSED, [*app, f"{SKIP}={paused}" if paused else f"{SKIP}-"])
         rc, out = run([*app, f"{SKIP}=true"], timeout=20)
         if rc != 0:
+            with contextlib.suppress(RuntimeError):      # a timeout can hide that it was applied after all
+                if _pause_state() == "true":
+                    undo.add(*unpause)
             return False, f"ArgoCD nicht pausiert: {out[-150:]}"
+        undo.add(*unpause)
         time.sleep(3)   # let a sync that is already running finish its apply
+    if replicas:
+        undo.add(f"Open WebUI nicht wieder auf {replicas} Replica(s) gesetzt", [*scale, f"--replicas={replicas}"])
         rc, out = run([*scale, "--replicas=0"], timeout=30)
-        if rc != 0 or not _wait(lambda: not _pods(), 120):
+        if rc != 0:
             return False, f"Open WebUI ließ sich nicht stoppen: {out[-150:]}"
-        rc, image = run(["kubectl", "-n", WEBUI_NS, "get", "deployment", WEBUI_APP, "-o",
-                         "jsonpath={.spec.template.spec.containers[0].image}"], timeout=20, stderr=False)
-        run(["kubectl", "-n", WEBUI_NS, "delete", "pod", HELPER, "--ignore-not-found"], timeout=60)
-        rc, out = run(["kubectl", "-n", WEBUI_NS, "run", HELPER, f"--image={image}", "--restart=Never",
-                       f"--overrides={_helper_spec(image)}"], timeout=30)
-        if rc == 0:
-            rc, out = run(["kubectl", "-n", WEBUI_NS, "wait", "--for=condition=Ready", f"pod/{HELPER}",
-                           "--timeout=180s"], timeout=200)
-        if rc == 0:
-            rc, out = run(["kubectl", "cp", str(path), f"{WEBUI_NS}/{HELPER}:{DATA}/webui.db.restore"], timeout=120)
-        if rc == 0:
-            rc, out = run(["kubectl", "-n", WEBUI_NS, "exec", HELPER, "--", "python3", "-c", RESTORE_PY], timeout=120)
-        ok = rc == 0 and out.strip().endswith("restored")
-        return ok, path.name if ok else out[-200:]
+    if not _wait(lambda: not _pods(), 120):
+        return False, "Open WebUI ließ sich nicht stoppen: nach 120 s laufen noch Pods"
+    return _swap(path, image, undo)
+
+
+def restore(path: Path) -> tuple[bool, str]:
+    """Put the backup back; (True, file name) only if the file was swapped and all our own changes were taken back.
+
+    Open WebUI gets its previous number of replicas again in every case, also after an error."""
+    if why := problem(path):
+        return False, f"Backup {path.name} {why}"
+    try:
+        paused = _pause_state()
+        replicas, image = _deployment()
+    except RuntimeError as e:
+        return False, f"{e} — nichts geändert"
+    undo, failed, swapped = _Undo(), [], False
+    try:
+        swapped, detail = _exchange(path, paused, replicas, image, undo)
     finally:
-        run(["kubectl", "-n", WEBUI_NS, "delete", "pod", HELPER, "--ignore-not-found"], timeout=60)
-        run([*scale, "--replicas=1"], timeout=30)
-        run([*app, f"{SKIP}-"], timeout=20)
-        argo_refresh(WEBUI_APP)
+        failed = undo.run()
+        if any(what == PAUSED for what, _ in undo.steps):
+            argo_refresh(WEBUI_APP)
+    if failed:   # e.g. ArgoCD still paused: nobody would notice later, so this is not a clean rollback
+        return False, (f"{path.name} {'ist eingespielt' if swapped else f'ist NICHT eingespielt ({detail})'}, "
+                       f"aber Aufräumen fehlgeschlagen: {'; '.join(failed)}")
+    return swapped, path.name if swapped else detail

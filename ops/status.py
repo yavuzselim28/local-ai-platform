@@ -95,8 +95,9 @@ def latest_report() -> list[str]:
 
 def environments(now: datetime) -> list[str]:
     """One line per daily run installed on this Mac, whichever checkout it belongs to."""
-    lines = []
-    for d in watch.dailies(now):
+    found, broken = watch.dailies(now)
+    lines = [f"  ❌ {name}: defekt, Lauf nicht überwacht ({why}) — ops/install-launchd.sh" for name, why in broken.items()]
+    for d in found:
         icon = "⏰" if d.overdue else ICON.get(d.status.get("level", ""), "•")
         last = f"{d.last:%d.%m. %H:%M}" if d.last else "noch nie"
         lines.append(f"  {icon} {d.name:7} {d.status.get('version', ''):22} letzter Lauf: {last}"

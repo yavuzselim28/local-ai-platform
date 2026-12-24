@@ -157,7 +157,28 @@ def save_state(name: str, data: dict) -> None:
     (STATE_DIR / f"{name}.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
 
 
+# ── Backup files ─────────────────────────────────────────────
+def new_backup(folder: Path, prefix: str, suffix: str) -> Path:
+    """Unused name <prefix>-YYYY-MM-DD_HHMMSS<suffix>; a second one within the same second gets -2, -3, …"""
+    base = f"{prefix}-{datetime.now():%Y-%m-%d_%H%M%S}"
+    path, n = folder / f"{base}{suffix}", 1
+    while path.exists():
+        n += 1
+        path = folder / f"{base}-{n}{suffix}"
+    return path
+
+
+def prune_backups(folder: Path, prefix: str, suffix: str, keep: int) -> None:
+    """Keep the last `keep` automatic backups. Only names new_backup() gives (until 2026-12-24 without seconds) count:
+    files with a name added by hand (webui-…-before-x.db) are never deleted."""
+    auto = re.compile(rf"{re.escape(prefix)}-(\d{{4}}-\d\d-\d\d_\d{{4}})(?:(\d\d)(?:-(\d+))?)?{re.escape(suffix)}")
+    found = [(m[1], m[2] or "00", int(m[3] or 1), p) for p in folder.iterdir() if (m := auto.fullmatch(p.name))]
+    for *_, old in sorted(found)[:-keep]:
+        old.unlink()
+
+
 # ── GitOps: GitHub → ArgoCD → Cluster ────────────────────────
+PUSH_TIMEOUT_S = 480            # the pre-push hook runs all tests and a local review first
 WEBUI_VALUES = REPO_DIR / "charts/open-webui/values.yaml"
 WEBUI_NS = "ai"                 # namespace, ArgoCD app, deployment and pod label of Open WebUI
 WEBUI_APP = "open-webui"
@@ -196,51 +217,92 @@ def _git_failure(what: str, out: str) -> str:
     return f"{what}: {detail} (Details: ~/Library/Logs/{ENVIRONMENT.daily_job}.log)"
 
 
+GITOPS_BRANCH = "main"          # what ArgoCD follows; agents publish nothing else
+
+
+def gitops_blocked(*paths: str) -> str:
+    """Reason why nothing may be committed and pushed from this checkout right now, "" if everything is clean.
+
+    Checked before anything changes, so work in progress is neither published nor lost: the checkout must be on main, with
+    nothing staged (git revert, the way back, refuses to work otherwise), no changes in `paths` and no unpushed commits.
+    Changes to other files that are not staged are fine. Brings main up to date (fast-forward only)."""
+    branch = git("symbolic-ref", "--quiet", "--short", "HEAD")[1]
+    if branch != GITOPS_BRANCH:
+        return f"Checkout steht auf {branch or 'keinem Branch (detached HEAD)'} statt {GITOPS_BRANCH} — nichts angefasst"
+    if git("diff", "--cached", "--quiet")[0] != 0:
+        return "gestagte, noch nicht committete Änderungen — nichts angefasst"
+    for path in paths:
+        if git("diff", "--quiet", "--", path)[0] != 0:
+            return f"{path} hat uncommittete Änderungen — nichts angefasst"
+    rc, out = git("fetch", "-q", "origin", f"+refs/heads/{GITOPS_BRANCH}:refs/remotes/origin/{GITOPS_BRANCH}")
+    if rc != 0:
+        return _git_failure("git fetch fehlgeschlagen", out)
+    rc, ahead = git("rev-list", "--count", f"origin/{GITOPS_BRANCH}..HEAD")
+    if rc != 0 or ahead != "0":
+        return f"{ahead} lokale(r) Commit(s) noch nicht gepusht — nichts angefasst (erst selbst pushen)"
+    rc, out = git("merge", "--ff-only", "-q", f"origin/{GITOPS_BRANCH}")
+    return _git_failure("git merge --ff-only fehlgeschlagen", out) if rc != 0 else ""
+
+
+def _published(commit: str) -> bool | None:
+    """Is this commit part of main on the remote? None if the remote cannot be asked."""
+    if git("fetch", "-q", "origin", f"+refs/heads/{GITOPS_BRANCH}:refs/remotes/origin/{GITOPS_BRANCH}")[0] != 0:
+        return None
+    return git("merge-base", "--is-ancestor", commit, f"origin/{GITOPS_BRANCH}")[0] == 0
+
+
+def _publish(what: str, parent: str) -> tuple[bool, str]:
+    """Push our own commit (HEAD, on top of `parent`) and verify that exactly this commit is on the remote.
+
+    Not published: the commit is undone locally, files of the user stay as they are. The remote decides, not the exit
+    code: a push can arrive although the connection broke afterwards."""
+    commit = git("rev-parse", "HEAD")[1]
+    rc, out = git("push", "-q", "origin", f"{commit}:refs/heads/{GITOPS_BRANCH}", timeout=PUSH_TIMEOUT_S)
+    published = _published(commit)
+    if published:
+        return True, commit
+    if published is None:   # undoing it here could contradict what is already public
+        return False, _git_failure(f"{what}: Stand auf GitHub nicht prüfbar, lokaler Commit {commit[:7]} bleibt", out)
+    if git("rev-parse", "HEAD")[1] == commit:
+        files = git("diff", "--name-only", parent, commit)[1].splitlines()
+        untouched = git("diff", "--quiet", commit, "--", *files)[0] == 0   # nobody edited them during the push
+        git("reset", "-q", "--soft", parent)              # only undo our own commit, touch nothing else
+        git("restore", "--staged", *(["--worktree"] if untouched else []), "--", *files)
+    return False, _git_failure(f"{what} fehlgeschlagen", out or f"Commit {commit[:7]} ist nicht auf {GITOPS_BRANCH}")
+
+
 def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
-    """Change a repo file via edit(text) -> text, commit and push only that file.
+    """Change a repo file via edit(text) -> text, commit and push only that file (agents and update-openwebui.sh).
 
     Returns (True, commit hash); on failure (False, reason) and the repo is back to its previous state."""
     rel = str(path.relative_to(REPO_DIR))
-    if git("branch", "--show-current") != (0, "main"):
-        return False, "Automatischer Push nur aus main"
-    rc, out = git("pull", "--ff-only", "-q", "origin", "main")
-    if rc != 0:
-        return False, _git_failure("git pull fehlgeschlagen", out)
-    # Scheduled updates must never publish unrelated work awaiting review.
-    if git("rev-parse", "HEAD") != git("rev-parse", "refs/remotes/origin/main"):
-        return False, "Lokale Commits warten auf manuellen Push — nichts veröffentlicht"
-    if git("diff", "--quiet", "HEAD", "--", rel)[0] or git("diff", "--cached", "--quiet", "--", rel)[0]:
-        return False, f"{rel} hat uncommittete Änderungen — nichts angefasst"
+    if why := gitops_blocked(rel):
+        return False, why
     old = path.read_text()
     new = edit(old)
     if new == old:
         return False, f"{rel}: nichts zu ändern"
+    parent = git("rev-parse", "HEAD")[1]
     path.write_text(new)
     rc, out = git("commit", "-q", "-m", message, "--", rel)
     if rc != 0:
         path.write_text(old)
         return False, _git_failure("git commit fehlgeschlagen", out)
-    rc, out = git("push", "-q", "origin", "main", timeout=480)
-    if rc != 0:
-        git("reset", "-q", "--soft", "HEAD~1")        # only undo our own commit, touch nothing else
-        git("restore", "--staged", "--", rel)
-        path.write_text(old)
-        return False, _git_failure("git push fehlgeschlagen", out)
-    return True, git("rev-parse", "HEAD")[1]
+    return _publish("git push", parent)
 
 
 def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
     """Undo a commit via git revert and push → ArgoCD rolls the old state back out."""
-    git("pull", "--ff-only", "-q")
+    files = git("diff", "--name-only", f"{commit}~1", commit)[1].splitlines()
+    if why := gitops_blocked(*files):
+        return False, f"Revert von {commit[:7]} nicht möglich: {why}"
+    parent = git("rev-parse", "HEAD")[1]
     rc, out = git("revert", "--no-edit", commit)
     if rc != 0:
         git("revert", "--abort")
         return False, _git_failure("git revert fehlgeschlagen", out)
     git("commit", "-q", "--amend", "-m", message)
-    rc, out = git("push", "-q", "origin", "main", timeout=480)
-    if rc != 0:
-        return False, _git_failure("git push (Revert) fehlgeschlagen", out)
-    return True, git("rev-parse", "HEAD")[1]
+    return _publish("git push (Revert)", parent)
 
 
 # ── Change log (audit trail) and approvals ────────────

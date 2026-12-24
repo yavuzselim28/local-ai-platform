@@ -59,10 +59,22 @@ Limits: Homebrew and Docker Desktop are not updated in this channel (no fixed ve
 If a release brings another Open WebUI version and fails, its database is restored from the backup taken right before:
 what was written in between is lost, the replaced file stays on the volume as `webui.db.failed`.
 
+## Safety rules of updates and rollbacks
+- **Backup**: only an intact file with the core tables of Open WebUI counts. It is checked before the cluster is touched and
+  again (checksum) on the volume before the swap.
+- **Restore**: only once the old Open WebUI version is confirmed to be back, otherwise the new one could migrate the restored
+  file again. Not confirmed → the database is left alone, the report names the backup and shows the rollback as failed.
+- **Clean-up**: a restore takes back only its own changes (ArgoCD pause, scaling, helper pod). What could not be taken back is
+  in the report, e.g. "ArgoCD weiterhin pausiert".
+- **Git**: agents and `update-openwebui.sh` commit and push only from `main`, with nothing staged, no changes in the file
+  itself and **no unpushed commits**; otherwise the update waits and the report says why. After the push the remote is asked
+  whether the commit is really there. A failed push is undone locally, other files stay as they are.
+- **MemPalace**: no backup, update or rollback while its service is not confirmed to be stopped.
+
 ## Several clusters
 A checkout manages exactly one cluster: `dev` (context `docker-desktop`) with Open WebUI on port 3000, or the one named in its
-`environment.json` (not in git; fields in `scripts/settings.py`). The agents, `argocd/bootstrap.sh` and
-`scripts/sops-setup.sh` always pass that cluster to kubectl, whatever context is active; a broken file stops them. With
+`environment.json` (not in git; fields in `scripts/settings.py`). The agents, `argocd/bootstrap.sh`, `scripts/sops-setup.sh`
+and the scripts that source `scripts/cluster.sh` (`ai-start`, `chat-local`, `update-openwebui`) always pass that cluster to kubectl, whatever context is active; a broken file stops them. With
 `"host": false` the run leaves Homebrew, Docker Desktop, mlx-lm and MemPalace alone, because they belong to the Mac, not
 to the cluster. Browser addresses: http://dev.localhost:3000 and
 http://prod.localhost:3001 (`*.localhost` always is this Mac; separate names keep the logins apart). So a second cluster can
@@ -81,7 +93,7 @@ morning. After login a run waits up to 5 min for the cluster. `ai-start` does no
 
 If a run does not happen or keeps crashing, `ops-watch` (`ops/watch.py`, every 30 min) sends a notification after about
 2 h, repeated once per day. Only time the Mac is awake counts, so a Mac that was off raises no alarm. The health check in
-turn reports if `ops-watch` is missing or fails. All of this stays on the Mac: while it is off, nobody is told.
+turn reports if `ops-watch` is missing or fails. A broken schedule file is reported once per day, the others stay watched. All of this stays on the Mac: while it is off, nobody is told.
 
 ## Major updates: automatic, a human only when needed
 The patch agent applies minor/major versions of ArgoCD and ingress-nginx **automatically** if the Daily
@@ -109,5 +121,5 @@ repo; ingress-nginx 1.12.8 → 1.15.1 via `ops approve`.
 ArgoCD 3.3.8 → 3.3.19, ingress-nginx 1.12.0 → 1.12.8; run under launchd.
 
 Logs: `~/Library/Logs/ops-daily*.log`, `ops-watch.log`. Backups: `~/Backups/webui-*.db`,
-`~/Backups/mempalace-*.tar.gz` (last 5 each). State: `ops/state/` (restart counters, scout cache, approvals
+`~/Backups/mempalace-*.tar.gz` (last 5 each; files with a name added by hand, `webui-…-before-x.db`, are never deleted). State: `ops/state/` (restart counters, scout cache, approvals
 `pending.json`, change log `changes.jsonl`, lock). Reports and state are not in git.
