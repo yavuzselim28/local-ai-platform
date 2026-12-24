@@ -18,13 +18,15 @@ import os
 import re
 import subprocess
 import tarfile
+import tempfile
 import time
+import zlib
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 from lib import (BACKUP_DIR, ENVIRONMENT, WEBUI_URL, WEBUI_APP, WEBUI_NS, ENV, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
-                 WARN, REPO_DIR, STATE_DIR, WEBUI_VALUES, Result, Update, argo_app, argo_refresh, gitops_push,
+                 WARN, REPO_DIR, STATE_DIR, WEBUI_VALUES, Result, Unverified, Update, argo_app, argo_refresh, gitops_push,
                  gitops_revert, docker_desktop_update, http_json, http_status, load_state, log_change, new_backup, prune_backups, run,
                  save_state, version_kind)
 from agents import webui_db
@@ -221,12 +223,14 @@ class PatchAgent:
     backup_webui_db = staticmethod(lambda: webui_db.backup())
     restore_webui_db = staticmethod(lambda path, version: webui_db.restore(path, version))
     webui_rollout = staticmethod(lambda: webui_db.rollout())
+    webui_started = staticmethod(lambda version: webui_db.started(version))
 
-    def webui_db_back(self, switched_back, version: str, backup: Path, rollout: str) -> tuple[bool, str]:
+    def webui_db_back(self, switched_back, version: str, backup: Path, rollout: str, started: bool | None) -> tuple[bool, str]:
         """Rollback of patch and release run: restore the database, but only once the old version is confirmed.
         Otherwise the new version could still start and migrate the restored file again.
-        rollout: webui_rollout() before the update. Still the same → the new version never ran, the database is
-        unchanged and restoring it would only lose the newest chats."""
+        rollout: webui_rollout() before the update. Still the same → the new version was never rolled out.
+        started: webui_started(new version) before the switch back. Only a version that ran can have migrated the database;
+        otherwise restoring would just lose the newest chats. Unknown → a human decides."""
         if not self.wait(switched_back, 300, 3):
             return False, f"Rückwechsel auf {version} nach 5 min nicht bestätigt, Datenbank deshalb nicht angefasst"
         now = self.webui_rollout()
@@ -234,6 +238,11 @@ class PatchAgent:
             return False, "nicht feststellbar, ob die neue Version lief, Datenbank deshalb nicht angefasst"
         if now == rollout:
             return True, "unverändert, die neue Version wurde nie gestartet"
+        if started is False:
+            return True, "nicht angefasst, der Container der neuen Version wurde nie gestartet"
+        if started is None:
+            return False, ("nicht feststellbar, ob die neue Version lief, Datenbank deshalb nicht angefasst (Rückspielen würde "
+                           "Chats seit dem Backup löschen)")
         ok, detail = self.restore_webui_db(backup, version)
         return ok, f"zurückgespielt aus {detail}" if ok else detail
 
@@ -250,11 +259,17 @@ class PatchAgent:
         if self.dry_run:
             return
         rollout = self.webui_rollout()
+        if not rollout:   # a rollback could not tell later whether the new version ran
+            return self.r.add("Open WebUI", "Update", WARN, "Ausgangsstand nicht lesbar — Update NICHT eingespielt")
         backup = self.backup_webui_db()
         if not backup:
             return self.r.add("Open WebUI", "Backup", FAIL, "DB-Backup fehlgeschlagen — Update NICHT eingespielt")
         ok, commit = gitops_push(WEBUI_VALUES, lambda t: set_webui_image(t, latest),
                                  f"chore: Open WebUI {current} → {latest} (Ops-Agent)\n\nDB-Backup: {backup.name}")
+        if not ok and isinstance(commit, Unverified):   # it may be public, then ArgoCD is already rolling it out
+            detail = f"{current} → {latest}: unklar, ob eingespielt ({commit}). Bitte GitHub und ArgoCD prüfen. DB-Backup: {backup}"
+            log_change("Open WebUI", current, latest, "auto", "fehlgeschlagen", detail)
+            return self.r.add("Open WebUI", "Update", FAIL, detail)
         if not ok:
             return self.r.add("Open WebUI", "Update", WARN, f"{current} → {latest} nicht eingespielt: {commit}")
         self.act(f"committet und gepusht: Open WebUI {current} → {latest} ({commit[:7]}) — ArgoCD rollt aus")
@@ -268,13 +283,14 @@ class PatchAgent:
                        f"Backup: {backup.name})")
             log_change("Open WebUI", current, latest, "auto", "ok", f"Commit {commit[:7]}, DB-Backup {backup.name}")
             return
+        started = self.webui_started(latest)   # before its pods are gone
         # back: undo the commit, ArgoCD rolls the old state out
         ok, rev = gitops_revert(commit, f"revert: Open WebUI {latest} nicht gesund → zurück auf {current} (Ops-Agent)")
         back, restored, why = False, False, "git revert fehlgeschlagen"
         if ok:
             argo_refresh(WEBUI_APP)
             restored, why = self.webui_db_back(lambda: argo_app(WEBUI_APP).get("revision") == rev
-                                               and _image_tag(WEBUI_NS, WEBUI_APP) == current, current, backup, rollout)
+                                               and _image_tag(WEBUI_NS, WEBUI_APP) == current, current, backup, rollout, started)
             back = restored and wait_until(lambda: argo_deployed(WEBUI_APP, rev) and
                               (http_json(f"{WEBUI_URL}/api/version", timeout=5) or {}).get("version")
                               == current, 600, 10)
@@ -357,11 +373,26 @@ class PatchAgent:
         return dest
 
     @staticmethod
-    def _restore_mempalace(backup: Path) -> None:
+    def _restore_mempalace(backup: Path) -> str:
+        """Exchange the palace for the one in the backup, "" if done. Unpacked next to it first: whatever fails, the
+        palace is a complete one, before or after."""
         broken = MEMPALACE_HOME.with_name(f".mempalace.broken-{datetime.now():%Y%m%d%H%M%S}")
-        MEMPALACE_HOME.rename(broken)
-        with tarfile.open(backup) as tar:
-            tar.extractall(MEMPALACE_HOME.parent, filter="data")
+        try:
+            with tempfile.TemporaryDirectory(prefix=".mempalace.restore-", dir=MEMPALACE_HOME.parent) as d:
+                with tarfile.open(backup) as tar:
+                    tar.extractall(d, filter="data")
+                new = Path(d) / ".mempalace"
+                if not (new / "palace/chroma.sqlite3").is_file():
+                    return "Archiv enthält keinen Palast"
+                MEMPALACE_HOME.rename(broken)
+                try:
+                    new.rename(MEMPALACE_HOME)
+                except OSError:
+                    broken.rename(MEMPALACE_HOME)
+                    raise
+        except (OSError, EOFError, tarfile.TarError, zlib.error) as e:
+            return f"{type(e).__name__}: {e}"[:200]
+        return ""
 
     def mempalace(self) -> None:
         if not MEMPALACE_PY.exists():
@@ -373,6 +404,7 @@ class PatchAgent:
                                                               if update else ""))
         if self.dry_run:
             return
+        start = True
         try:
             if not self._mempalace_service(start=False):   # copying a palace in use gives an inconsistent backup
                 return self.r.add("MemPalace", "Backup", FAIL, "Dienst ließ sich nicht stoppen — weder Backup noch Update")
@@ -403,15 +435,24 @@ class PatchAgent:
                           f"Palast nicht angefasst, Backup: {backup}")
                 log_change("MemPalace", current, latest, "auto", "fehlgeschlagen", detail)
                 return self.r.add("MemPalace", "Update", FAIL, detail)
-            self._restore_mempalace(backup)   # the new version may already have migrated the palace
-            log_change("MemPalace", current, latest, "auto", "zurückgerollt", f"Palast aus {backup.name}; {detail}")
-            self.r.add("MemPalace", "Update", FAIL, f"{latest} fehlerhaft → zurück auf {current}, Palast aus "
-                       f"{backup.name} wiederhergestellt. {detail}")
-        finally:
+            if why := self._restore_mempalace(backup):   # the new version may already have migrated the palace
+                start = False                            # the old version must not run on a migrated palace
+                detail = (f"{latest} fehlerhaft ({detail}), {current} ist zurück, aber der Palast nicht ({why}). Dienst bleibt "
+                          f"gestoppt, Palast unverändert, Backup: {backup}")
+                log_change("MemPalace", current, latest, "auto", "fehlgeschlagen", detail)
+                return self.r.add("MemPalace", "Update", FAIL, detail)
             self._mempalace_service(start=True)
-            ok, detail = self._mempalace_ok()
-            if not ok:
-                self.r.add("MemPalace", "Dienst", FAIL, detail)
+            ok, now = self._mempalace_ok()               # "rolled back" only if the old version really works again
+            log_change("MemPalace", current, latest, "auto", "zurückgerollt" if ok else "fehlgeschlagen",
+                       f"Palast aus {backup.name}; {detail}" + ("" if ok else f"; danach: {now}"))
+            self.r.add("MemPalace", "Update", FAIL, f"{latest} fehlerhaft → zurück auf {current}, Palast aus {backup.name}"
+                       + (f" wiederhergestellt. {detail}" if ok else f", läuft aber NICHT ({now}) — bitte prüfen"))
+        finally:
+            if start:
+                self._mempalace_service(start=True)
+                ok, detail = self._mempalace_ok()
+                if not ok:
+                    self.r.add("MemPalace", "Dienst", FAIL, detail)
 
     @staticmethod
     def _test_ai_stack() -> tuple[bool, str]:

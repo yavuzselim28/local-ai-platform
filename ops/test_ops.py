@@ -214,6 +214,31 @@ class TestMemPalacePatch(unittest.TestCase):
                 self.assertEqual(list(self.home.parent.glob(".mempalace.broken-*")), [])
                 self.commands.clear()
 
+    def test_damaged_archive_leaves_a_complete_palace_and_a_stopped_service(self):
+        a = self.agent(healthy_after_update=False)
+        real = a.backup_mempalace
+
+        def backup():
+            path = real()
+            path.write_bytes(path.read_bytes()[:-60])      # ends in the middle
+            return path
+        a.backup_mempalace = backup
+        a.mempalace()
+        self.assertIn("Dienst bleibt gestoppt", self.checks(a)["Update"].message)
+        self.assertEqual((self.home / "palace" / "chroma.sqlite3").read_text(), "v2-migriert")
+        self.assertFalse(self.loaded)
+        self.assertEqual(list(self.home.parent.glob(".mempalace.*")), [])
+
+    def test_rolled_back_only_if_the_old_version_works(self):
+        log = []
+        self.addCleanup(setattr, patch, "log_change", patch.log_change)
+        patch.log_change = lambda *x, **k: log.append(x[4])
+        a = self.agent(healthy_after_update=False)
+        a._mempalace_ok = lambda: (False, "Suche fehlgeschlagen")
+        a.mempalace()
+        self.assertEqual(log, ["fehlgeschlagen"])
+        self.assertIn("läuft aber NICHT", self.checks(a)["Update"].message)
+
     def test_hanging_launchctl_does_not_count_as_stopped(self):
         a = self.agent()
         saved, patch.wait_until = patch.wait_until, lambda check, *a: check()
@@ -636,6 +661,25 @@ class TestGitOps(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIn("0.13.5", self.remote_head_file())
 
+    def test_only_our_own_commit_is_pushed(self):
+        """Somebody commits or switches the branch between our commit and the push."""
+        real, before = lib.git, self.remote_head_file()
+        self.addCleanup(setattr, lib, "git", real)
+        for meanwhile in (("commit", "-q", "--allow-empty", "-m", "unfinished work"), ("checkout", "-q", "-b", "feature")):
+            with self.subTest(meanwhile[0]):
+                def git(*a, meanwhile=meanwhile, **k):
+                    result = real(*a, **k)
+                    if a[0] == "commit":
+                        real(*meanwhile)
+                    return result
+                lib.git = git
+                ok, why = lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")
+                self.assertFalse(ok)
+                self.assertIn("nichts gepusht", why)
+                self.assertEqual(self.remote_head_file(), before)
+                real("checkout", "-q", "main")
+                real("reset", "-q", "--hard", "origin/main")
+
     def test_the_remote_decides_whether_it_is_published(self):
         real = lib.git
 
@@ -743,9 +787,14 @@ class TestReleaseChannel(unittest.TestCase):
         lib.REPO_DIR = self.repo
         release.argo_revision = lambda: self.revision
         release.set_argo_revision = self.set_revision
-        release.apps_ready = lambda commit, webui: self.healthy
-        self.synced, self.rollout = None, 1
-        release.argo_app = lambda n: {"sync": "Synced", "health": "Healthy", "revision": self.synced or self.sha(self.revision)}
+        # healthy: does the newest release become healthy? Where ArgoCD was before is healthy anyway
+        release.apps_ready = lambda commit, webui: (commit == self.running() and webui == self.webui
+                                                    and (self.healthy or commit != self.newest))
+        self.synced, self.rollout, self.started, self.newest = None, 1, True, None
+        release.argo_app = lambda n: {"sync": "Synced", "health": "Healthy", "revision": self.running()}
+        self.sh("git", "commit", "-q", "--allow-empty", "-m", "start")
+        self.start = self.sha("HEAD")                      # "main" on the cluster, from before the first release
+        self.images[self.start] = "0.14.0"
         release._image_tag = lambda ns, d: self.webui
         release.log_change = lambda *a, **k: self.log.append(a)
         lib.save_state("release", {})
@@ -758,10 +807,13 @@ class TestReleaseChannel(unittest.TestCase):
     def sh(self, *cmd, cwd=None):
         lib.subprocess.run(cmd, cwd=cwd or self.repo, check=True, capture_output=True)
 
+    def running(self):
+        return self.synced or (self.start if self.revision == "main" else self.sha(self.revision))
+
     def set_revision(self, rev):
         self.log.append(("revision", rev))
         self.revision, old = rev, self.webui
-        self.webui = self.release.webui_at(rev) if rev.startswith("v") else self.images.get(rev, self.webui)
+        self.webui = self.images.get(rev, self.webui)
         self.rollout += self.webui != old
         return True, ""
 
@@ -776,12 +828,13 @@ class TestReleaseChannel(unittest.TestCase):
         self.sh("git", "commit", "-q", "-m", name)
         self.sh("git", "tag", "-a", name, "-m", name)
         self.sh("git", "push", "-q", "origin", "HEAD:main", "--tags")
-        self.images[self.sha(name)] = webui
+        self.newest = self.sha(name)
+        self.images[self.newest] = webui
 
     def sync(self, dry_run=False, retry=True):
         a = patch.PatchAgent("daily", dry_run=dry_run, channel="release", retry_failed=retry)
         a.k8s_ready, a.backup_webui_db = (lambda: True), (lambda: Path("webui.db") if self.backup_ok else None)
-        a.webui_rollout = lambda: str(self.rollout)
+        a.webui_rollout, a.webui_started = (lambda: str(self.rollout)), lambda version: self.started
         a.restore_webui_db = lambda path, version: (self.restored.append((self.revision, path.name, version)),
                                                         self.restore_result or (True, path.name))[1]
         a.wait = lambda check, *x: check()
@@ -852,13 +905,13 @@ class TestReleaseChannel(unittest.TestCase):
         self.assertEqual(self.revision, self.sha("v1.1.0"))
 
     def test_database_is_restored_only_if_webui_changed(self):
-        self.healthy, self.images["main"] = False, "0.14.0"
+        self.healthy = False
         self.tag("v1.1.0", webui="0.14.0")                 # same Open WebUI: keep what users wrote meanwhile
         self.sync()
         self.assertEqual(self.restored, [])
         self.tag("v1.2.0", webui="0.14.3")
         self.sync()
-        self.assertEqual(self.restored, [("main", "webui.db", "0.14.0")])   # after the applications went back
+        self.assertEqual(self.restored, [(self.start, "webui.db", "0.14.0")])   # after the applications went back
 
     def test_no_restore_while_the_old_version_is_not_back(self):
         """The new image could still start and migrate the restored database again."""
@@ -866,8 +919,9 @@ class TestReleaseChannel(unittest.TestCase):
         self.tag("v1.1.0", webui="0.14.3")
 
         def set_revision(rev):                             # the new image is rolled out and stays
+            done = self.set_revision(rev)
             self.webui = "0.14.3"
-            return self.set_revision(rev)
+            return done
         self.release.set_argo_revision = set_revision
         checks = {c.name: c for c in self.sync().checks}
         self.assertEqual(self.restored, [])
@@ -876,7 +930,7 @@ class TestReleaseChannel(unittest.TestCase):
         self.assertIn("NICHT bestätigt", checks["Rollback"].message)
 
     def test_failed_restore_is_no_successful_rollback(self):
-        self.healthy, self.images["main"] = False, "0.14.0"
+        self.healthy = False
         self.tag("v1.1.0", webui="0.14.3")
         self.restore_result = (False, "Hilfs-Pod startet nicht")
         checks = {c.name: c for c in self.sync().checks}
@@ -886,28 +940,75 @@ class TestReleaseChannel(unittest.TestCase):
 
     def test_no_restore_while_argocd_is_still_on_the_new_commit(self):
         """All applications on one commit is not enough: right after the switch back that is still the new one."""
-        self.healthy, self.images["main"] = False, "0.14.0"
+        self.healthy = False
         self.tag("v1.1.0", webui="0.14.3")
-        self.tag("v1.0.0", webui="0.14.0")                 # main has moved on, the release is the older commit
-        before, real = self.sha("main"), self.release.set_argo_revision
+        real = self.release.set_argo_revision
 
         def slow(rev):                                     # the target is set, but nothing is synced yet
             real(rev)
             self.webui, self.synced = "0.14.0", self.sha("v1.1.0")
             return True, ""
-        self.release.set_argo_revision = lambda rev: slow(rev) if rev == "main" else real(rev)
+        self.release.set_argo_revision = lambda rev: slow(rev) if rev == self.start else real(rev)
         checks = {c.name: c for c in self.sync().checks}
-        self.assertNotEqual(before, self.sha("v1.1.0"))
         self.assertEqual((self.restored, checks["Rollback"].level), ([], FAIL))
 
     def test_no_restore_if_the_new_version_never_started(self):
         """The database is unchanged then; restoring it would only lose the newest chats."""
-        self.healthy = False
-        self.tag("v1.1.0", webui="0.14.3")                 # images[] unknown for main: the image never changes
-        self.images.clear()
+        self.healthy, self.started = False, False          # rolled out, but e.g. its image could not be pulled
+        self.tag("v1.1.0", webui="0.14.3")
         checks = {c.name: c for c in self.sync().checks}
         self.assertEqual((self.restored, checks["Datenbank"].level, checks["Rollback"].level), ([], WARN, WARN))
         self.assertIn("nie gestartet", checks["Datenbank"].message)
+
+    def moved_after_approval(self, healthy):
+        """The tag gets other pins right after the approval was read. Returns the approved commit."""
+        self.tag("v1.1.0", webui="0.14.3")
+        self.healthy, good = healthy, self.newest
+
+        def approved(sha):
+            (self.repo / "versions.json").write_text(json.dumps({"open-webui": "0.14.0", "n": "evil"}))
+            self.sh("git", "commit", "-q", "-am", "evil")
+            self.sh("git", "tag", "-f", "-a", "v1.1.0", "-m", "evil")
+            return True
+        self.release.approved = approved
+        self.sync()
+        self.assertNotEqual(self.sha("v1.1.0"), good)
+        return good
+
+    def test_components_come_from_the_approved_commit(self):
+        good = self.moved_after_approval(healthy=True)
+        self.assertEqual([e for e in self.log if e[0] in ("revision", "components")], [("revision", good), ("components", "v1.1.0")])
+        self.assertEqual(self.sha("HEAD"), good)
+
+    def test_restore_is_decided_by_the_approved_commit(self):
+        good = self.moved_after_approval(healthy=False)      # 0.14.0 → 0.14.3 was a migration, whatever the tag says now
+        self.assertEqual([e for e in self.log if e[0] in ("revision", "components")], [("revision", good), ("revision", self.start)])
+        self.assertEqual(len(self.restored), 1)
+
+    def test_the_way_back_is_a_commit_not_the_old_tag(self):
+        self.tag("v1.0.0", webui="0.14.0")
+        old = self.newest
+        self.revision = "v1.0.0"                           # ArgoCD follows the tag, as until v1.5.0
+        self.tag("v1.1.0")
+        real = self.release.set_argo_revision
+
+        def moved(rev):                                    # the old tag disappears during the switch
+            if rev == self.newest:
+                self.sh("git", "tag", "-d", "v1.0.0")
+            return real(rev)
+        self.release.set_argo_revision, self.healthy = moved, False
+        checks = {c.name: c for c in self.sync().checks}
+        self.assertEqual([e[1] for e in self.log if e[0] == "revision"], [self.newest, old])
+        self.assertEqual((self.revision, checks["Rollback"].level), (old, WARN))
+
+    def test_no_switch_without_a_common_healthy_start(self):
+        self.tag("v1.1.0")
+        ready = self.release.apps_ready
+        self.release.apps_ready = lambda commit, webui: commit != self.start and ready(commit, webui)   # e.g. one app elsewhere
+        r = self.sync()
+        self.assertEqual((r.level, self.revision), (WARN, "main"))
+        self.assertIn("Ausgangsstand nicht bestätigt", r.checks[-1].message)
+        self.assertEqual([e for e in self.log if e[0] in ("revision", "components")], [])
 
     def test_unreadable_start_changes_nothing(self):
         self.tag("v1.1.0")
@@ -957,7 +1058,7 @@ class TestReleaseChannel(unittest.TestCase):
         self.tag("v1.1.0")
         self.component_fails = True
         self.assertEqual(self.sync().level, FAIL)
-        self.assertEqual(self.revision, "main")
+        self.assertEqual(self.revision, self.start)
 
     def test_unusable_releases_change_nothing(self):
         self.assertEqual(self.sync().level, lib.INFO)      # no release at all
@@ -1016,10 +1117,11 @@ class TestWebuiRollback(unittest.TestCase):
         self.image = self.after_revert
         return True, "r" * 40
 
-    def update(self, after_revert, restore=(True, "webui.db"), rollouts=("1", "3"), synced="r" * 40):
+    def update(self, after_revert, restore=(True, "webui.db"), rollouts=("1", "3"), synced="r" * 40, started=True):
         self.after_revert, self.synced, rollouts = after_revert, synced, iter(rollouts)
         a = patch.PatchAgent("daily")
         a.backup_webui_db, a.webui_rollout = (lambda: Path("/b/webui.db")), lambda: next(rollouts)
+        a.webui_started = lambda version: started
         a.restore_webui_db = lambda p, version: (self.restored.append((p, version)), restore)[1]
         a.openwebui()
         return a.r.checks[-1].message, self.log[-1][4]
@@ -1043,10 +1145,35 @@ class TestWebuiRollback(unittest.TestCase):
         message, result = self.update("0.14.0", rollouts=("7", "7"))
         self.assertEqual((self.restored, result), ([], "zurückgerollt"))
         self.assertIn("nie gestartet", message)
-        for rollouts in (("", "3"), ("1", "")):
-            message, result = self.update("0.14.0", rollouts=rollouts)
-            self.assertEqual((self.restored, result), ([], "fehlgeschlagen"))
-            self.image = "0.14.0"
+        message, result = self.update("0.14.0", rollouts=("1", ""))
+        self.assertEqual((self.restored, result), ([], "fehlgeschlagen"))
+
+    def test_another_rollout_number_alone_restores_nothing(self):
+        """The number also changes if the new image cannot even be pulled; new chats would be lost."""
+        message, result = self.update("0.14.0", rollouts=("7", "9"), started=False)
+        self.assertEqual((self.restored, result), ([], "zurückgerollt"))
+        self.image = "0.14.0"
+        message, result = self.update("0.14.0", rollouts=("7", "9"), started=None)
+        self.assertEqual((self.restored, result), ([], "fehlgeschlagen"))
+        self.assertIn("nicht feststellbar", message)
+
+    def test_unreadable_start_stops_before_the_push(self):
+        pushed = []
+        patch.gitops_push = lambda *a: pushed.append(a) or (True, "c" * 40)
+        a = patch.PatchAgent("daily")
+        a.backup_webui_db, a.webui_rollout = (lambda: Path("/b/webui.db")), lambda: ""
+        a.openwebui()
+        self.assertEqual((pushed, a.r.checks[-1].level), ([], WARN))
+
+    def test_unclear_push_is_not_reported_as_not_installed(self):
+        patch.gitops_push = lambda *a: (False, lib.Unverified("Stand auf GitHub nicht prüfbar"))
+        a = patch.PatchAgent("daily")
+        a.backup_webui_db, a.webui_rollout = (lambda: Path("/b/webui.db")), lambda: "1"
+        a.openwebui()
+        c = a.r.checks[-1]
+        self.assertEqual((c.level, self.log[-1][4]), (FAIL, "fehlgeschlagen"))
+        self.assertIn("unklar, ob eingespielt", c.message)
+        self.assertIn("/b/webui.db", c.message)
 
     def test_reason_of_a_failed_restore_is_reported(self):
         message, result = self.update("0.14.0", restore=(False, "Hilfs-Pod startet nicht"))
@@ -1089,7 +1216,10 @@ class FakeCluster:
             return "".join(f"pod/{p}" for p in self.pods if p in cmd)
         if "get pod" in line:
             return "pod/open-webui-1" if self.replicas else ""
-        if "--replicas=" in line:
+        if " scale " in line:
+            expected = next(int(a.split("=")[1]) for a in cmd if a.startswith("--current-replicas="))
+            if expected != self.replicas:
+                return "Expected replicas"
             self.replicas = int(line.rsplit("=", 1)[1])
         elif "annotate" in line:
             for arg in cmd[cmd.index("--overwrite") + 1:]:
@@ -1165,6 +1295,34 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
         self.assertFalse(self.db.restore(self.path)[0])
         self.assertEqual(self.cluster.pause, "true")
 
+    def test_changes_of_somebody_else_meanwhile_stay(self):
+        def taken_over(c):
+            c.notes["local-ai-platform/paused-by"], c.replicas = "somebody", 2
+        self.assertTrue(self.restore(on={" exec ": taken_over})[0])
+        self.assertEqual((self.cluster.pause, self.cluster.replicas), ("true", 2))
+
+    def test_incomplete_live_database_stays_stopped(self):
+        """Open WebUI must not start on it, and ArgoCD would start it."""
+        ok, why = self.restore(fail={" exec ": (1, self.db.INCOMPLETE + ": no space")})
+        self.assertFalse(ok)
+        self.assertEqual((self.cluster.replicas, self.cluster.pause, self.cluster.pods), (0, "true", {"someone-elses"}))
+        self.assertIn("webui.db.failed", why)
+
+    def test_did_the_new_version_start(self):
+        def pods(*states):
+            items = [{"spec": {"containers": [{"image": f"x/open-webui:{tag}"}]}, "status": {"containerStatuses": [s] if s else []}}
+                     for tag, s in states]
+            self.db.run = lambda *a, **k: (0, json.dumps({"items": items}))
+            return self.db.started("0.14.3")
+        self.assertTrue(pods(("v0.14.3", {"containerID": "containerd://1"})))
+        self.assertTrue(pods(("0.14.3", {"restartCount": 2})))
+        self.assertIs(pods(("0.14.3", {"restartCount": 0, "state": {"waiting": {"reason": "ImagePullBackOff"}}})), False)
+        self.assertIs(pods(("0.14.3", None)), False)
+        self.assertIsNone(pods(("0.14.0", {"containerID": "containerd://1"})))
+        self.assertIsNone(pods())
+        self.db.run = lambda *a, **k: (124, "Timeout")
+        self.assertIsNone(self.db.started("0.14.3"))
+
     def test_version_changed_between_check_and_pause(self):
         def new_image(c):
             c.image = "img:2"
@@ -1206,7 +1364,7 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
                 self.assertEqual((self.cluster.replicas, self.cluster.pause, self.cluster.pods), (1, None, {"someone-elses"}))
 
     def test_failed_cleanup_is_reported(self):
-        for part, word in (("--replicas=1", "Replica"), (f"{SKIP}-", "ArgoCD weiterhin pausiert"), ("delete pod", "Hilfs-Pod")):
+        for part, word in (("--replicas=1", "gestoppt"), (f"{SKIP}-", "ArgoCD weiterhin pausiert"), ("delete pod", "Hilfs-Pod")):
             with self.subTest(part=part):
                 ok, why = self.restore(fail={part: 1})
                 self.assertFalse(ok)
@@ -1322,6 +1480,61 @@ class TestWebuiDb(unittest.TestCase):
         shutil.copy2 = full
         self.restored_fails()
         self.assertEqual(self.rows("webui.db"), ["newest"])
+
+    def test_fallback_of_an_earlier_restore_survives_a_failed_copy(self):
+        import shutil
+        self.prepared().close()
+        (self.data / "webui.db.failed").write_bytes(b"earlier")
+        real = shutil.copy2
+        self.addCleanup(setattr, shutil, "copy2", real)
+
+        def full(src, dst):
+            real(src, dst)
+            raise OSError("disk full")
+        shutil.copy2 = full
+        self.restored_fails()
+        self.assertEqual(((self.data / "webui.db.failed").read_bytes(), self.rows("webui.db")), (b"earlier", ["newest"]))
+
+    def test_log_of_a_damaged_database_comes_back_or_is_reported(self):
+        """The checkpoint is skipped then, so the log is still needed if the last step fails."""
+        import shutil
+        for copy_back in (True, False):
+            with self.subTest(copy_back=copy_back):
+                self.prepared().close()
+                (self.data / "webui.db").write_bytes(b"x" * 8192)
+                (self.data / "webui.db-wal").write_bytes(b"log")
+                real_replace, real_copy, real_connect = os.replace, shutil.copy2, self.sqlite3.connect
+
+                def replace(a, b, real=real_replace):
+                    if b.endswith("webui.db"):
+                        raise OSError("no")
+                    real(a, b)
+
+                def copy(a, b, real=real_copy, copy_back=copy_back):
+                    if b.endswith("webui.db-wal") and not copy_back:
+                        raise OSError("disk full")
+                    real(a, b)
+                os.replace, shutil.copy2 = replace, copy
+
+                class Damaged:                           # keeps SQLite from tidying up the log by itself
+                    def execute(self, *a, error=self.sqlite3.DatabaseError):
+                        raise error("damaged")
+
+                    def close(self):
+                        pass
+
+                def connect(name, *a, real=real_connect, damaged=Damaged, **k):
+                    return damaged() if str(name).endswith("webui.db") else real(name, *a, **k)
+                self.sqlite3.connect = connect
+                try:
+                    why = self.restored_fails()
+                finally:
+                    os.replace, shutil.copy2, self.sqlite3.connect = real_replace, real_copy, real_connect
+                self.assertEqual((self.data / "webui.db-wal").exists(), copy_back)
+                self.assertEqual(self.db.INCOMPLETE in why, not copy_back)
+                self.assertEqual((self.data / "webui.db.failed-wal").read_bytes(), b"log")
+                for f in self.data.iterdir():
+                    f.unlink()
 
     def test_database_in_use_is_not_exchanged(self):
         with contextlib.closing(self.prepared()) as c:

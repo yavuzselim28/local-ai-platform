@@ -46,7 +46,7 @@ report is still written as `latest.md` + notification). The command output and r
 `ai config updates release`: reproducible releases. The run follows the newest tag `vX.Y.Z` of this repo and installs the
 versions from its `versions.json` (`agents/release.py`): DB backup → all ArgoCD applications on the tag → health and
 version check → ArgoCD, ingress-nginx, mlx-lm, MemPalace → check out the tag. If a step fails, the applications go back to
-the previous revision and scheduled runs skip that release. Tags that were moved after being fetched are refused.
+the commit they ran on before and scheduled runs skip that release. Tags that were moved after being fetched are refused.
 Preview: `AI_UPDATES=release ai ops patch --dry-run`. Back to normal: `ai config updates latest`, `git checkout main`,
 `argocd/bootstrap.sh`.
 
@@ -64,19 +64,25 @@ what was written in between is lost, the replaced file stays on the volume as `w
   again (checksum) on the volume before the swap.
 - **Restore**: only once ArgoCD is confirmed to be on the old commit and Open WebUI on the old version, otherwise the new one
   could migrate the restored file again. Not confirmed → the database is left alone, the report names the backup and shows the
-  rollback as failed. If the new version never started (rollout number of the Deployment unchanged), nothing is restored.
+  rollback as failed. If the new version never started (same rollout number, or none of its containers ever ran),
+  nothing is restored. If that cannot be told, a human decides: a restore would delete the chats since the backup.
 - **Swap**: the live file is copied to `webui.db.failed` (with its `-wal`) and replaced in one step at the very end. If the
-  database is still in use or any step before fails, it stays as it is.
-- **Release**: ArgoCD follows the approved commit, not the tag, so a tag moved after the check changes nothing.
-- **Clean-up**: a restore takes back only its own changes (ArgoCD pause, scaling, helper pod). What could not be taken back is
+  database is still in use or any step before fails, it stays as it is. An earlier `webui.db.failed` goes only once the new
+  copy is complete. If the live database ends up without its log, Open WebUI stays stopped and ArgoCD paused.
+- **Release**: ArgoCD follows the approved commit, not the tag, so a tag moved after the check changes nothing, neither the
+  versions nor the decision about a restore. It starts only if all applications are healthy on one common commit: that commit
+  is the way back, never a tag.
+- **Clean-up**: a restore takes back only its own changes (ArgoCD pause, scaling, helper pod) and leaves alone what
+  somebody else changed meanwhile. What could not be taken back is
   in the report, e.g. "ArgoCD weiterhin pausiert". Our own pause carries the annotation `local-ai-platform/paused-by`.
 - **Git**: agents and `update-openwebui.sh` commit and push only from `main`, with nothing staged, no changes in the file
   itself and **no unpushed commits**; otherwise the update waits and the report says why. After the push the remote is asked
   whether the commit is really there. A failed push is undone locally, unless
   the checkout was changed meanwhile or GitHub gives no clear answer: then the local commit stays and the report says so. A key
-  rotation keeps both keys in that case.
+  rotation keeps both keys in that case, and also until every user of the old key is confirmed to be back on it.
 - **MemPalace**: no backup, update or rollback while its service is not confirmed to be stopped; its data goes back only
-  once the old version is confirmed to be installed again.
+  once the old version is confirmed to be installed again and the archive is completely unpacked. Otherwise the service stays
+  stopped and the palace as it is.
 
 ## Several clusters
 A checkout manages exactly one cluster: `dev` (context `docker-desktop`) with Open WebUI on port 3000, or the one named in its

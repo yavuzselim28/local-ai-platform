@@ -199,7 +199,19 @@ class TestRollback(RotationTest):
         self.assertEqual(self.level(), FAIL)
         self.assertIn("bitte prüfen", self.r.checks[-1].message)
         self.assertEqual(self.changes()[-1]["result"], "fehlgeschlagen")
-        self.assertEqual(self.key_file.read(), [OLD], "das Gateway muss trotzdem beim alten Schlüssel landen")
+        self.assertEqual(self.key_file.read(), [NEW, OLD], "der neue Schlüssel steht noch in Git")
+
+    def test_open_webui_stuck_on_the_new_key_is_not_locked_out(self):
+        self.webui.chat, real = False, self.webui.set_gateway_key
+
+        def stuck(key):
+            if key == OLD:
+                raise WebUIError("HTTP 500")
+            real(key)
+        self.webui.set_gateway_key = stuck
+        self.assertFalse(self.rotator().rotate("auto"))
+        self.assertEqual((self.webui.key, self.level()), (NEW, FAIL))
+        self.assertIn(self.webui.key, self.key_file.read())
 
 
 class TestPreconditions(RotationTest):

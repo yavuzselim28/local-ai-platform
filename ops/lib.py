@@ -268,6 +268,9 @@ def _publish(what: str, parent: str) -> tuple[bool, str]:
     Not published: the commit is undone locally, unless somebody worked in the checkout meanwhile. The remote decides, not
     the exit code: a push can arrive although the connection broke afterwards. Result unknown: Unverified."""
     commit = git("rev-parse", "HEAD")[1]
+    # somebody switched the branch or committed meanwhile: HEAD is not ours to publish
+    if git("symbolic-ref", "--quiet", "--short", "HEAD") != (0, GITOPS_BRANCH) or git("rev-parse", f"{commit}~1") != (0, parent):
+        return False, f"{what} abgebrochen: Checkout wurde inzwischen verändert — nichts gepusht, bitte prüfen"
     rc, out = git("push", "-q", "origin", f"{commit}:refs/heads/{GITOPS_BRANCH}", timeout=PUSH_TIMEOUT_S)
     published = _published(commit)
     if published:

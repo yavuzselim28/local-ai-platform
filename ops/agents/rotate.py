@@ -448,7 +448,7 @@ class Rotator:
         return False
 
     def _undo_webui(self, webui: WebUI, old: str, commit: str, label: str, trigger: str, problem: str) -> bool:
-        """Open WebUI did not take the new key: put everything back on the old one (it is still accepted)."""
+        """Open WebUI did not take the new key: put everything back on the old one (both are still accepted)."""
         def restore(get: Callable[[], str], put: Callable[[str], None]) -> None:
             try:   # only what really changed — a setting that failed to change needs no reset
                 if get() == old:
@@ -456,6 +456,8 @@ class Rotator:
             except WebUIError:
                 pass
             put(old)
+            if get() != old:
+                raise WebUIError("alter Schlüssel nicht übernommen")
 
         undone = []
         for name, step in (("Open WebUI", lambda: (restore(webui.gateway_key, webui.set_gateway_key),
@@ -466,10 +468,11 @@ class Rotator:
                 undone.append(name)
             except (WebUIError, RuntimeError) as e:
                 problem += f"; {name} NICHT zurückgesetzt ({e})"
-        self.deps.key_file.write([old])
         back = undone == ["Open WebUI", "Commit"]
-        return self._failed(label, trigger, f"{problem} — zurück auf den alten Schlüssel"
-                            + ("" if back else " (unvollständig, bitte prüfen!)"), back=back)
+        if back:   # otherwise somebody may still use the new key: the gateway keeps accepting both
+            self.deps.key_file.write([old])
+        return self._failed(label, trigger, f"{problem} — " + ("zurück auf den alten Schlüssel" if back else
+                            "Rückbau unvollständig, das Gateway nimmt vorerst beide Schlüssel an, bitte prüfen!"), back=back)
 
     def _revert(self, commit: str, label: str) -> None:
         ok, out = self.deps.revert(commit, f"revert: gateway key rotation {label} (Ops-Agent, Rollback)")
