@@ -1,0 +1,10 @@
+{
+  "open-webui": "0.14.3",
+  "searxng": "2026.12.12-24d2ed53d",
+  "argocd": "v3.6.7",
+  "ingress-nginx": "v1.15.1",
+  "docker-desktop": "4.103.0",
+  "mlx-lm": "0.32.2",
+  "mlx-vlm": "0.8.3",
+  "mempalace": "3.12.0"
+}
