@@ -224,12 +224,14 @@ class PatchAgent:
     restore_webui_db = staticmethod(lambda path, version: webui_db.restore(path, version))
     webui_rollout = staticmethod(lambda: webui_db.rollout())
     webui_started = staticmethod(lambda version: webui_db.started(version))
+    webui_pulled = staticmethod(lambda version: webui_db.pulled(version))
 
-    def webui_db_back(self, switched_back, version: str, backup: Path, rollout: str, started: bool | None) -> tuple[bool, str]:
+    def webui_db_back(self, switched_back, version: str, new: str, backup: Path, rollout: str,
+                      started: bool | None) -> tuple[bool, str]:
         """Rollback of patch and release run: restore the database, but only once the old version is confirmed.
         Otherwise the new version could still start and migrate the restored file again.
         rollout: webui_rollout() before the update. Still the same → the new version was never rolled out.
-        started: webui_started(new version) before the switch back. Only a version that ran can have migrated the database;
+        started: webui_started(new) before the switch back. Only a version that ran can have migrated the database;
         otherwise restoring would just lose the newest chats. Unknown → a human decides."""
         if not self.wait(switched_back, 300, 3):
             return False, f"Rückwechsel auf {version} nach 5 min nicht bestätigt, Datenbank deshalb nicht angefasst"
@@ -238,6 +240,8 @@ class PatchAgent:
             return False, "nicht feststellbar, ob die neue Version lief, Datenbank deshalb nicht angefasst"
         if now == rollout:
             return True, "unverändert, die neue Version wurde nie gestartet"
+        if started is False and self.webui_pulled(new) is not False:   # its image arrived after we looked
+            started = None
         if started is False:
             return True, "nicht angefasst, der Container der neuen Version wurde nie gestartet"
         if started is None:
@@ -290,7 +294,7 @@ class PatchAgent:
         if ok:
             argo_refresh(WEBUI_APP)
             restored, why = self.webui_db_back(lambda: argo_app(WEBUI_APP).get("revision") == rev
-                                               and _image_tag(WEBUI_NS, WEBUI_APP) == current, current, backup, rollout, started)
+                                               and _image_tag(WEBUI_NS, WEBUI_APP) == current, current, latest, backup, rollout, started)
             back = restored and wait_until(lambda: argo_deployed(WEBUI_APP, rev) and
                               (http_json(f"{WEBUI_URL}/api/version", timeout=5) or {}).get("version")
                               == current, 600, 10)
@@ -404,7 +408,7 @@ class PatchAgent:
                                                               if update else ""))
         if self.dry_run:
             return
-        start = True
+        start, ran = True, False                         # ran: the new version may have migrated the palace
         try:
             if not self._mempalace_service(start=False):   # copying a palace in use gives an inconsistent backup
                 return self.r.add("MemPalace", "Backup", FAIL, "Dienst ließ sich nicht stoppen — weder Backup noch Update")
@@ -416,6 +420,7 @@ class PatchAgent:
                 return
             rc, out = run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={latest}"], timeout=900)
             if rc == 0:
+                ran = True
                 self._mempalace_service(start=True)
                 ok, detail = self._mempalace_ok()
                 if ok:
@@ -428,19 +433,21 @@ class PatchAgent:
                     return self.r.add("MemPalace", "Update", FAIL, detail)
             else:
                 detail = out[-200:]
+            start = False                                # until software and data are known to fit together
             rc, out = run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={current}"], timeout=900)
             installed = run([str(MEMPALACE_PY), "-c", "import mempalace; print(mempalace.__version__)"], timeout=60)
             if rc != 0 or installed != (0, current):   # the old data under the new software would be migrated again
+                start = not ran and installed == (0, current)   # e.g. no network: nothing was replaced, neither software nor data
                 detail = (f"{latest} fehlerhaft ({detail}), Rückinstallation von {current} NICHT bestätigt: {out[-150:]} — "
-                          f"Palast nicht angefasst, Backup: {backup}")
+                          f"Palast nicht angefasst, Dienst {'läuft weiter' if start else 'bleibt gestoppt'}, Backup: {backup}")
                 log_change("MemPalace", current, latest, "auto", "fehlgeschlagen", detail)
                 return self.r.add("MemPalace", "Update", FAIL, detail)
             if why := self._restore_mempalace(backup):   # the new version may already have migrated the palace
-                start = False                            # the old version must not run on a migrated palace
                 detail = (f"{latest} fehlerhaft ({detail}), {current} ist zurück, aber der Palast nicht ({why}). Dienst bleibt "
                           f"gestoppt, Palast unverändert, Backup: {backup}")
                 log_change("MemPalace", current, latest, "auto", "fehlgeschlagen", detail)
                 return self.r.add("MemPalace", "Update", FAIL, detail)
+            start = True
             self._mempalace_service(start=True)
             ok, now = self._mempalace_ok()               # "rolled back" only if the old version really works again
             log_change("MemPalace", current, latest, "auto", "zurückgerollt" if ok else "fehlgeschlagen",

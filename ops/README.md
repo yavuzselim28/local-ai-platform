@@ -64,14 +64,20 @@ what was written in between is lost, the replaced file stays on the volume as `w
   again (checksum) on the volume before the swap.
 - **Restore**: only once ArgoCD is confirmed to be on the old commit and Open WebUI on the old version, otherwise the new one
   could migrate the restored file again. Not confirmed → the database is left alone, the report names the backup and shows the
-  rollback as failed. If the new version never started (same rollout number, or none of its containers ever ran),
-  nothing is restored. If that cannot be told, a human decides: a restore would delete the chats since the backup.
+  rollback as failed. If the new version provably never started (same rollout number, or its image could not
+  be pulled and never was there), nothing is restored. If that cannot be told, a human decides: a restore would delete the chats since the backup.
 - **Swap**: the live file is copied to `webui.db.failed` (with its `-wal`) and replaced in one step at the very end. If the
   database is still in use or any step before fails, it stays as it is. An earlier `webui.db.failed` goes only once the new
   copy is complete. If the live database ends up without its log, Open WebUI stays stopped and ArgoCD paused.
 - **Release**: ArgoCD follows the approved commit, not the tag, so a tag moved after the check changes nothing, neither the
   versions nor the decision about a restore. It starts only if all applications are healthy on one common commit: that commit
   is the way back, never a tag.
+- **Unknown outcome**: if nobody can tell whether the database file was exchanged (timeout, lost connection, interrupted run),
+  Open WebUI stays stopped, ArgoCD paused and the helper pod in place. The report says so. Check the files `webui.db*` on the
+  volume first: `.failed` is the replaced database, `.restore` the backup that was not put in place yet. Then remove the
+  helper pod, scale to 1 and remove the annotations `skip-reconcile` and `paused-by` of the application.
+- **Test against a real Kubernetes**: `python3 ops/cluster_test.py` runs the restore with made-up data in a kind cluster of its
+  own (`test`, about 2 minutes). It only runs during the test and has its own kubeconfig. Run it after changes to `webui_db.py`.
 - **Clean-up**: a restore takes back only its own changes (ArgoCD pause, scaling, helper pod) and leaves alone what
   somebody else changed meanwhile. What could not be taken back is
   in the report, e.g. "ArgoCD weiterhin pausiert". Our own pause carries the annotation `local-ai-platform/paused-by`.

@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -32,7 +33,13 @@ STOPPED = "Open WebUI weiterhin gestoppt"
 # Tables every supported Open WebUI version has (checked with the backups of 0.13 to 0.14). Deliberately few: a table
 # renamed upstream must not turn every backup into a "broken" one.
 TABLES = ("user", "auth", "chat")
+# What RESTORE_PY says about the live database. Anything else (timeout, broken connection) = not known
+DONE, UNTOUCHED = "restored", "live database untouched"
 INCOMPLETE = "live database incomplete"          # its log is missing: Open WebUI must not start on it
+RESULT = "/tmp/webui-restore.result"             # in the helper pod
+STOPPED_BY = "local-ai-platform/stopped-by"      # set in the same step as replicas 0: tells our stop from somebody else's
+RUN_LABEL = "local-ai-platform/restore"          # on the helper pod, its value is unique per run
+NO_IMAGE = ("ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull", "RegistryUnavailable")
 BACKUP_PY = f"""import sqlite3
 src, dst = sqlite3.connect('{DATA}/webui.db'), sqlite3.connect('/tmp/webui-backup.db')
 src.backup(dst)
@@ -41,58 +48,76 @@ dst.execute('pragma journal_mode=delete')
 # argv[1] = sha256 of the backup on the Mac: the copy on the volume must be exactly the file that was checked there
 RESTORE_PY = f"""import hashlib, os, shutil, sqlite3, sys
 new, live = '{DATA}/webui.db.restore', '{DATA}/webui.db'
-with open(new, 'rb') as f:
-    if hashlib.sha256(f.read()).hexdigest() != sys.argv[1]:
-        sys.exit('copy on the volume differs from the backup')
-db = sqlite3.connect('file:' + new + '?mode=ro&immutable=1', uri=True)
-ok = db.execute('pragma integrity_check').fetchone()[0] == 'ok'
-tables = {{r[0] for r in db.execute("select name from sqlite_master where type = 'table'")}}
-db.close()
-if not ok or not tables.issuperset({TABLES!r}):
-    sys.exit('copy on the volume is not an intact Open WebUI database')
-# kubectl cp brings the owner from the Mac along: the new file gets owner and rights of the one it replaces
-like = os.stat(live if os.path.exists(live) else os.path.dirname(live))
-os.chown(new, like.st_uid, like.st_gid)
-os.chmod(new, like.st_mode & 0o666 if os.path.exists(live) else 0o644)
-def drop(name):
-    for suffix in ('-shm', '-wal', ''):
-        if os.path.exists(name + suffix):
-            os.remove(name + suffix)
-if os.path.exists(live):
-    old = sqlite3.connect(live, timeout=5)
+
+
+def exchange():
+    with open(new, 'rb') as f:
+        if hashlib.sha256(f.read()).hexdigest() != sys.argv[1]:
+            sys.exit('copy on the volume differs from the backup')
+    db = sqlite3.connect('file:' + new + '?mode=ro&immutable=1', uri=True)
+    ok = db.execute('pragma integrity_check').fetchone()[0] == 'ok'
+    tables = {{r[0] for r in db.execute("select name from sqlite_master where type = 'table'")}}
+    db.close()
+    if not ok or not tables.issuperset({TABLES!r}):
+        sys.exit('copy on the volume is not an intact Open WebUI database')
+    # kubectl cp brings the owner from the Mac along: the new file gets owner and rights of the one it replaces
+    like = os.stat(live if os.path.exists(live) else os.path.dirname(live))
+    os.chown(new, like.st_uid, like.st_gid)
+    os.chmod(new, like.st_mode & 0o666 if os.path.exists(live) else 0o644)
+    def drop(name):
+        for suffix in ('-shm', '-wal', ''):
+            if os.path.exists(name + suffix):
+                os.remove(name + suffix)
+    if os.path.exists(live):
+        old = sqlite3.connect(live, timeout=5)
+        try:
+            if old.execute('pragma wal_checkpoint(truncate)').fetchone()[0]:
+                sys.exit('database is still in use, nothing exchanged')
+        except sqlite3.OperationalError as e:       # locked, I/O error, disk full: not the moment to exchange files
+            sys.exit('checkpoint failed, nothing exchanged: ' + str(e))
+        except sqlite3.DatabaseError:               # damaged: exactly what a restore is for; the copies below keep it all
+            pass
+        finally:
+            old.close()
+        # Copies, not a move: until the last step the live file stays where it is, whatever fails before
+        # .failed of an earlier restore goes only once the new copy is complete
+        drop(live + '.saving')
+        for suffix in ('', '-wal'):
+            if os.path.exists(live + suffix):
+                shutil.copy2(live + suffix, live + '.saving' + suffix)
+        os.sync()
+        drop(live + '.failed')
+        for suffix in ('-wal', ''):
+            if os.path.exists(live + '.saving' + suffix):
+                os.replace(live + '.saving' + suffix, live + '.failed' + suffix)
     try:
-        if old.execute('pragma wal_checkpoint(truncate)').fetchone()[0]:
-            sys.exit('database is still in use, nothing exchanged')
-    except sqlite3.OperationalError as e:       # locked, I/O error, disk full: not the moment to exchange files
-        sys.exit('checkpoint failed, nothing exchanged: ' + str(e))
-    except sqlite3.DatabaseError:               # damaged: exactly what a restore is for; the copies below keep it all
-        pass
-    finally:
-        old.close()
-    # Copies, not a move: until the last step the live file stays where it is, whatever fails before
-    # .failed of an earlier restore goes only once the new copy is complete
-    drop(live + '.saving')
-    for suffix in ('', '-wal'):
-        if os.path.exists(live + suffix):
-            shutil.copy2(live + suffix, live + '.saving' + suffix)
-    os.sync()
-    drop(live + '.failed')
-    for suffix in ('-wal', ''):
-        if os.path.exists(live + '.saving' + suffix):
-            os.replace(live + '.saving' + suffix, live + '.failed' + suffix)
+        for suffix in ('-shm', '-wal'):             # a leftover log must never be applied to the restored file
+            if os.path.exists(live + suffix):
+                os.remove(live + suffix)
+        os.replace(new, live)
+    except OSError as e:
+        try:
+            if os.path.exists(live + '.failed-wal') and not os.path.exists(live + '-wal'):
+                shutil.copy2(live + '.failed-wal', live + '-wal')
+        except OSError:
+            sys.exit('{INCOMPLETE}: ' + str(e))
+        raise
+
+
+# The outcome is always said, also in a file: the connection to the pod can break in the middle
 try:
-    for suffix in ('-shm', '-wal'):             # a leftover log must never be applied to the restored file
-        if os.path.exists(live + suffix):
-            os.remove(live + suffix)
-    os.replace(new, live)
-except OSError as e:
-    try:
-        if os.path.exists(live + '.failed-wal') and not os.path.exists(live + '-wal'):
-            shutil.copy2(live + '.failed-wal', live + '-wal')
-    except OSError:
-        sys.exit('{INCOMPLETE}: ' + str(e))
-    raise
-print('restored')
+    exchange()
+    result = '{DONE}'
+except (Exception, SystemExit) as e:
+    result = str(e) if str(e).startswith('{INCOMPLETE}') else '{UNTOUCHED}: ' + (str(e) or type(e).__name__)
+try:
+    with open('{RESULT}.new', 'w') as f:
+        f.write(result)
+    os.replace('{RESULT}.new', '{RESULT}')
+except OSError:
+    pass
+print(result)
+sys.exit(result != '{DONE}')
 """
 
 
@@ -176,14 +201,15 @@ def _pause_state() -> tuple[str, str]:
     raise RuntimeError(f"ArgoCD-Application nicht lesbar: {out[-150:]}")
 
 
-def _deployment() -> tuple[int, str]:
-    """(replicas, image) of Open WebUI. Raises RuntimeError if it cannot be read."""
+def _deployment() -> tuple[int, str, str]:
+    """(replicas, image, who stopped it) of Open WebUI. Raises RuntimeError if it cannot be read."""
     rc, out = run(["kubectl", "-n", WEBUI_NS, "get", "deployment", WEBUI_APP, "-o", "json"], timeout=20, stderr=False)
     try:
         if rc == 0:
-            spec = json.loads(out)["spec"]
-            return int(spec.get("replicas", 1)), spec["template"]["spec"]["containers"][0]["image"]
-    except (ValueError, KeyError, IndexError, TypeError):
+            found = json.loads(out)
+            spec, notes = found["spec"], found.get("metadata", {}).get("annotations") or {}
+            return int(spec.get("replicas", 1)), spec["template"]["spec"]["containers"][0]["image"], notes.get(STOPPED_BY, "")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
         pass
     raise RuntimeError(f"Deployment nicht lesbar: {out[-150:]}")
 
@@ -197,22 +223,37 @@ def rollout() -> str:
         return ""
 
 
+def pulled(version: str) -> bool | None:
+    """Was the image of this version available to a pod of Open WebUI within the last hour (events live that long)?"""
+    rc, out = run(["kubectl", "get", "events", "-n", WEBUI_NS, "--field-selector", "reason=Pulled", "-o", "json"], timeout=20,
+                  stderr=False)
+    try:
+        return any(re.search(rf':v?{re.escape(version)}["@]', e.get("message") or "") for e in json.loads(out)["items"]
+                   if e["involvedObject"]["name"].startswith(f"{WEBUI_APP}-")) if rc == 0 else None
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def started(version: str) -> bool | None:
-    """Did a container of this Open WebUI version ever start? None if no pod of it is there (any more) to tell."""
+    """Did a container of this Open WebUI version ever start? None = cannot be told.
+
+    False needs proof, because a pod may have been replaced: the image cannot be pulled and never was there."""
     rc, out = run(["kubectl", "get", "pod", "-n", WEBUI_NS, "-l", f"app={WEBUI_APP}", "-o", "json"], timeout=20, stderr=False)
     try:
         if rc != 0:
             return None
-        found = None
+        waiting = []
         for pod in json.loads(out)["items"]:
-            if _tag(pod["spec"]["containers"][0]["image"]) != version:
+            image = next((c["image"] for c in pod["spec"]["containers"] if c["name"] == WEBUI_APP), "")
+            if _tag(image) != version:
                 continue
             states = pod.get("status", {}).get("containerStatuses") or []
-            if any(c.get("containerID") or c.get("restartCount") for c in states):
+            state = next((s for s in states if s["name"] == WEBUI_APP), {})     # not one of a sidecar
+            if state.get("containerID") or state.get("restartCount"):
                 return True
-            found = False
-        return found
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            waiting.append(((state.get("state") or {}).get("waiting") or {}).get("reason"))
+        return False if waiting and all(r in NO_IMAGE for r in waiting) and pulled(version) is False else None
+    except (ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -247,45 +288,74 @@ class _Undo:
         return failed
 
 
+def _patch(namespace: str, kind: str, *steps: tuple) -> list[str]:
+    """kubectl patch that applies all steps (operation, path, value) or, if a "test" among them fails, none."""
+    ops = [{"op": s[0], "path": s[1], **({"value": s[2]} if len(s) > 2 else {})} for s in steps]
+    return ["kubectl", "-n", namespace, "patch", kind, WEBUI_APP, "--type=json", "-p", json.dumps(ops)]
+
+
+def _note(annotation: str) -> str:
+    return "/metadata/annotations/" + annotation.replace("/", "~1")
+
+
+def _outcome(out: str) -> str:
+    return next((s for s in (DONE, UNTOUCHED, INCOMPLETE) for line in out.splitlines() if line.startswith(s)), "")
+
+
 def _swap(path: Path, image: str, undo: _Undo) -> tuple[bool, str]:
     """Open WebUI is stopped: exchange the file on the volume through a helper pod."""
-    helper = f"{HELPER}-{uuid.uuid4().hex[:8]}"
-    delete = (f"Hilfs-Pod {helper} nicht gelöscht", ["kubectl", "-n", WEBUI_NS, "delete", "pod", helper, "--ignore-not-found"])
-    rc, out = run(["kubectl", "-n", WEBUI_NS, "run", helper, f"--image={image}", "--restart=Never",
+    me = uuid.uuid4().hex
+    helper = f"{HELPER}-{me[:8]}"
+    # By label, so only the pod of this run can be meant. An error of "run" can hide that it was created after all.
+    undo.add(f"Hilfs-Pod {helper} nicht gelöscht", ["kubectl", "-n", WEBUI_NS, "delete", "pod", "-l", f"{RUN_LABEL}={me}"])
+    rc, out = run(["kubectl", "-n", WEBUI_NS, "run", helper, f"--image={image}", "--restart=Never", f"--labels={RUN_LABEL}={me}",
                    f"--overrides={_helper_spec(helper, image)}"], timeout=30)
     if rc != 0:
-        # An error can hide that the pod was created after all. AlreadyExists means it is not ours.
-        if "AlreadyExists" not in out:
-            found, name = run(["kubectl", "-n", WEBUI_NS, "get", "pod", helper, "--ignore-not-found", "-o", "name"], timeout=20,
-                              stderr=False)
-            if found != 0 or name.strip():
-                undo.add(*delete)
         return False, out[-200:]
-    undo.add(*delete)
+    inside = ["kubectl", "-n", WEBUI_NS, "exec", helper, "--"]
+
+    def tidy(why: str) -> tuple[bool, str]:
+        """Partial copies would fill the volume Open WebUI goes on with. kubectl cp may also hang when it is full."""
+        rc, _ = run([*inside, "sh", "-c", f"rm -f {DATA}/webui.db.restore {DATA}/webui.db.saving*"], timeout=20)
+        return False, why + ("" if rc == 0 else " — Teilkopien (webui.db.restore, webui.db.saving) liegen evtl. noch auf dem Volume")
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
-    for cmd, timeout in (
-            (["kubectl", "-n", WEBUI_NS, "wait", "--for=condition=Ready", f"pod/{helper}", "--timeout=180s"], 200),
-            (["kubectl", "cp", str(path), f"{WEBUI_NS}/{helper}:{DATA}/webui.db.restore"], 120),
-            (["kubectl", "-n", WEBUI_NS, "exec", helper, "--", "python3", "-c", RESTORE_PY, sha], 120)):
+    for cmd, timeout in ((["kubectl", "-n", WEBUI_NS, "wait", "--for=condition=Ready", f"pod/{helper}", "--timeout=180s"], 200),
+                         (["kubectl", "cp", str(path), f"{WEBUI_NS}/{helper}:{DATA}/webui.db.restore"], 120)):
         rc, out = run(cmd, timeout=timeout)
         if rc != 0:
-            # Partial copies would fill the volume Open WebUI goes on with. kubectl cp may also hang when it is full.
-            if rc != 124 or RESTORE_PY not in cmd:   # the exchange may still be running after a timeout
-                run(["kubectl", "-n", WEBUI_NS, "exec", helper, "--", "sh", "-c", f"rm -f {DATA}/webui.db.restore {DATA}/webui.db.saving*"],
-                    timeout=20)
-            return False, out[-200:]
-    return out.strip().endswith("restored"), out[-200:]
+            return tidy(out[-200:])
+    # From here on Open WebUI may only start again if the outcome is known, also if this program is interrupted
+    held, undo.steps = undo.steps, []
+    _, out = run([*inside, "python3", "-c", RESTORE_PY, sha], timeout=120)
+    if not _outcome(out):       # it may still be running, or its answer got lost
+        answer = [out]
+
+        def known() -> bool:
+            answer[0] = run([*inside, "cat", RESULT], timeout=20)[1]
+            return bool(_outcome(answer[0]))
+        if not _wait(known, 120, 5):
+            return False, (f"unklar, ob die Datenbank getauscht wurde ({out[-100:]}). Open WebUI bleibt gestoppt, ArgoCD pausiert und "
+                           f"Hilfs-Pod {helper} bestehen. Erst die Dateien webui.db* auf dem Volume prüfen, dann starten")
+        out = answer[0]
+    if _outcome(out) == INCOMPLETE:   # ArgoCD would start it again, so that stays paused as well
+        undo.steps = [s for s in held if s[0] not in (PAUSED, STOPPED)]
+        return False, (f"{out[:200]} — Open WebUI bleibt gestoppt und ArgoCD pausiert, die vollständige Datenbank liegt auf dem "
+                       "Volume als webui.db.failed (mit -wal)")
+    undo.steps = held
+    return (True, DONE) if _outcome(out) == DONE else tidy(out[:200])
 
 
 def _exchange(path: Path, paused: str, replicas: int, image: str, undo: _Undo, version: str) -> tuple[bool, str]:
-    """Pause ArgoCD, stop Open WebUI, swap the file. Every own change is noted in `undo` before the next step."""
-    app = ["kubectl", "-n", "argocd", "annotate", "application", WEBUI_APP, "--overwrite"]
-    scale = ["kubectl", "-n", WEBUI_NS, "scale", "deployment", WEBUI_APP]
+    """Pause ArgoCD, stop Open WebUI, swap the file. Every own change is noted in `undo` before the next step.
+
+    Our changes carry a mark (OWNER, STOPPED_BY); taking them back tests the mark in the same step."""
+    me = uuid.uuid4().hex
     if paused != "true":
-        me = uuid.uuid4().hex[:8]
-        unpause = (PAUSED, [*app, f"{OWNER}-", f"{SKIP}={paused}" if paused else f"{SKIP}-"],
+        unpause = (PAUSED, _patch("argocd", "application", ("test", _note(OWNER), me), ("remove", _note(OWNER)),
+                                  ("replace", _note(SKIP), paused) if paused else ("remove", _note(SKIP))),
                    lambda: _pause_state() != ("true", me))
-        rc, out = run([*app, f"{OWNER}={me}", f"{SKIP}=true"], timeout=20)
+        rc, out = run(["kubectl", "-n", "argocd", "annotate", "application", WEBUI_APP, "--overwrite", f"{OWNER}={me}",
+                       f"{SKIP}=true"], timeout=20)
         if rc != 0:
             with contextlib.suppress(RuntimeError):      # a timeout can hide that it was applied after all
                 if _pause_state() == ("true", me):
@@ -300,10 +370,12 @@ def _exchange(path: Path, paused: str, replicas: int, image: str, undo: _Undo, v
     if now != image or (version and _tag(now) != version):
         return False, f"Open WebUI steht inzwischen auf {_tag(now)}, erwartet war {version or _tag(image)}"
     if replicas:
-        # A timeout can hide that it was applied after all. Whether there is something to take back is read then: not if
-        # it was refused or somebody else scaled meanwhile (--current-replicas closes the gap between reading and writing)
-        undo.add(STOPPED, [*scale, "--current-replicas=0", f"--replicas={replicas}"], lambda: _deployment()[0] != 0)
-        rc, out = run([*scale, f"--current-replicas={replicas}", "--replicas=0"], timeout=30)
+        # A timeout can hide that it was applied after all, so whether there is something to take back is read then
+        undo.add(STOPPED, _patch(WEBUI_NS, "deployment", ("test", _note(STOPPED_BY), me), ("test", "/spec/replicas", 0),
+                                 ("replace", "/spec/replicas", replicas), ("remove", _note(STOPPED_BY))),
+                 lambda: _deployment()[::2] != (0, me))
+        rc, out = run(_patch(WEBUI_NS, "deployment", ("test", "/spec/replicas", replicas), ("replace", "/spec/replicas", 0),
+                             ("add", _note(STOPPED_BY), me)), timeout=30)
         if rc != 0:
             return False, f"Open WebUI ließ sich nicht stoppen: {out[-150:]}"
     if not _wait(lambda: not _pods(), 120):
@@ -319,21 +391,18 @@ def restore(path: Path, version: str = "") -> tuple[bool, str]:
     """Put the backup back; (True, file name) only if the file was swapped and all our own changes were taken back.
 
     version: only if Open WebUI is still set to this version once ArgoCD is paused.
-    Open WebUI gets its previous number of replicas again in every case, also after an error."""
+    Open WebUI gets its previous number of replicas again, also after an error. Exception: it stays stopped if its database
+    is incomplete or nobody knows whether the exchange took place (_swap)."""
     if why := problem(path):
         return False, f"Backup {path.name} {why}"
     try:
         paused, _ = _pause_state()
-        replicas, image = _deployment()
+        replicas, image, _ = _deployment()
     except RuntimeError as e:
         return False, f"{e} — nichts geändert"
     undo, failed, swapped = _Undo(), [], False
     try:
         swapped, detail = _exchange(path, paused, replicas, image, undo, version)
-        if INCOMPLETE in detail:   # ArgoCD would start it again, so that stays paused as well
-            undo.steps = [s for s in undo.steps if s[0] not in (PAUSED, STOPPED)]
-            detail += (" — Open WebUI bleibt gestoppt und ArgoCD pausiert, die vollständige Datenbank liegt auf dem Volume als "
-                       "webui.db.failed (mit -wal)")
     finally:
         failed = undo.run()
         if any(step[0] == PAUSED for step in undo.steps):

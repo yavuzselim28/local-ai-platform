@@ -190,14 +190,18 @@ def git(*args: str, timeout: float = 120) -> tuple[int, str]:
 
 
 def argo_app(name: str) -> dict:
-    """{"sync": "Synced", "health": "Healthy", "revision": "<commit>"} of an ArgoCD application (empty if it doesn't exist)."""
+    """{"sync": "Synced", "health": "Healthy", "revision": "<commit>", "settled": True} of an ArgoCD application
+    (empty if it doesn't exist). settled: no sync is running or requested and the status belongs to the current target."""
     rc, out = run(["kubectl", "get", "application", "-n", "argocd", name, "-o", "json"], timeout=15, stderr=False)
     try:
-        st = json.loads(out).get("status", {}) if rc == 0 else {}
+        app = json.loads(out) if rc == 0 else {}
     except ValueError:
         return {}
+    st, target = app.get("status", {}), app.get("spec", {}).get("source", {}).get("targetRevision")
+    compared = st.get("sync", {}).get("comparedTo", {}).get("source", {}).get("targetRevision")
+    settled = "operation" not in app and st.get("operationState", {}).get("phase") != "Running" and compared == target
     return {"sync": st.get("sync", {}).get("status", ""), "health": st.get("health", {}).get("status", ""),
-            "revision": st.get("sync", {}).get("revision", "")}
+            "revision": st.get("sync", {}).get("revision", ""), "settled": settled}
 
 
 def argo_refresh(name: str) -> None:
@@ -262,14 +266,17 @@ def _untouched(commit: str, files: list[str]) -> bool:
             and git("diff", "--cached", "--quiet", commit)[0] == 0 and git("diff", "--quiet", "--", *files)[0] == 0)
 
 
-def _publish(what: str, parent: str) -> tuple[bool, str]:
+def _publish(what: str, parent: str, ours) -> tuple[bool, str]:
     """Push our own commit (HEAD, on top of `parent`) and verify that exactly this commit is on the remote.
+
+    ours(commit): does it contain what we committed? Somebody may have amended it meanwhile.
 
     Not published: the commit is undone locally, unless somebody worked in the checkout meanwhile. The remote decides, not
     the exit code: a push can arrive although the connection broke afterwards. Result unknown: Unverified."""
     commit = git("rev-parse", "HEAD")[1]
     # somebody switched the branch or committed meanwhile: HEAD is not ours to publish
-    if git("symbolic-ref", "--quiet", "--short", "HEAD") != (0, GITOPS_BRANCH) or git("rev-parse", f"{commit}~1") != (0, parent):
+    if (git("symbolic-ref", "--quiet", "--short", "HEAD") != (0, GITOPS_BRANCH) or git("rev-parse", f"{commit}~1") != (0, parent)
+            or not ours(commit)):
         return False, f"{what} abgebrochen: Checkout wurde inzwischen verändert — nichts gepusht, bitte prüfen"
     rc, out = git("push", "-q", "origin", f"{commit}:refs/heads/{GITOPS_BRANCH}", timeout=PUSH_TIMEOUT_S)
     published = _published(commit)
@@ -305,7 +312,8 @@ def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
     if rc != 0:
         path.write_text(old)
         return False, _git_failure("git commit fehlgeschlagen", out)
-    return _publish("git push", parent)
+    return _publish("git push", parent, lambda c: git("diff", "--name-only", parent, c) == (0, rel)
+                    and git("show", f"{c}:{rel}") == (0, new.strip()))
 
 
 def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
@@ -314,6 +322,8 @@ def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
     if why := gitops_blocked(*files):
         return False, f"Revert von {commit[:7]} nicht möglich: {why}"
     parent = git("rev-parse", "HEAD")[1]
+    rc, tree = git("merge-tree", "--write-tree", f"--merge-base={commit}", parent, f"{commit}~1")   # what the revert has to give
+    expected = tree if rc == 0 else ""      # git before 2.40 cannot tell: the way back must not fail because of that
     rc, out = git("revert", "--no-edit", commit)
     if rc != 0:
         git("revert", "--abort")
@@ -321,7 +331,7 @@ def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
     rc, out = git("commit", "-q", "--amend", "-m", message)
     if rc != 0:   # git's own message then: a rollback must not fail because of its wording
         _git_failure("git commit --amend fehlgeschlagen, Revert behält die Standardmeldung", out)
-    return _publish("git push (Revert)", parent)
+    return _publish("git push (Revert)", parent, lambda c: not expected or git("rev-parse", f"{c}^{{tree}}") == (0, expected))
 
 
 # ── Change log (audit trail) and approvals ────────────

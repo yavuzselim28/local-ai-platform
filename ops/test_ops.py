@@ -210,9 +210,20 @@ class TestMemPalacePatch(unittest.TestCase):
                     return inner(cmd, **kw)
                 patch.run = run
                 a.mempalace()
-                self.assertIn("Palast nicht angefasst", self.checks(a)["Update"].message)
+                self.assertIn("Palast nicht angefasst, Dienst bleibt gestoppt", self.checks(a)["Update"].message)
+                self.assertFalse(self.loaded, "unklare Software darf nicht auf dem migrierten Palast starten")
                 self.assertEqual(list(self.home.parent.glob(".mempalace.broken-*")), [])
                 self.commands.clear()
+
+    def test_without_network_the_untouched_service_goes_on(self):
+        """Neither version could be installed: the old software and its data were never replaced."""
+        a = self.agent()
+        inner = patch.run
+        patch.run = lambda cmd, **kw: (1, "no network") if cmd[0] == "pipx" else inner(cmd, **kw)
+        a.mempalace()
+        self.assertEqual(self.checks(a)["Update"].level, FAIL)
+        self.assertIn("Dienst läuft weiter", self.checks(a)["Update"].message)
+        self.assertTrue(self.loaded)
 
     def test_damaged_archive_leaves_a_complete_palace_and_a_stopped_service(self):
         a = self.agent(healthy_after_update=False)
@@ -680,6 +691,52 @@ class TestGitOps(unittest.TestCase):
                 real("checkout", "-q", "main")
                 real("reset", "-q", "--hard", "origin/main")
 
+    def test_amended_commit_is_not_published(self):
+        """Same parent, same branch, but somebody else's content in it."""
+        real = lib.git
+        self.addCleanup(setattr, lib, "git", real)
+        change = lambda: lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")  # noqa: E731
+
+        def amended(edit):
+            def git(*a, **k):
+                result = real(*a, **k)
+                if a[0] == "commit":
+                    edit()
+                    real("add", "-A")
+                    real("commit", "-q", "--amend", "--no-edit")
+                return result
+            return git
+        for name, text in (("notes.txt", "private"), ("values.yaml", "image: x:9\n")):
+            with self.subTest(name):
+                before = self.remote_head_file()
+                lib.git = amended(lambda name=name, text=text: (self.repo / name).write_text(text))
+                ok, why = change()
+                lib.git = real
+                self.assertEqual((ok, self.remote_head_file()), (False, before))
+                self.assertIn("nichts gepusht", why)
+                self.git("reset", "-q", "--hard", "origin/main")
+        ok, commit = change()
+        self.assertTrue(ok, commit)
+        lib.git = amended(lambda: (self.repo / "notes.txt").write_text("private"))
+        self.assertFalse(lib.gitops_revert(commit, "revert: x")[0])
+        self.assertIn("0.14.0", self.remote_head_file())
+
+    def test_revert_works_after_later_commits_and_with_an_old_git(self):
+        real = lib.git
+        self.addCleanup(setattr, lib, "git", real)
+        for old_git in (False, True):
+            with self.subTest(old_git=old_git):
+                ok, commit = lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")
+                (self.repo / f"later-{old_git}.txt").write_text("x")
+                self.git("add", "-A")
+                self.git("commit", "-q", "-m", "later")
+                self.git("push", "-q", "origin", "main")
+                lib.git = lambda *a, old_git=old_git, **k: (129, "unknown option") if old_git and a[0] == "merge-tree" else real(*a, **k)
+                ok, why = lib.gitops_revert(commit, "revert: x")
+                lib.git = real
+                self.assertTrue(ok, why)
+                self.assertIn("0.13.5", self.remote_head_file())
+
     def test_the_remote_decides_whether_it_is_published(self):
         real = lib.git
 
@@ -835,6 +892,7 @@ class TestReleaseChannel(unittest.TestCase):
         a = patch.PatchAgent("daily", dry_run=dry_run, channel="release", retry_failed=retry)
         a.k8s_ready, a.backup_webui_db = (lambda: True), (lambda: Path("webui.db") if self.backup_ok else None)
         a.webui_rollout, a.webui_started = (lambda: str(self.rollout)), lambda version: self.started
+        a.webui_pulled = lambda version: False
         a.restore_webui_db = lambda path, version: (self.restored.append((self.revision, path.name, version)),
                                                         self.restore_result or (True, path.name))[1]
         a.wait = lambda check, *x: check()
@@ -1001,6 +1059,24 @@ class TestReleaseChannel(unittest.TestCase):
         self.assertEqual([e[1] for e in self.log if e[0] == "revision"], [self.newest, old])
         self.assertEqual((self.revision, checks["Rollback"].level), (old, WARN))
 
+    def test_status_from_before_the_switch_is_not_ready(self):
+        """Right after going back, the old status fits again although the other sync is still to come."""
+        ready = next(value for _, name, value in self.saved if name == "apps_ready")
+        argo_app = next(value for _, name, value in self.saved if name == "argo_app")
+        self.addCleanup(setattr, self.release, "http_json", self.release.http_json)
+        self.addCleanup(setattr, lib, "run", lib.run)
+        self.release.http_json, self.release.argo_app = (lambda *a, **k: {"version": "1"}), argo_app
+        good = {"spec": {"source": {"targetRevision": "c1"}}, "status": {
+            "health": {"status": "Healthy"}, "operationState": {"phase": "Succeeded"},
+            "sync": {"status": "Synced", "revision": "c1", "comparedTo": {"source": {"targetRevision": "c1"}}}}}
+        for change, expected in ((lambda a: None, True), (lambda a: a.update(operation={"sync": {}}), False),
+                                 (lambda a: a["status"]["operationState"].update(phase="Running"), False),
+                                 (lambda a: a["status"]["sync"]["comparedTo"]["source"].update(targetRevision="c2"), False)):
+            app = json.loads(json.dumps(good))
+            change(app)
+            lib.run = lambda *a, app=app, **k: (0, json.dumps(app))
+            self.assertIs(ready("c1", "1"), expected)
+
     def test_no_switch_without_a_common_healthy_start(self):
         self.tag("v1.1.0")
         ready = self.release.apps_ready
@@ -1104,6 +1180,7 @@ class TestWebuiRollback(unittest.TestCase):
     """Open WebUI update of the patch run fails: what happens to the database and what the report says."""
     def setUp(self):
         self.image, self.log, self.restored = "0.14.0", [], []
+        self.pulled = False
         fakes = {"_image_tag": lambda *a: self.image, "_gh_releases": lambda *a: ["v0.14.3"],
                  "gitops_push": lambda *a: (True, "c" * 40), "gitops_revert": self.revert, "argo_refresh": lambda n: None,
                  "argo_deployed": lambda app, commit: commit == "r" * 40,
@@ -1121,7 +1198,7 @@ class TestWebuiRollback(unittest.TestCase):
         self.after_revert, self.synced, rollouts = after_revert, synced, iter(rollouts)
         a = patch.PatchAgent("daily")
         a.backup_webui_db, a.webui_rollout = (lambda: Path("/b/webui.db")), lambda: next(rollouts)
-        a.webui_started = lambda version: started
+        a.webui_started, a.webui_pulled = (lambda version: started), lambda version: self.pulled
         a.restore_webui_db = lambda p, version: (self.restored.append((p, version)), restore)[1]
         a.openwebui()
         return a.r.checks[-1].message, self.log[-1][4]
@@ -1157,6 +1234,14 @@ class TestWebuiRollback(unittest.TestCase):
         self.assertEqual((self.restored, result), ([], "fehlgeschlagen"))
         self.assertIn("nicht feststellbar", message)
 
+    def test_image_that_arrives_after_the_look_is_unknown(self):
+        for self.pulled in (True, None):
+            with self.subTest(self.pulled):
+                self.image = "0.14.0"
+                message, result = self.update("0.14.0", rollouts=("7", "9"), started=False)
+                self.assertEqual((self.restored, result), ([], "fehlgeschlagen"))
+                self.assertIn("nicht feststellbar", message)
+
     def test_unreadable_start_stops_before_the_push(self):
         pushed = []
         patch.gitops_push = lambda *a: pushed.append(a) or (True, "c" * 40)
@@ -1188,7 +1273,8 @@ class FakeCluster:
     def __init__(self, replicas=1, pause=None, fail=(), hidden=(), on=None):
         self.notes = {"other": "x"} | ({} if pause is None else {SKIP: pause})
         self.replicas, self.fail, self.hidden, self.on = replicas, dict(fail), hidden, on or {}
-        self.calls, self.pods, self.image = [], {"someone-elses"}, "img:1"
+        self.calls, self.pods, self.image = [], {"someone-elses": ""}, "img:1"
+        self.marks, self.answer, self.result = {"deployment.kubernetes.io/revision": "7"}, "restored", ""
 
     @property
     def pause(self):
@@ -1197,6 +1283,7 @@ class FakeCluster:
     def __call__(self, cmd, **kw):
         line = " ".join(cmd)
         self.calls.append(line)
+        self.refused = 0
         for part, rc in self.fail.items():
             if part in line:
                 return rc if isinstance(rc, tuple) else (rc, "refused")
@@ -1204,23 +1291,41 @@ class FakeCluster:
         for part, change in self.on.items():
             if part in line:
                 change(self)
-        return (124, "Timeout") if any(p in line for p in self.hidden) else (0, out)
+        return (124, "Timeout") if any(p in line for p in self.hidden) else (self.refused, out)
+
+    def json_patch(self, cmd):
+        """All steps or none, like the API server."""
+        app = cmd[cmd.index("patch") + 1] == "application"
+        notes, replicas = dict(self.notes if app else self.marks), self.replicas
+        for op in json.loads(cmd[-1]):
+            key = op["path"].removeprefix("/metadata/annotations/").replace("~1", "/")
+            now = replicas if key == "/spec/replicas" else notes.get(key)
+            if (op["op"] == "test" and now != op["value"]) or (op["op"] in ("remove", "replace") and now is None):
+                self.refused = 1
+                return "the server rejected our request due to an error in our request"
+            if key == "/spec/replicas":
+                replicas = op.get("value")
+            elif op["op"] == "remove":
+                del notes[key]
+            else:
+                notes[key] = op["value"]
+        self.replicas = replicas
+        if app:
+            self.notes = notes
+        else:
+            self.marks = notes
+        return ""
 
     def apply(self, cmd, line):
         if "get application" in line:
             return json.dumps({"metadata": {"annotations": self.notes}})
         if "get deployment" in line:
-            return json.dumps({"metadata": {"annotations": {"deployment.kubernetes.io/revision": "7"}}, "spec": {
+            return json.dumps({"metadata": {"annotations": self.marks}, "spec": {
                 "replicas": self.replicas, "template": {"spec": {"containers": [{"image": self.image}]}}}})
-        if "--ignore-not-found -o name" in line:
-            return "".join(f"pod/{p}" for p in self.pods if p in cmd)
         if "get pod" in line:
             return "pod/open-webui-1" if self.replicas else ""
-        if " scale " in line:
-            expected = next(int(a.split("=")[1]) for a in cmd if a.startswith("--current-replicas="))
-            if expected != self.replicas:
-                return "Expected replicas"
-            self.replicas = int(line.rsplit("=", 1)[1])
+        if " patch " in line:
+            return self.json_patch(cmd)
         elif "annotate" in line:
             for arg in cmd[cmd.index("--overwrite") + 1:]:
                 if arg.endswith("-"):
@@ -1228,11 +1333,13 @@ class FakeCluster:
                 else:
                     self.notes.__setitem__(*arg.split("=", 1))
         elif " run " in line:
-            self.pods.add(cmd[cmd.index("run") + 1])
+            self.pods[cmd[cmd.index("run") + 1]] = next(a for a in cmd if a.startswith("--labels=")).removeprefix("--labels=")
         elif "delete pod" in line:
-            self.pods.discard(cmd[cmd.index("pod") + 1])
-        elif " exec " in line:
-            return "restored"
+            self.pods = {p: label for p, label in self.pods.items() if label != cmd[cmd.index("-l") + 1]}
+        elif "python3 -c" in line:
+            return self.answer
+        elif " cat " in line:
+            return self.result
         return ""
 
     @property
@@ -1241,6 +1348,8 @@ class FakeCluster:
 
 
 SKIP = "argocd.argoproj.io/skip-reconcile"
+# parts of the commands that stop Open WebUI, start it again and take the pause back
+STOP, START, UNPAUSE = '"value": 0}, {"op": "add"', '"value": 0}, {"op": "replace"', "patch application"
 
 
 class TestRestoreLeavesNoTraces(unittest.TestCase):
@@ -1267,24 +1376,65 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
 
     def test_normal_restore(self):
         self.assertEqual(self.restore(), (True, "webui.db"))
-        self.assertEqual((self.cluster.replicas, self.cluster.pause, self.cluster.pods), (1, None, {"someone-elses"}))
+        self.assertEqual((self.cluster.replicas, self.cluster.pause, self.cluster.pods), (1, None, {"someone-elses": ""}))
+        self.assertEqual(list(self.cluster.marks), ["deployment.kubernetes.io/revision"])
         self.assertEqual((self.refreshed, self.cluster.notes), (["open-webui"], {"other": "x"}))
 
     def test_refused_steps_are_not_taken_back(self):
         """Only what we changed: nothing was scaled or created, so there is nothing to undo."""
-        for part, never in (("--replicas=0", "--replicas=1"), (" run ", "delete pod")):
-            with self.subTest(part):
-                self.assertFalse(self.restore(fail={part: 1})[0])
-                self.assertEqual([c for c in self.cluster.calls if never in c], [])
+        self.assertFalse(self.restore(fail={STOP: 1})[0])
+        self.assertEqual([c for c in self.cluster.calls if START in c], [])
         self.restore(fail={" run ": (1, 'Error from server (AlreadyExists): pods "x" already exists')})
-        self.assertEqual([c for c in self.cluster.calls if "delete pod" in c], [])
+        self.assertEqual(self.cluster.pods, {"someone-elses": ""})
+
+    def test_helper_pod_is_only_ever_deleted_by_the_mark_of_this_run(self):
+        """Also if "run" timed out and nobody can tell whose pod has that name."""
+        for how in ({"hidden": (" run ",)}, {"fail": {" run ": 124}}, {}):
+            self.restore(**how)
+            delete = [c for c in self.cluster.calls if "delete pod" in c]
+            self.assertRegex(delete[0], r"delete pod -l local-ai-platform/restore=[0-9a-f]{32}$")
+            self.assertEqual(self.cluster.pods, {"someone-elses": ""})
+
+    def test_stop_by_somebody_else_stays(self):
+        """Both set replicas to 0; ours was refused, so starting again is not up to us."""
+        def stopped(c):
+            c.replicas = 0
+        ok, why = self.restore(on={"annotate": stopped})
+        self.assertEqual((ok, self.cluster.replicas, self.cluster.pause), (False, 0, None))
+        self.assertIn("ließ sich nicht stoppen", why)
+        self.assertNotIn("Aufräumen", why)
+
+    def test_unknown_outcome_leaves_everything_stopped(self):
+        """The exchange may be half done or still running: neither start Open WebUI nor end the helper pod."""
+        for rc in ((124, "Timeout"), (1, "error: connection reset"), (0, "")):
+            with self.subTest(rc):
+                ok, why = self.restore(fail={"python3 -c": rc})
+                self.assertEqual((ok, self.cluster.replicas, self.cluster.pause, len(self.cluster.pods)), (False, 0, "true", 2))
+                self.assertIn("unklar", why)
+                self.assertFalse([c for c in self.cluster.calls if "rm -f" in c])
+
+    def test_lost_answer_is_read_from_the_pod(self):
+        for result, ok, replicas in (("restored", True, 1), (self.db.UNTOUCHED + ": x", False, 1), (self.db.INCOMPLETE + ": x", False, 0)):
+            with self.subTest(result):
+                def broken(c, result=result):
+                    c.result = result
+                self.assertEqual(self.restore(hidden=("python3 -c",), on={"python3 -c": broken})[0], ok)
+                self.assertEqual((self.cluster.replicas, self.cluster.pods), (replicas, {"someone-elses": ""}))
+
+    def test_interrupted_program_does_not_start_open_webui(self):
+        def interrupt(c):
+            raise KeyboardInterrupt
+        for part, state in (("python3 -c", (0, "true")), (" cp ", (1, None))):    # before the exchange everything goes back
+            with self.subTest(part), self.assertRaises(KeyboardInterrupt):
+                self.restore(on={part: interrupt})
+            self.assertEqual((self.cluster.replicas, self.cluster.pause), state)
 
     def test_steps_applied_despite_an_error_are_taken_back(self):
-        for part in (f"{SKIP}=true", "--replicas=0", " run "):
+        for part in (f"{SKIP}=true", STOP, " run "):
             with self.subTest(part):
                 self.assertFalse(self.restore(hidden=(part,))[0])
                 self.assertEqual((self.cluster.replicas, self.cluster.notes, self.cluster.pods),
-                                 (1, {"other": "x"}, {"someone-elses"}))
+                                 (1, {"other": "x"}, {"someone-elses": ""}))
 
     def test_pause_of_somebody_else_stays(self):
         def foreign(c):
@@ -1298,32 +1448,46 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
     def test_changes_of_somebody_else_meanwhile_stay(self):
         def taken_over(c):
             c.notes["local-ai-platform/paused-by"], c.replicas = "somebody", 2
-        self.assertTrue(self.restore(on={" exec ": taken_over})[0])
+        self.assertTrue(self.restore(on={"python3 -c": taken_over})[0])
         self.assertEqual((self.cluster.pause, self.cluster.replicas), ("true", 2))
 
     def test_incomplete_live_database_stays_stopped(self):
         """Open WebUI must not start on it, and ArgoCD would start it."""
-        ok, why = self.restore(fail={" exec ": (1, self.db.INCOMPLETE + ": no space")})
+        ok, why = self.restore(fail={"python3 -c": (1, self.db.INCOMPLETE + ": no space" + "x" * 300 + "\nexit code 1")})
         self.assertFalse(ok)
-        self.assertEqual((self.cluster.replicas, self.cluster.pause, self.cluster.pods), (0, "true", {"someone-elses"}))
+        self.assertEqual((self.cluster.replicas, self.cluster.pause, self.cluster.pods), (0, "true", {"someone-elses": ""}))
         self.assertIn("webui.db.failed", why)
 
     def test_partial_copies_do_not_stay_on_the_volume(self):
-        for part, rc, removed in ((" cp ", 1, True), (" cp ", 124, True), ("python3 -c", 1, True), ("python3 -c", 124, False)):   # timeout: still in use
+        for part, rc in ((" cp ", 1), (" cp ", 124), ("python3 -c", (1, self.db.UNTOUCHED + ": disk full"))):
             with self.subTest(part, rc=rc):
-                self.assertFalse(self.restore(fail={part: rc})[0])
-                self.assertEqual(any("rm -f" in c and "webui.db.restore" in c for c in self.cluster.calls), removed)
+                ok, why = self.restore(fail={part: rc})
+                self.assertEqual((ok, self.cluster.replicas), (False, 1))
+                self.assertTrue(any("rm -f" in c and "webui.db.restore" in c for c in self.cluster.calls))
+                self.assertNotIn("Teilkopien", why)
+                self.assertIn("Teilkopien", self.restore(fail={part: rc, "rm -f": 1})[1])
 
     def test_did_the_new_version_start(self):
+        events = []
+
         def pods(*states):
-            items = [{"spec": {"containers": [{"image": f"x/open-webui:{tag}"}]}, "status": {"containerStatuses": [s] if s else []}}
+            items = [{"spec": {"containers": [{"name": "sidecar", "image": "x/proxy:1"}, {"name": "open-webui", "image": f"x/open-webui:{tag}"}]},
+                      "status": {"containerStatuses": [{"name": "sidecar", "containerID": "containerd://9"}, *([{"name": "open-webui"} | s] if s else [])]}}
                      for tag, s in states]
-            self.db.run = lambda *a, **k: (0, json.dumps({"items": items}))
+            self.db.run = lambda cmd, **k: (0, json.dumps({"items": events if "events" in cmd else items}))
             return self.db.started("0.14.3")
+        no_image = {"restartCount": 0, "state": {"waiting": {"reason": "ImagePullBackOff"}}}
         self.assertTrue(pods(("v0.14.3", {"containerID": "containerd://1"})))
         self.assertTrue(pods(("0.14.3", {"restartCount": 2})))
-        self.assertIs(pods(("0.14.3", {"restartCount": 0, "state": {"waiting": {"reason": "ImagePullBackOff"}}})), False)
-        self.assertIs(pods(("0.14.3", None)), False)
+        self.assertIs(pods(("0.14.3", no_image)), False)          # the sidecar runs, that proves nothing
+        self.assertIsNone(pods(("0.14.3", None)))                 # maybe a replacement of a pod that ran
+        self.assertIsNone(pods(("0.14.3", {"state": {"waiting": {"reason": "ContainerCreating"}}})))
+        for image, result in (("x/open-webui:v0.14.3", None), ("x/open-webui:0.14.3@sha256:1", None), ("x/open-webui:0.14.0", False),
+                              ("x/open-webui:0.14.30", False)):
+            events[:] = [{"message": f'Container image "{image}" already present on machine', "involvedObject": {"name": "open-webui-1"}}]
+            self.assertIs(pods(("0.14.3", no_image)), result, image)
+        events[:] = [{"message": 'pulled image "x/other:0.14.3"', "involvedObject": {"name": "searxng-1"}}]
+        self.assertIs(pods(("0.14.3", no_image)), False)
         self.assertIsNone(pods(("0.14.0", {"containerID": "containerd://1"})))
         self.assertIsNone(pods())
         self.db.run = lambda *a, **k: (124, "Timeout")
@@ -1335,7 +1499,7 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
         ok, why = self.restore(version="1", on={f"{SKIP}=true": new_image})
         self.assertFalse(ok)
         self.assertIn("inzwischen auf 2", why)
-        self.assertEqual([c for c in self.cluster.changes if "annotate" not in c], [])
+        self.assertEqual([c for c in self.cluster.changes if "-n argocd" not in c], [])       # only the pause and its end
         self.assertIsNone(self.cluster.pause)
         self.assertFalse(self.restore(version="0.9")[0])     # never was on the expected version
         self.assertTrue(self.restore(version="1")[0])
@@ -1364,13 +1528,13 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
             self.assertEqual(self.cluster.changes, [])
 
     def test_failed_swap_still_cleans_up(self):
-        for part in (" run ", "wait --for", " cp ", " exec ", "--replicas=0"):
+        for part in (" run ", "wait --for", " cp ", STOP):
             with self.subTest(part=part):
                 self.assertFalse(self.restore(fail={part: 1})[0])
-                self.assertEqual((self.cluster.replicas, self.cluster.pause, self.cluster.pods), (1, None, {"someone-elses"}))
+                self.assertEqual((self.cluster.replicas, self.cluster.pause, self.cluster.pods), (1, None, {"someone-elses": ""}))
 
     def test_failed_cleanup_is_reported(self):
-        for part, word in (("--replicas=1", "gestoppt"), (f"{SKIP}-", "ArgoCD weiterhin pausiert"), ("delete pod", "Hilfs-Pod")):
+        for part, word in ((START, "gestoppt"), (UNPAUSE, "ArgoCD weiterhin pausiert"), ("delete pod", "Hilfs-Pod")):
             with self.subTest(part=part):
                 ok, why = self.restore(fail={part: 1})
                 self.assertFalse(ok)
@@ -1413,7 +1577,17 @@ class TestWebuiDb(unittest.TestCase):
     def script(self, text, *argv):
         self.addCleanup(setattr, sys, "argv", sys.argv)
         sys.argv = ["-c", *argv]
-        exec(compile(text.replace(self.db.DATA, str(self.data)).replace("/tmp/webui-backup.db", str(self.data / "copy.db")), "pod", "exec"), {})
+        exec(compile(text.replace(self.db.DATA, str(self.data)).replace("/tmp/webui-backup.db", str(self.data / "copy.db"))
+                     .replace(self.db.RESULT, str(self.data / "result")), "pod", "exec"), {})
+
+    def exchange(self, sha=None):
+        """What RESTORE_PY says; the same has to be in the file for a lost connection."""
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as e:
+            self.script(self.db.RESTORE_PY, sha or self.sha("webui.db.restore"))
+        said = out.getvalue().rstrip("\n")
+        self.assertEqual(((self.data / "result").read_text(), bool(e.exception.code)), (said, said != self.db.DONE))
+        (self.data / "result").unlink()
+        return said
 
     def rows(self, name):
         with contextlib.closing(self.sqlite3.connect(self.data / name)) as c:
@@ -1445,9 +1619,7 @@ class TestWebuiDb(unittest.TestCase):
         with contextlib.closing(self.live()) as c:
             c.execute("update t set x = 'migrated'")
             c.commit()
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.script(self.db.RESTORE_PY, self.sha("webui.db.restore"))
-        self.assertEqual(out.getvalue(), "restored\n")
+        self.assertEqual(self.exchange(), "restored")
         self.assertEqual((self.rows("webui.db"), self.rows("webui.db.failed")), (["good"], ["migrated"]))
 
     def prepared(self):
@@ -1461,9 +1633,9 @@ class TestWebuiDb(unittest.TestCase):
         return c
 
     def restored_fails(self):
-        with self.assertRaises((SystemExit, OSError)) as e:
-            self.script(self.db.RESTORE_PY, self.sha("webui.db.restore"))
-        return str(e.exception)
+        said = self.exchange()
+        self.assertIn(self.db._outcome(said), (self.db.UNTOUCHED, self.db.INCOMPLETE))
+        return said
 
     def test_restored_file_belongs_to_whom_the_live_one_did(self):
         """kubectl cp keeps the user id of the Mac; Open WebUI could not write to its database then."""
@@ -1474,8 +1646,7 @@ class TestWebuiDb(unittest.TestCase):
         self.addCleanup(setattr, os, "chown", os.chown)
         os.chown = lambda path, uid, gid: owners.append((Path(path).name, uid, gid))
         st = (self.data / "webui.db").stat()
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.script(self.db.RESTORE_PY, self.sha("webui.db.restore"))
+        self.exchange()
         self.assertEqual(owners, [("webui.db.restore", st.st_uid, st.st_gid)])
         self.assertEqual((self.data / "webui.db").stat().st_mode & 0o777, 0o640)
 
@@ -1484,8 +1655,10 @@ class TestWebuiDb(unittest.TestCase):
         real = os.replace
         self.addCleanup(setattr, os, "replace", real)
 
-        def broken(*a):
-            raise OSError("no")
+        def broken(a, b):
+            if str(b).endswith("webui.db"):
+                raise OSError("no")
+            real(a, b)
         os.replace = broken
         self.restored_fails()
         self.assertEqual(self.rows("webui.db"), ["newest"])
@@ -1567,9 +1740,7 @@ class TestWebuiDb(unittest.TestCase):
     def test_damaged_live_database_is_replaced_and_kept(self):
         self.prepared().close()
         (self.data / "webui.db").write_bytes(b"x" * 8192)
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.script(self.db.RESTORE_PY, self.sha("webui.db.restore"))
-        self.assertEqual((out.getvalue(), self.rows("webui.db")), ("restored\n", []))
+        self.assertEqual((self.exchange(), self.rows("webui.db")), ("restored", []))
         self.assertEqual((self.data / "webui.db.failed").read_bytes(), b"x" * 8192)
 
     def sha(self, name):
@@ -1586,9 +1757,9 @@ class TestWebuiDb(unittest.TestCase):
         new.write_bytes(good)
         expected = self.sha("webui.db.restore")
         for name, content, sha in (("truncated", good[:4096], expected), ("empty", b"", expected), ("foreign", other, None)):
-            with self.subTest(name), self.assertRaises(SystemExit):
+            with self.subTest(name):
                 new.write_bytes(content)
-                self.script(self.db.RESTORE_PY, sha or self.sha("webui.db.restore"))
+                self.assertIn(self.db.UNTOUCHED, self.exchange(sha))
             self.assertEqual(live.read_bytes(), good)
 
     def test_prune_spares_backups_named_by_hand(self):

@@ -69,7 +69,8 @@ def set_argo_revision(revision: str) -> tuple[bool, str]:
 def apps_ready(commit: str, webui: str) -> bool:
     for name in APPS:
         a = argo_app(name)
-        if (a.get("revision"), a.get("sync"), a.get("health")) != (commit, "Synced", "Healthy"):
+        # settled: right after a switch the status is still the one from before
+        if (a.get("revision"), a.get("sync"), a.get("health"), a.get("settled")) != (commit, "Synced", "Healthy", True):
             return False
     return (http_json(f"{WEBUI_URL}/api/version", timeout=5) or {}).get("version") == webui
 
@@ -146,7 +147,8 @@ class ReleaseSync:
         ok, detail = set_argo_revision(self.before)
         restored = True
         if migrated:
-            restored, why = self.agent.webui_db_back(webui_back, webui, self.backup, self.rollout, started) \
+            restored, why = self.agent.webui_db_back(webui_back, webui, self.pins["open-webui"], self.backup,
+                                                           self.rollout, started) \
                 if ok else (False, "ArgoCD ließ sich nicht zurückstellen")
             self.r.add(NAME, "Datenbank", WARN if restored else FAIL, why if restored else
                        f"Rückspielen nicht bestätigt: {why} — Backup: {self.backup}")
