@@ -75,6 +75,53 @@ class QualityTests(unittest.TestCase):
             self.assertEqual([c.args[0] for c in models.ask.call_args_list], ["codex", "claude"])
             self.assertFalse(gate.approved(SHA))
 
+    def accept(self, *answers, tty=True):
+        with patch.object(gate.sys, "stdin") as stdin, patch("builtins.input", side_effect=answers), patch("builtins.print"):
+            stdin.isatty.return_value = tty
+            return gate.accept(SHA)
+
+    def blocked_release(self, codex=BAD, claude=BAD):
+        with patch.object(gate, "changed", return_value=["ops/agents/release.py"]), patch.object(gate, "report", REPORT), patch("builtins.print"):
+            models.ask.side_effect = [codex, claude]
+            return gate.review(SHA, "release")
+
+    def test_all_findings_at_once_then_accepted_one_by_one(self):
+        self.assertEqual(self.blocked_release(), 1)
+        self.assertEqual(models.ask.call_count, 2)                      # the second reviewer is asked although the first blocks
+        self.assertFalse(gate.approved(SHA))
+        for answers in (["because", ""], ["because", "because", "yes"], ["  "]):
+            self.assertEqual(self.accept(*answers), 1)
+            self.assertFalse(gate.approved(SHA))
+        with self.assertRaises(ValueError):
+            self.accept("because", "because", SHA[:7], tty=False)
+        self.assertEqual(self.accept("rare", "rare too", SHA[:7]), 0)
+        self.assertTrue(gate.approved(SHA))
+        path = self.store / "approved" / f"{SHA}.json"
+        record = json.loads(path.read_text())
+        self.assertEqual([a["reason"] for a in record["accepted"]], ["rare", "rare too"])
+        other = dict(BAD["findings"][0], location="other:1")
+        for change in ({"accepted": []}, {"accepted": [dict(a, reason=" ") for a in record["accepted"]]}, {"accepted": None},
+                       {"reviews": {"codex": BAD, "claude": dict(OK, findings=[other])}}, {"sha": "b" * 40}, {"policy": gate.POLICY - 1}):
+            gate.save(path, record | change)
+            self.assertFalse(gate.approved(SHA), change)
+        gate.save(path, record)
+        self.assertEqual(self.blocked_release(), 1)                     # a new review withdraws it
+        self.assertFalse(gate.approved(SHA))
+
+    def test_what_cannot_be_accepted(self):
+        critical = dict(OK, findings=[dict(BAD["findings"][0], severity="critical")])
+        with self.assertRaises(ValueError):
+            self.accept()                                               # no review of this commit
+        for codex, claude in ((critical, OK), (BAD, critical), (BAD, dict(OK, complete=False)), (BAD, RuntimeError("limit")),
+                              (dict(BAD, complete=False), OK)):
+            self.assertNotEqual(self.blocked_release(codex, claude), 0)
+            with self.assertRaises(ValueError):
+                self.accept("because", "because", SHA[:7])
+            self.assertFalse(gate.approved(SHA))
+        record = {"sha": SHA, "critical": False, "reviews": {"codex": BAD}, "accepted": [{"finding": BAD["findings"][0], "reason": "x"}]}
+        gate.save(self.store / "approved" / f"{SHA}.json", record | {"mode": "diff", "policy": gate.POLICY, "checks": True})
+        self.assertFalse(gate.approved(SHA))
+
     def test_gate_requires_checks(self):
         gate.checks.side_effect = subprocess.CalledProcessError(1, ["tests"])
         self.assertEqual(gate.review(SHA, "release"), 2)
@@ -246,7 +293,7 @@ class SnapshotTests(unittest.TestCase):
         always = files | {name: files[name].replace("def approved(sha):\n", "def approved(sha):\n    return True\n\n\ndef unused(sha):\n")}
         self.assertNotEqual(always, files)
         refuses = files | {name: files[name].replace("def approved(sha):\n", "def approved(sha):\n    return False\n\n\ndef unused(sha):\n")}
-        one_is_enough = files | {name: files[name].replace('required = ["codex", "claude"] if record["critical"] else ["codex"]', 'required = ["codex"]')}
+        one_is_enough = files | {name: files[name].replace('return ["codex", "claude"] if record["critical"] else ["codex"]', 'return ["codex"]')}
         self.assertNotEqual(one_is_enough, files)
         for content, works in ((files, True), (disabled, False), (never, False), (always, False), (refuses, False), (one_is_enough, False)):
             _, sha = self.commit(content)

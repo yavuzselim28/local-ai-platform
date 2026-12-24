@@ -311,7 +311,8 @@ Details: [ops/README.md](ops/README.md)
 
 Run `ai quality` for a local Qwen review of the latest commit, `ai quality --full` for a Codex review of
 tracked source files, and `ai quality --status` for the latest report and current HEAD approval.
-`ai quality --release` runs offline checks and required subscription reviews on a clean commit.
+`ai quality --release` runs offline checks and required subscription reviews on a clean commit. `ai quality --accept` records why a
+high finding is a tolerable risk.
 Pushing a new `vX.Y.Z` tag runs the same gate automatically. See the [quality runbook](docs/runbooks/quality.md)
 for login, exclusions, weekly scheduling and the shared approval directory.
 

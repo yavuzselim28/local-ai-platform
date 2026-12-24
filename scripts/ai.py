@@ -179,6 +179,7 @@ REGISTRY: tuple[Command, ...] = (
                      ("--claude", N_("use Claude Code with a subscription")),
                      ("--full", N_("review all tracked source files (default Codex)")),
                      ("--release", N_("run required checks for HEAD")),
+                     ("--accept", N_("accept the high findings for HEAD one by one, with a reason")),
                      ("--status", N_("show latest report and HEAD approval")))),
     Command("ops", OPS, N_("ops team: checks, patches, rotates secrets (daily at 9:30)"), _py("ops/ops.py"),
             subs=_ops_subs(),

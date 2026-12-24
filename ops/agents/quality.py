@@ -90,9 +90,19 @@ def save(path, data):
     os.replace(out.name, path)
 
 
-def valid_review(result):
+def blocking(result):
+    return [f for f in result["findings"] if f["severity"] in ("critical", "high")]
+
+
+def valid_review(result, accepted=()):
+    """accepted: [{finding, reason}] of accept(). It covers exactly these high findings, never a critical one."""
     from agents.quality_models import validate
-    return validate(result)["complete"] and not any(f["severity"] in ("critical", "high") for f in result["findings"])
+    known = [a["finding"] for a in accepted if isinstance(a["reason"], str) and a["reason"].strip()]
+    return validate(result)["complete"] and all(f["severity"] == "high" and f in known for f in blocking(result))
+
+
+def required(record):
+    return ["codex", "claude"] if record["critical"] else ["codex"]
 
 
 def approved(sha):
@@ -101,11 +111,10 @@ def approved(sha):
         return False
     try:
         record = json.loads((STORE / "approved" / (sha + ".json")).read_text())
-        required = ["codex", "claude"] if record["critical"] else ["codex"]
         return (record["sha"] == sha and record["policy"] == POLICY and record["mode"] == "release"
                 and record["checks"] is True and type(record["critical"]) is bool
                 and "error" not in record and "blocked" not in record and "missing" not in record
-                and all(valid_review(record["reviews"][k]) for k in required))
+                and all(valid_review(record["reviews"][k], record.get("accepted", ())) for k in required(record)))
     except ERRORS:
         return False
 
@@ -163,6 +172,51 @@ def report(record):
               if record["mode"] == "release" else f"Prüfer ausgefallen — {record.get('error')}")
     if record["mode"] == "release":
         print("Release freigegeben" if approved(record["sha"]) else "Release gesperrt")
+        if record.get("blocked") and not not_acceptable(record):
+            print("Jeden hohen Befund am Code prüfen: beheben oder mit Begründung akzeptieren (ai quality --accept)")
+
+
+def not_acceptable(record):
+    """Why the high findings of this release review cannot be accepted, "" if they can."""
+    if record["mode"] != "release" or record["policy"] != POLICY or record["checks"] is not True:
+        return "keine vollständige Release-Prüfung nach den aktuellen Regeln"
+    if "error" in record or "missing" in record or not all(record["reviews"].get(k, {}).get("complete") for k in required(record)):
+        return "die Prüfung ist nicht vollständig, alle Pflichtprüfer müssen fertig sein"
+    if any(f["severity"] == "critical" for k in required(record) for f in blocking(record["reviews"][k])):
+        return "kritische Befunde lassen sich nicht akzeptieren"
+    return ""
+
+
+def accept(sha):
+    """The owner takes responsibility for each high finding of the last release review of exactly this commit, with a reason."""
+    if not sys.stdin.isatty():
+        raise ValueError("Befunde akzeptiert nur ein Mensch im Terminal")
+    if approved(sha):
+        print(f"Freigabe vorhanden: {sha}")
+        return 0
+    path = STORE / "reports" / (sha + "-release.json")
+    if not path.is_file():
+        raise ValueError("Für diesen Commit gibt es keine Release-Prüfung: ai quality --release")
+    record = json.loads(path.read_text())
+    if record["sha"] != sha or (why := not_acceptable(record)):
+        raise ValueError(why if record["sha"] == sha else "Der Bericht gehört zu einem anderen Commit")
+    findings = [(k, f) for k in required(record) for f in blocking(record["reviews"][k])]
+    accepted = []
+    for n, (name, f) in enumerate(findings, 1):
+        print(f"\n[{n}/{len(findings)}] {name}: {f['location']}\n{f['reason']}\nVorschlag: {f['fix']}")
+        reason = input("Warum ist das vertretbar? (leer = abbrechen) ").strip()
+        if not reason:
+            print("Abgebrochen, nichts akzeptiert.")
+            return 1
+        accepted.append({"finding": f, "reason": reason})
+    if input(f"\n{len(accepted)} Befunde für {sha[:7]} akzeptieren und freigeben? Zur Bestätigung {sha[:7]} eingeben: ").strip() != sha[:7]:
+        print("Abgebrochen, nichts akzeptiert.")
+        return 1
+    record.pop("blocked", None)
+    record.update(accepted=accepted, accepted_at=int(time.time()))
+    save(STORE / "approved" / (sha + ".json"), record)
+    print("Release freigegeben" if approved(sha) else "Release gesperrt")
+    return 0 if approved(sha) else 1
 
 
 def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIEW_S):
@@ -197,8 +251,11 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
                 raise RuntimeError(f"{name}: {exc}") from exc
             record["reviews"][name] = result
             if not valid_review(result):
-                record["blocked"] = name
-                return 1
+                record["blocked"] = ", ".join([*filter(None, [record.get("blocked")]), name])
+                if not release or not result["complete"]:
+                    break               # a release review goes on: all findings at once, each can be fixed or accepted
+        if "blocked" in record:
+            return 1
         if release:
             save(STORE / "approved" / (sha + ".json"), record)
         return 0
@@ -257,7 +314,7 @@ def build_parser():
     for name in ("local", "codex", "claude"):
         provider.add_argument("--" + name, dest="provider", action="store_const", const=name)
     mode = p.add_mutually_exclusive_group()
-    for name in ("full", "release", "status"):
+    for name in ("full", "release", "accept", "status"):
         mode.add_argument("--" + name, action="store_true")
     mode.add_argument("--pre-push", action="store_true", help=argparse.SUPPRESS)
     return p
@@ -265,7 +322,7 @@ def build_parser():
 
 def main(args=None):
     a = build_parser().parse_args(args)
-    if a.provider and (a.release or a.status or a.pre_push):
+    if a.provider and (a.release or a.accept or a.status or a.pre_push):
         raise ValueError("Reviewer nur für Einzelprüfungen auswählbar")
     sha = resolve("HEAD")
     if a.status:
@@ -276,11 +333,13 @@ def main(args=None):
     if a.release and git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("Nicht eingecheckte Änderungen. Freigabe nur für einen sauberen Commit.")
     STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lockname = "release.lock" if a.release or a.pre_push else "review.lock"
+    lockname = "release.lock" if a.release or a.accept or a.pre_push else "review.lock"
     with (STORE / lockname).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if a.pre_push:
             return push(sys.stdin)
+        if a.accept:
+            return accept(sha)
         if a.full:
             return review(sha, "full", a.provider)
         if not a.release and a.provider in (None, "local") and (base := open_push(sha)):

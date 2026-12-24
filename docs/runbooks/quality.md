@@ -44,13 +44,16 @@ strict spending cap. The CLI cannot enforce account billing settings. Subscripti
    in `ops/agents/quality.py` (v1.5.0) if nothing newer is approved. Without either it covers the whole tracked source.
    Defects in code that has not changed since then do not block a release. The weekly `--full` review reports them. Codex is required. Claude is also required for critical paths in
    `ops/agents/quality.py`, including deployments, credentials, ops agents, CI, hooks and version pins.
-   Reviewers run sequentially and stop on a blocking result.
+   Reviewers run one after the other. A blocking result does not stop the second one, so all findings are known at once.
    Before that, the release agent of the commit is tried out: it has to refuse a release without approval.
    `POLICY` in `ops/agents/quality.py` is part of every approval. After raising it, update the Prod checkout as well, its agent
    compares the number.
 3. Fix high or critical findings, commit and repeat. Missing tools, failed tests, timeouts, malformed JSON and
    incomplete reviews block release. If a reviewer is not available (e.g. usage limit), the run ends right away and names the
    reason; local Qwen does not step in. Run the same command again later: parts without a blocking finding are kept. Medium and low findings are advisory.
+   A high finding that was checked in the code and is a tolerable risk can be accepted: `ai quality --accept` shows each one
+   and asks for a reason. It needs a terminal and a complete review by all required reviewers, and it counts only for exactly this
+   commit and these findings. Critical findings cannot be accepted. Reasons are kept in the approval record.
 4. Push a new immutable `vX.Y.Z` tag pointing at the reviewed commit. The hook reuses an existing approval or
    checks the actual tag target. The Prod agent independently verifies the remote tag and approval before deployment.
    Old tags without the gate cannot be approved by this workflow. Installing the gate does not redeploy an existing tag.

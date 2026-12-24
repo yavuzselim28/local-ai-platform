@@ -5,6 +5,7 @@
   "use Claude Code with a subscription": "Claude Code mit Abo verwenden",
   "review all tracked source files (default Codex)": "alle versionierten Quelldateien prüfen (Standard Codex)",
   "run required checks for HEAD": "Pflichtprüfungen für HEAD ausführen",
+  "accept the high findings for HEAD one by one, with a reason": "hohe Befunde für HEAD einzeln mit Begründung akzeptieren",
   "show latest report and HEAD approval": "letzten Bericht und Freigabe für HEAD anzeigen",
   "Start and use": "Starten und nutzen",
   "Memory and stats": "Gedächtnis und Auswertung",
