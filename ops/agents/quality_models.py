@@ -52,6 +52,9 @@ def material(sha, base, paths):
             continue
         cmd = (["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U8", base, sha, "--", path]
                if base else ["show", f"{sha}:{path}"])
+        if base and any(p.startswith(path + "/") for p in paths):      # file <-> folder: the diff would include what is in the folder
+            parts.append(f"{path}: Datei und Ordner gleichen Namens getauscht, nur die Dateien im Ordner folgen")
+            continue
         data = subprocess.check_output(["git", "--literal-pathspecs", *cmd], cwd=ROOT, timeout=30)
         if b"\x00" in data:
             parts.append(f"{path}: Binärdatei ausgelassen")

@@ -126,12 +126,6 @@ class QualityTests(unittest.TestCase):
                     models.subscription(name, "review")
                 self.assertEqual(run.call_count, 1)
 
-    def test_material_omits_secrets(self):
-        with patch.object(subprocess, "check_output") as run:
-            models.material(SHA, None, ["secrets/gateway-key.enc.yaml", "x/.env", "x/private.pem",
-                                       "terraform/kubeconfig", "terraform/x.tfstate.backup"])
-            run.assert_not_called()
-
     def test_push_resolves_annotated_tag_and_blocks_failure(self):
         tag = "b" * 40
         with patch.object(gate, "resolve", return_value=SHA) as resolve, patch.object(gate, "review", return_value=2) as review:
@@ -219,6 +213,24 @@ class SnapshotTests(unittest.TestCase):
                 else:
                     with self.assertRaises(subprocess.CalledProcessError), patch("sys.stderr"):
                         gate.checks(sha)
+
+    def test_secrets_never_reach_a_reviewer(self):
+        """The real function on a real repository, also if a file becomes a folder or the other way round."""
+        hidden = ["secrets/gateway-key.enc.yaml", "x/.env", "x/private.pem", "terraform/kubeconfig", "terraform/x.tfstate.backup", "swap/.env.local"]
+        root, first = self.commit({"swap": "plain", "code.py": "visible1"})
+        (root / "swap").unlink()
+        for name in hidden:
+            (root / name).parent.mkdir(exist_ok=True)
+            (root / name).write_text("TOPSECRET\n")
+        (root / "code.py").write_text("visible2")
+        gate.git("add", "-A")
+        gate.git("-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "y")
+        second = gate.resolve("HEAD")
+        with patch.object(models, "ROOT", root):
+            for base, sha in ((first, second), (second, first), (None, second)):
+                text = models.material(sha, base, gate.changed(base, sha))
+                self.assertNotIn("TOPSECRET", text)
+                self.assertIn("visible", text)
 
     def test_gate_is_tried_out(self):
         """A comment that contains approved(sha) is no gate; the real release agent passes."""
@@ -353,12 +365,12 @@ class LocalReviewTests(unittest.TestCase):
 
 class InstallTests(unittest.TestCase):
     """scripts/launchd.sh with a fake launchctl: a job counts as installed only if launchd knows it."""
-    def install(self, home, bootstrap):
+    def install(self, home, bootstrap, bootout=":"):
         bin_ = home / "bin"
         bin_.mkdir(exist_ok=True)
         (bin_ / "launchctl").write_text(f"""#!/bin/bash
 case "$1" in
-  bootout) [ -e "$HOME/stuck" ] || rm -f "$HOME/loaded";;
+  bootout) {bootout}; [ -e "$HOME/stuck" ] || rm -f "$HOME/loaded";;
   bootstrap) n=$(cat "$HOME/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/n"; {bootstrap};;
   print) [ -e "$HOME/hangs" ] && exit 1; [ -f "$HOME/loaded" ] || exit 113;;
 esac
@@ -389,6 +401,12 @@ esac
             self.assertNotEqual(self.install(home, "exit 5").returncode, 0)      # must not pass for the new one
             self.assertEqual(plist.read_text(), before)
             (home / "stuck").unlink()
+            # registered, but launchd does not answer for a while: afterwards the new job must not pass for the old one
+            p = self.install(home, 'if grep -q OLDJOB "$3"; then [ -e "$HOME/loaded" ] || echo old > "$HOME/loaded"; '
+                                   'else echo new > "$HOME/loaded"; touch "$HOME/hangs"; fi', 'rm -f "$HOME/hangs"')
+            self.assertNotEqual(p.returncode, 0)
+            self.assertEqual((home / "loaded").read_text(), "old\n")
+            self.assertIn("active again", p.stderr)
             (home / "hangs").touch()                                             # "print" fails for another reason: no proof
             self.assertNotEqual(self.install(home, 'touch "$HOME/loaded"').returncode, 0)
             self.assertEqual(plist.read_text(), before)

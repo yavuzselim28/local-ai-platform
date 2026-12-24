@@ -456,7 +456,7 @@ class Rotator:
         except WebUIError as e:
             switched, problem = False, f"Open WebUI: {e}"
         if not switched:
-            return self._undo_webui(webui, old, commit, label, trigger, problem)
+            return self._undo_webui(webui, old, keys, commit, label, trigger, problem)
 
         # 5. only the new key from now on
         d.key_file.write([new])
@@ -489,8 +489,9 @@ class Rotator:
                    "zurückgerollt" if back else "fehlgeschlagen", why)
         return False
 
-    def _undo_webui(self, webui: WebUI, old: str, commit: str, label: str, trigger: str, problem: str) -> bool:
-        """Open WebUI did not take the new key: put everything back on the old one (both are still accepted)."""
+    def _undo_webui(self, webui: WebUI, old: str, keys: list[str], commit: str, label: str, trigger: str, problem: str) -> bool:
+        """Open WebUI did not take the new key: put everything back on the old one (both are still accepted).
+        keys: what the gateway accepted before. All of them stay: git may hold another one than Open WebUI."""
         def restore(get: Callable[[], str], put: Callable[[str], None]) -> None:
             try:   # only what really changed — a setting that failed to change needs no reset
                 if get() == old:
@@ -512,7 +513,7 @@ class Rotator:
                 problem += f"; {name} NICHT zurückgesetzt ({e})"
         back = undone == ["Open WebUI", "Commit"]
         if back:   # otherwise somebody may still use the new key: the gateway keeps accepting both
-            self.deps.key_file.write([old])
+            self.deps.key_file.write(keys)
         return self._failed(label, trigger, f"{problem} — " + ("zurück auf den alten Schlüssel" if back else
                             "Rückbau unvollständig, das Gateway nimmt vorerst beide Schlüssel an, bitte prüfen!"), back=back)
 

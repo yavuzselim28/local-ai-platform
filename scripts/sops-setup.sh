@@ -31,14 +31,17 @@ if [ -n "$IN_CLUSTER" ]; then
   CLUSTER_FPR=$(printf '%s' "$DATA" | base64 -d 2>/dev/null | key_fpr || true)      # empty: damaged
 fi
 
-store() {   # new|replace, private key on stdin → secret argocd/sops-gpg; "new" fails if there is one by now
-  if [ "$1" = new ]; then
-    kubectl -n argocd create secret generic sops-gpg --from-file=private.asc=/dev/stdin >/dev/null
-  else
-    kubectl -n argocd create secret generic sops-gpg --from-file=private.asc=/dev/stdin --dry-run=client -o yaml \
-      | kubectl apply -f - >/dev/null
-  fi
-  kubectl -n argocd label secret sops-gpg app.kubernetes.io/part-of=argocd --overwrite >/dev/null
+store() {   # create|apply, private key on stdin → secret argocd/sops-gpg in one step; "create" fails if there is one by now
+  kubectl -n argocd create secret generic sops-gpg --from-file=private.asc=/dev/stdin --dry-run=client -o yaml \
+    | kubectl label --local -f - app.kubernetes.io/part-of=argocd -o yaml | kubectl "$1" -f - >/dev/null
+}
+restart() { kubectl -n argocd rollout restart deploy/argocd-repo-server >/dev/null && kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=180s >/dev/null; }
+put_back() {   # what was there before may still have worked; said only if it is really there again
+  [ -n "$REPLACED" ] && [ -n "$DATA" ] || return 0
+  if printf '%s' "$DATA" | base64 -d | store apply &&
+     [ "$(kubectl -n argocd get secret sops-gpg -o jsonpath='{.data.private\.asc}')" = "$DATA" ] && restart; then
+    echo "  Der vorige Inhalt des Secrets ist zurück" >&2
+  else echo "  Der vorige Inhalt des Secrets ließ sich NICHT zurückspielen" >&2; fi
 }
 
 if [ -z "$FPR" ] && [ -z "$IN_CLUSTER" ]; then          # fresh setup: make the key, never in the real keyring
@@ -47,7 +50,7 @@ if [ -z "$FPR" ] && [ -z "$IN_CLUSTER" ]; then          # fresh setup: make the 
   GNUPGHOME=$T gpg --batch --passphrase '' --quick-gen-key "$NAME" rsa3072 default never 2>/dev/null
   GNUPGHOME=$T gpg --batch --passphrase '' --quick-add-key \
     "$(GNUPGHOME=$T gpg --list-keys --with-colons "$NAME" | awk -F: '/^fpr/{print $10; exit}')" rsa3072 encr never 2>/dev/null
-  GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | store new
+  GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | store create
   GNUPGHOME=$T gpg --batch --armor --export "$NAME" | gpg --batch --import 2>/dev/null
   GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | pbcopy
   FPR=$(gpg --list-keys --with-colons "$NAME" | awk -F: '/^fpr/{print $10; exit}')
@@ -56,6 +59,10 @@ if [ -z "$FPR" ] && [ -z "$IN_CLUSTER" ]; then          # fresh setup: make the 
   echo "  Danach $FPR in .sops.yaml eintragen und: sops updatekeys secrets/*.enc.yaml"
 elif [ -n "$FPR" ] && [ "$CLUSTER_FPR" = "$FPR" ]; then
   echo "✓ Secret argocd/sops-gpg vorhanden ($FPR)"
+elif [ -n "$FPR" ] && [ -n "$CLUSTER_FPR" ]; then      # maybe the only copy of the key the files in secrets/ are encrypted for
+  echo "✗ Im Secret argocd/sops-gpg liegt ein anderer gültiger Schlüssel ($CLUSTER_FPR), erwartet war $FPR — nichts geändert." >&2
+  echo "  Erst klären, welcher zu den Dateien in secrets/ gehört, und den aus dem Cluster sichern" >&2
+  exit 1
 else
   [ -n "$FPR" ] || { echo "✗ Öffentlicher Schlüssel \"$NAME\" fehlt im Schlüsselbund (gpg --import)"; exit 1; }
   CLIP=$(pbpaste)      # read once: what is checked is what gets stored
@@ -65,12 +72,14 @@ else
     echo "  Passwortmanager (Eintrag \"GPG argocd-sops\", Notizen: BEGIN … END PRIVATE KEY BLOCK) und starte erneut."
     exit 1
   fi
-  printf '%s\n' "$CLIP" | store replace; REPLACED=yes; pbcopy </dev/null
+  how=create; [ -z "$IN_CLUSTER" ] || how=apply
+  REPLACED=yes      # before the attempt: an error can hide that it was written after all
+  printf '%s\n' "$CLIP" | store $how || { echo "✗ Secret argocd/sops-gpg nicht geschrieben" >&2; put_back; exit 1; }
+  pbcopy </dev/null
   echo "✓ Secret argocd/sops-gpg aus dem Passwortmanager angelegt ($FPR), Zwischenablage geleert"
 fi
 grep -q "$FPR" .sops.yaml || echo "⚠ $FPR steht nicht in .sops.yaml — ArgoCD kann die Secrets dann nicht entschlüsseln"
 
-restart() { kubectl -n argocd rollout restart deploy/argocd-repo-server >/dev/null && kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=180s >/dev/null; }
 # The imported key must really decrypt, not just be there: on 2026-12-24 a fresh pod answered "Bad secret key" for a
 # key that worked after a restart (cause unknown); ArgoCD then only shows the app as "Unknown".
 decrypts() {
@@ -79,10 +88,7 @@ decrypts() {
 }
 if ! { kubectl apply --server-side --field-manager=sops-setup -f argocd/repo-server-sops.yaml >/dev/null && restart && decrypts; }; then
   echo "✗ Der Repo-Server kann mit $FPR nicht entschlüsseln" >&2
-  if [ -n "$REPLACED" ] && [ -n "$DATA" ]; then      # what was there before may still have worked
-    if printf '%s' "$DATA" | base64 -d | store replace && restart; then echo "  Der vorige Inhalt des Secrets ist zurück" >&2
-    else echo "  Der vorige Inhalt des Secrets ließ sich NICHT zurückspielen" >&2; fi
-  fi
+  put_back
   exit 1
 fi
 echo "✓ Repo-Server mit KSOPS ($(kubectl -n argocd exec deploy/argocd-repo-server -c argocd-repo-server -- kustomize version))"

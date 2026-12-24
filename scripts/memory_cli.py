@@ -62,12 +62,12 @@ def all_drawers() -> list[dict]:
 
 
 def snapshot(palace: Path) -> dict[str, str]:
-    """ID → checksum of area and content of every memory, of all users. Read from the file while the service is stopped."""
+    """ID → checksum of content and all details of every memory, of all users. Read from the file while the service is stopped."""
     out = {}
     with contextlib.closing(sqlite3.connect(f"{(palace / PALACE_DB.name).resolve().as_uri()}?mode=ro", uri=True)) as db:
-        rows = db.execute("select c.name, e.embedding_id, m.key, m.string_value from embeddings e "
+        rows = db.execute("select c.name, e.embedding_id, m.key, m.string_value, m.int_value, m.float_value, m.bool_value from embeddings e "
                           "join segments s on s.id = e.segment_id join collections c on c.id = s.collection left join embedding_metadata m "
-                          "on m.id = e.id and m.key in ('wing', 'room', 'chroma:document') order by 1, 2, 3")
+                          "on m.id = e.id order by 1, 2, 3")
         for name, group in itertools.groupby(rows, key=lambda r: r[:2]):
             out["/".join(name)] = hashlib.sha256(repr([r[2:] for r in group]).encode()).hexdigest()
     return out

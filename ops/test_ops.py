@@ -1741,6 +1741,9 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
         self.assertIn("inzwischen auf 2", why)
         self.assertEqual([c for c in self.cluster.changes if "-n argocd" not in c], [])       # only the pause and its end
         self.assertIsNone(self.cluster.pause)
+        ok, why = self.restore(version="1", on={'"op": "add"': new_image})              # while waiting for the pods to end
+        self.assertEqual((ok, "inzwischen auf 2" in why, self.cluster.replicas, self.cluster.pause), (False, True, 1, None))
+        self.assertFalse([c for c in self.cluster.changes if " run " in c])              # no helper pod, the file is untouched
         self.assertFalse(self.restore(version="0.9")[0])     # never was on the expected version
         self.assertTrue(self.restore(version="1")[0])
 

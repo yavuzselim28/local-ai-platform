@@ -391,11 +391,11 @@ class TestSopsSetup(unittest.TestCase):
         for name, body in (("sops", ""), ("pbcopy", "cat >/dev/null"), ("pbpaste", ""), ("gpgconf", ""),
                            ("gpg", 'case "$*" in *--list-keys*) [ -n "$GNUPGHOME" ] && echo fpr:::::::::NEW;; *--import*|*--show-keys*) cat >/dev/null;; esac; exit 0'),
                            ("kubectl", f'case "$*" in *"get secret"*"-o name"*) {secret};; *"get secret"*) {data or "exit 0"};;'
-                                       f' *"create secret"*) {create};; esac')):
+                                       f' *"create -f -"*) {create};; esac')):
             (self.bin / name).write_text(STUB + body + "\n")
             (self.bin / name).chmod(0o755)
         p, calls = self.script("sops-setup.sh")
-        return p, [c for c in calls if "create secret" in c or " apply " in c or "--import" in c or c.startswith("pbcopy")]
+        return p, [c for c in calls if "create -f -" in c or " apply " in c or "--import" in c or c.startswith("pbcopy")]
 
     def test_unclear_state_changes_nothing(self):
         for name, args in (("network", ("exit 1",)), ("unreadable", ("echo secret/sops-gpg", "exit 1")),
@@ -406,31 +406,46 @@ class TestSopsSetup(unittest.TestCase):
                 self.assertNotEqual(p.returncode, 0)
                 self.assertEqual(writes, [], p.stderr)
 
+    def from_clipboard(self, present=True, cluster_key="", exec_="echo ok", write="exit 0"):
+        """→ (process, what was written in which way). write: shell code that decides about writing attempt $n."""
+        self.setUp()
+        self.with_remote()
+        self.calls.write_text("")
+        stored = self.root / "stored"
+        stored.touch()
+        for name, body in (
+                ("sops", ""), ("pbcopy", "cat >/dev/null"),
+                ("pbpaste", 'if [ -e "$CALLS.read" ]; then echo swapped; else touch "$CALLS.read"; echo "BEGIN PGP PRIVATE KEY BLOCK good"; fi'),
+                ("gpg", 'case "$*" in *--list-keys*) echo fpr:::::::::GOOD;; *--show-keys*) k=$(cat); case "$k" in *good*) echo fpr:::::::::GOOD;;'
+                        f' old) [ -z "{cluster_key}" ] || echo fpr:::::::::{cluster_key};; esac;; esac; exit 0'),
+                # "old" is what the cluster has; b2xk is its base64
+                ("kubectl", f'case "$*" in *"-o name"*) {"echo secret/sops-gpg" if present else "exit 0"};; *"get secret"*) printf b2xk;; *" exec "*) {exec_};;'
+                            ' *"create secret"*|*"label --local"*) cat;; *" label "*) exit 0;;'
+                            f' *"apply -f -"*|*"create -f -"*) k=$(cat); echo x >> "$CALLS.n"; n=$(grep -c x "$CALLS.n"); case "$*" in *apply*) h=apply;; *) h=create;; esac;'
+                            f' echo "$h $k" >> {stored}; {write};; esac')):
+            (self.bin / name).write_text(STUB + body + "\n")
+            (self.bin / name).chmod(0o755)
+        p, _ = self.script("sops-setup.sh")
+        return p, stored.read_text().splitlines()
+
     def test_key_from_the_clipboard(self):
         """What is checked is what gets stored, and a key that does not decrypt gives way to the one before."""
-        old = "b2xk"                                        # base64 of "old"
-        for decrypts in (True, False):
-            with self.subTest(decrypts=decrypts):
-                self.setUp()
-                self.with_remote()
-                self.calls.write_text("")
-                stored = self.root / "stored"
-                for name, body in (
-                        ("sops", ""), ("pbcopy", "cat >/dev/null"),
-                        ("pbpaste", 'if [ -e "$CALLS.read" ]; then echo swapped; else touch "$CALLS.read"; echo "BEGIN PGP PRIVATE KEY BLOCK good"; fi'),
-                        ("gpg", 'case "$*" in *--list-keys*) echo fpr:::::::::GOOD;; *--show-keys*) grep -q good && echo fpr:::::::::GOOD;; esac; exit 0'),
-                        ("kubectl", f'case "$*" in *"-o name"*) echo secret/sops-gpg;; *"get secret"*) printf {old};; *" exec "*) {"echo ok" if decrypts else "exit 1"};;'
-                                    f' *"create secret"*) cat >> {stored}; echo >> {stored};; *" apply -f -"*) cat >/dev/null;; esac')):
-                    (self.bin / name).write_text(STUB + body + "\n")
-                    (self.bin / name).chmod(0o755)
-                p, _ = self.script("sops-setup.sh")
-                self.assertEqual(p.returncode == 0, decrypts, p.stderr)
-                self.assertEqual([s for s in stored.read_text().splitlines() if s],
-                                 ["BEGIN PGP PRIVATE KEY BLOCK good"] + ([] if decrypts else ["old"]))
+        new, old = "BEGIN PGP PRIVATE KEY BLOCK good", "old"
+        for args, ok, written, said in (
+                ({}, True, [f"apply {new}"], ""),
+                ({"present": False}, True, [f"create {new}"], ""),                       # never over one that appeared meanwhile
+                ({"exec_": "exit 1"}, False, [f"apply {new}", f"apply {old}"], "ist zurück"),
+                ({"write": "exit $((n == 1))"}, False, [f"apply {new}", f"apply {old}"], "ist zurück"),
+                ({"exec_": "exit 1", "write": "exit $((n == 2))"}, False, [f"apply {new}", f"apply {old}"], "NICHT zurückspielen"),
+                ({"cluster_key": "OTHER"}, False, [], "anderer gültiger Schlüssel")):
+            with self.subTest(args):
+                p, stored = self.from_clipboard(**args)
+                self.assertEqual((p.returncode == 0, stored), (ok, written), p.stderr)
+                self.assertIn(said, p.stderr)
 
     def test_first_setup_creates_and_never_replaces(self):
         p, writes = self.sops_setup("exit 0")
-        self.assertTrue([w for w in writes if "create secret" in w and "dry-run" not in w], p.stderr)
+        self.assertTrue([w for w in writes if "create -f -" in w], p.stderr)
         self.assertTrue([w for w in writes if "--import" in w])
         self.setUp()
         p, writes = self.sops_setup("exit 0", create="exit 1")         # somebody else was faster

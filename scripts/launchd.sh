@@ -42,6 +42,10 @@ launchd_load() {   # PLIST LABEL — bootout returns before the old job is gone,
 
 launchd_restore() {   # DIR NAME — the plists saved in DIR are in place and loaded again, nothing else of this job is
   local prefix rc=0
+  for prefix in "$LAUNCHD_PREFIX" "$LAUNCHD_OLD_PREFIX"; do      # the new job can be registered although nobody confirmed it
+    launchctl bootout "gui/$(id -u)/$prefix.$2" 2>/dev/null || true
+    launchd_gone "$prefix.$2" || rc=1
+  done
   for prefix in "$LAUNCHD_PREFIX" "$LAUNCHD_OLD_PREFIX"; do
     if [ -f "$1/$prefix" ]; then
       { cp "$1/$prefix" "$LAUNCHD_DIR/$prefix.$2.plist" && chmod 644 "$LAUNCHD_DIR/$prefix.$2.plist"; } || { rc=1; continue; }

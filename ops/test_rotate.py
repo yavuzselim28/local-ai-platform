@@ -268,6 +268,15 @@ class TestInterrupted(RotationTest):
         self.assertEqual(self.key_file.read(), [NEW, OLD])
 
 
+    def test_way_back_of_the_second_try_keeps_all_keys(self):
+        """git goes back to NEW, Open WebUI to OLD: the gateway has to accept both."""
+        self.key_file.write([NEW, OLD])
+        self.webui.ocr, self.webui.chat = NEW, False
+        self.assertFalse(self.rotator(new_key=lambda: "c" * 64).run_if_due())
+        self.assertEqual((self.key_file.read(), self.reverted), ([NEW, OLD], ["c0ffee1234567"]))
+        self.assertLessEqual({self.webui.key, self.webui.ocr}, {NEW, OLD})
+
+
 class TestSharedKey(RotationTest):
     """Another cluster uses the same key; its Open WebUI cannot be switched from here."""
     def test_never_automatic(self):

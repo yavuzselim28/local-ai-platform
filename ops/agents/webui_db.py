@@ -372,12 +372,16 @@ def _exchange(path: Path, paused: str, replicas: int, image: str, undo: _Undo, v
             return False, f"ArgoCD nicht pausiert: {out[-150:]}"
         undo.add(*unpause)
         time.sleep(3)   # let a sync that is already running finish its apply
-    try:                # it may have brought another version after the caller looked
-        now = _deployment()[1]
-    except RuntimeError as e:
-        return False, str(e)
-    if now != image or (version and _tag(now) != version):
-        return False, f"Open WebUI steht inzwischen auf {_tag(now)}, erwartet war {version or _tag(image)}"
+
+    def other_version() -> str:
+        try:
+            now = _deployment()[1]
+        except RuntimeError as e:
+            return str(e)
+        return (f"Open WebUI steht inzwischen auf {_tag(now)}, erwartet war {version or _tag(image)}"
+                if now != image or (version and _tag(now) != version) else "")
+    if why := other_version():      # that sync may have brought another version after the caller looked
+        return False, why
     if replicas:
         # A timeout can hide that it was applied after all, so whether there is something to take back is read then
         undo.add(STOPPED, _patch(WEBUI_NS, "deployment", ("test", _note(STOPPED_BY), me), ("test", "/spec/replicas", 0),
@@ -389,6 +393,8 @@ def _exchange(path: Path, paused: str, replicas: int, image: str, undo: _Undo, v
             return False, f"Open WebUI ließ sich nicht stoppen: {out[-150:]}"
     if not _wait(lambda: not _pods(), 120):
         return False, "Open WebUI ließ sich nicht stoppen: nach 120 s laufen noch Pods"
+    if why := other_version():      # changed during that wait: it would migrate the file that was just put back
+        return False, why
     return _swap(path, image, undo)
 
 

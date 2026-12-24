@@ -72,16 +72,17 @@ class TestPurge(unittest.TestCase):
         self.old, self.calls = memory_cli.snapshot(self.palace), []
 
     def write(self, folder, change=lambda rows: None):
-        rows = {f"d{i}": ["chats" if i % 2 else "chats-other", f"text {i}"] for i in range(20)}
+        rows = {f"d{i}": ["chats" if i % 2 else "chats-other", f"text {i}", "2026-12-01", i] for i in range(20)}
         change(rows)
         folder.mkdir()
         with contextlib.closing(sqlite3.connect(folder / "chroma.sqlite3")) as c:
             c.executescript("create table collections(id, name); create table segments(id, collection); insert into collections values (1, 'x');"
                             "insert into segments values (1, 1); create table embeddings(id, segment_id, embedding_id);"
-                            "create table embedding_metadata(id, key, string_value);")
-            for n, (i, (wing, text)) in enumerate(rows.items()):
+                            "create table embedding_metadata(id, key, string_value, int_value, float_value, bool_value);")
+            for n, (i, (wing, text, filed, chunk)) in enumerate(rows.items()):
                 c.execute("insert into embeddings values (?, 1, ?)", (n, i))
-                c.executemany("insert into embedding_metadata values (?, ?, ?)", [(n, "wing", wing), (n, "chroma:document", text), (n, "x", str(n))])
+                c.executemany("insert into embedding_metadata values (?, ?, ?, ?, null, null)", [(n, "wing", wing, None), (n, "chroma:document", text, None),
+                                                                                                      (n, "filed_at", filed, None), (n, "chunk_index", None, chunk)])
             c.commit()
 
     def purge(self, new=lambda rows: None, error=None, gone=113, starts=True):
@@ -116,8 +117,10 @@ class TestPurge(unittest.TestCase):
         self.assertEqual(memory_cli.snapshot(self.palace), self.old)
 
     def test_loss_and_changes_in_any_area(self):
-        for name, change in (("lost", lambda r: r.pop("d0")), ("changed", lambda r: r.update(d0=["chats-other", "x"])),
-                             ("moved", lambda r: r.update(d0=["chats", "text 0"])), ("added", lambda r: r.update(new=["chats", "x"]))):
+        for name, change in (("lost", lambda r: r.pop("d0")), ("changed", lambda r: r.update(d0=["chats-other", "x", "2026-12-01", 0])),
+                             ("date lost", lambda r: r.update(d0=["chats-other", "text 0", None, 0])),
+                             ("number changed", lambda r: r.update(d0=["chats-other", "text 0", "2026-12-01", 7])),
+                             ("moved", lambda r: r.update(d0=["chats", "text 0", "2026-12-01", 0])), ("added", lambda r: r.update(new=["chats", "x", None, 1]))):
             with self.subTest(name):
                 self.setUp()
                 self.assertFalse(self.purge(change))

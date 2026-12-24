@@ -23,7 +23,7 @@ TAG = re.compile(r"refs/tags/v\d+\.\d+\.\d+")
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 CRITICAL = ("ops/agents/", "ops/lib.py", "ops/ops.py", "scripts/git-hooks/", "scripts/gateway/auth.py",
             "scripts/settings.py", "scripts/sops", "scripts/update", "secrets/", "argocd/", "charts/", "k8s/",
-            "terraform/", ".github/", ".codex/", "setup-mac.sh", "versions.json",
+            "terraform/", ".sops.yaml", ".github/", ".codex/", "setup-mac.sh", "versions.json",
             # choose the cluster, stop processes, decide what is checked
             "scripts/cluster.sh", "scripts/free_ports.py", "scripts/start.sh", "scripts/ai-start.sh", "scripts/start_lock.sh",
             "scripts/ai-qwen",
