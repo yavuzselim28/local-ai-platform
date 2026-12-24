@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config
 from .auth import KeyRing
-from .coder import OnDemandModel
+from .coder import OnDemandModel, make_rivals
 from .guard import (CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop, first_token_kind,
                     reasoning_delta)
 from .memory import WING, BlockStore, MemoryClient, memory_wing
@@ -130,11 +130,16 @@ class Handler(BaseHTTPRequestHandler):
         held = self.app.manager(target)   # on-demand model (Coder/Vision): keeps it loaded during the request
         if held:
             held.begin()           # BEFORE ensure_up: otherwise the idle watchdog could unload the model in between
-            held.ensure_up()
-        try:
+        try:                       # directly after begin(): whatever fails below, end() follows
+            if held:
+                try:
+                    held.ensure_up()
+                except Exception:  # e.g. the server program is missing: go on as if it were offline
+                    log.exception("❌ %s: Start fehlgeschlagen", target)
             target = self._available_target(target)
             if target is None:
-                msg = ("Bild-Modell (qwen-vision) startet nicht — Log: ~/Library/Logs/mlxvlm-vision.log"
+                msg = ("Bild-Modell (qwen-vision) nicht verfügbar: Start fehlgeschlagen, oder der Coder rechnet "
+                       "noch und braucht den Speicher — Log: ~/Library/Logs/mlxvlm-vision.log"
                        if wanted == "vision" else "Weder Daily noch Coder laufen — ai-qwen-mlx starten")
                 return self.send_json(503, {"error": {"message": msg}})
             if held and target != wanted:
@@ -343,10 +348,25 @@ class Handler(BaseHTTPRequestHandler):
             result["think_capped"] = True
             conn.close()   # stop the first generation
             conn, resp = _post(target, after_think_cut(body, reasoning))
+            if resp.status != 200:   # the client already has 200 and part of the stream: end it readably
+                self._second_request_failed(target, resp, body["model"], content, result)
+                return conn, content
             more, result["loop_guard"] = self._relay_stream(resp, target, body["model"], result, t0)
             content += more
         result.pop("reasoning", None)
         return conn, content
+
+    def _second_request_failed(self, target: str, resp, model: str, content: str, result: dict) -> None:
+        """result["error"] keeps the exchange out of the memory and shows it in the statistics."""
+        raw = resp.read()
+        dead = target == "daily" and is_dead_reply(resp.status, raw)
+        result["error"] = "daily_dead" if dead else f"HTTP {resp.status} nach Denk-Budget"
+        log.error("Fehler bei %s nach dem Denk-Budget: HTTP %d %s", target, resp.status, raw[:200])
+        if dead and self.app.watchdog:
+            self.app.watchdog.report_dead()
+        note = FRIENDLY if dead else f"{target} konnte nach dem Nachdenken nicht antworten (HTTP {resp.status}). Bitte noch einmal senden."
+        self.wfile.write(closing_events(content, model, f"\n\n> ⚠️ *{note}*"))
+        self.wfile.flush()
 
     def _fail(self, target: str, e: OSError, result: dict, headers_sent: bool, stream: bool, content: str,
               model: str) -> None:
@@ -473,7 +493,8 @@ def build_app() -> App:
             return subprocess.Popen(config.server_cmd(config.CODER), stdout=open(config.CODER_LOG, "a"),
                                     stderr=subprocess.STDOUT, start_new_session=True)
         app.coder = OnDemandModel(start_process=start_coder, is_up=lambda: is_up(config.CODER.port),
-                                 idle_seconds=config.coder_idle_minutes() * 60, on_event=stats.write)
+                                 idle_seconds=config.coder_idle_minutes() * 60, on_event=stats.write,
+                                 rival_wait=config.rival_wait_s())
         app.coder.start_watchdog()
     if config.vision_on_demand():
         def start_vision():
@@ -482,10 +503,10 @@ def build_app() -> App:
                                     stderr=subprocess.STDOUT, start_new_session=True, env=env)
         app.vision = OnDemandModel(start_process=start_vision, is_up=lambda: target_up("vision"),
                                    idle_seconds=config.vision_idle_minutes() * 60, on_event=stats.write,
-                                   start_timeout=180, label="Vision", event="vision")
+                                   start_timeout=180, label="Vision", event="vision", rival_wait=config.rival_wait_s())
         app.vision.start_watchdog()
     if app.coder and app.vision and config.one_on_demand():
-        app.coder.rivals, app.vision.rivals = [app.vision], [app.coder]
+        make_rivals(app.coder, app.vision)
     return app
 
 

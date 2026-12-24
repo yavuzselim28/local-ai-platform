@@ -7,11 +7,12 @@
 Nach jeder Änderung am Paket scripts/gateway/ oder einem `pipx upgrade mlx-lm` ausführen (Alias: ai-test).
 Nur Standardbibliothek (unittest).
 """
-import json, os, socket, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
+import dataclasses, json, os, socket, subprocess, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gateway import config                                         # noqa: E402
-from gateway.coder import CoderManager                             # noqa: E402
+from gateway.coder import CoderManager, make_rivals                # noqa: E402
 from gateway.guard import closing_events, content_delta, detect_loop  # noqa: E402
 from gateway.memory import (MAX_CHAT_MEMORY_CHARS, MAX_DISTANCE, MEMORY_FOOTER, MEMORY_HEADER,  # noqa: E402
                             OFF_HEADER, WING, BlockStore, Memory, MemoryClient, format_block, is_background_task,
@@ -319,20 +320,43 @@ class FakeClock:
 
 
 class TestRivals(unittest.TestCase):
-    """Coder and Vision never stay loaded together (Daily + both do not fit into 64GB)."""
-    def make(self, label):
+    """Coder and Vision are never loaded together (Daily + both do not fit into 64GB)."""
+    WAIT = 0.3      # limit for waiting on a busy rival; tests that must not reach it use a longer one
+
+    def make(self, label, wait):
         procs = []
 
         def start():
             procs.append(FakeProc())
+            self.both_loaded = self.both_loaded or all(m._proc and m._proc.alive for m in self.models if m.label != label)
             return procs[-1]
         m = CoderManager(start_process=start, is_up=lambda: bool(procs) and procs[-1].alive, idle_seconds=600,
-                         clock=FakeClock(), start_timeout=5, poll_interval=0, label=label, event=label.lower())
+                         clock=FakeClock(), start_timeout=5, poll_interval=0, label=label, event=label.lower(),
+                         rival_wait=wait)
         return m, procs
 
     def setUp(self):
-        (self.coder, self.cp), (self.vision, self.vp) = self.make("Coder"), self.make("Vision")
-        self.coder.rivals, self.vision.rivals = [self.vision], [self.coder]
+        self.pair()
+
+    def pair(self, wait=WAIT):
+        self.models, self.both_loaded = [], False
+        (self.coder, self.cp), (self.vision, self.vp) = self.make("Coder", wait), self.make("Vision", wait)
+        self.models = [self.coder, self.vision]
+        make_rivals(self.coder, self.vision)
+
+    def in_background(self, m):
+        """A request for m in its own thread; returns (thread, results)."""
+        results = []
+
+        def request():
+            m.begin()
+            try:
+                results.append(m.ensure_up())
+            finally:
+                m.end()
+        t = threading.Thread(target=request, daemon=True)
+        t.start()
+        return t, results
 
     def test_idle_rival_is_stopped_before_start(self):
         self.coder.ensure_up()
@@ -342,25 +366,64 @@ class TestRivals(unittest.TestCase):
         self.coder.ensure_up()          # and back again
         self.assertFalse(self.vp[0].alive)
         self.assertEqual(len(self.cp), 2)
+        self.assertFalse(self.both_loaded)
 
-    def test_busy_rival_finishes_its_request_first(self):
+    def test_waits_for_the_running_request_of_the_rival(self):
+        self.pair(wait=10)
         self.coder.begin()
         self.coder.ensure_up()
-        self.vision.ensure_up()
-        self.assertTrue(self.cp[0].alive, "laufende Coder-Anfrage darf nicht abgebrochen werden")
+        t, results = self.in_background(self.vision)
+        time.sleep(0.1)
+        self.assertEqual((self.cp[0].alive, self.vp), (True, []), "Vision darf neben dem rechnenden Coder nicht starten")
         self.coder.end()
-        self.assertFalse(self.cp[0].alive)
+        t.join(5)
+        self.assertEqual((results, self.cp[0].alive, len(self.vp)), ([True], False, 1))
+        self.assertFalse(self.both_loaded)
 
-    def test_pending_eviction_is_cancelled_when_needed_again(self):
+    def test_waiting_is_limited_and_starts_nothing(self):
         self.coder.begin()
         self.coder.ensure_up()
-        self.vision.ensure_up()
-        self.coder.begin()              # second coder request arrives while the first is still running
-        self.coder.ensure_up()          # stops the idle vision and clears the coder's pending eviction
-        self.assertFalse(self.vp[0].alive)
+        self.vision.begin()
+        t0 = time.monotonic()
+        with self.assertLogs("gateway.coder", "WARNING"):
+            self.assertFalse(self.vision.ensure_up())
+        self.assertLess(time.monotonic() - t0, 3)
+        self.vision.end()
+        self.assertEqual((self.cp[0].alive, self.vp), (True, []))
         self.coder.end()
+        self.assertTrue(self.vision.ensure_up())        # and nothing stays blocked afterwards
+
+    def test_loaded_model_keeps_serving_while_the_rival_waits(self):
+        self.pair(wait=10)
+        self.coder.begin()
+        self.coder.ensure_up()
+        t, results = self.in_background(self.vision)
+        time.sleep(0.05)
+        self.coder.begin()                               # second coder request while vision is waiting
+        self.assertTrue(self.coder.ensure_up())
         self.coder.end()
         self.assertTrue(self.cp[0].alive)
+        self.coder.end()
+        t.join(5)
+        self.assertEqual((results, len(self.cp)), ([True], 1))
+
+    def test_overlapping_requests_never_load_both_and_never_deadlock(self):
+        self.pair(wait=20)
+        running = [self.in_background(m) for _ in range(15) for m in self.models]
+        for t, _ in running:
+            t.join(20)
+        self.assertEqual([r for _, r in running], [[True]] * 30)
+        self.assertFalse(self.both_loaded)
+
+    def test_failed_start_releases_the_memory(self):
+        def broken():
+            raise FileNotFoundError("mlx_vlm.server")
+        self.vision._start_process = broken
+        self.vision.begin()
+        with self.assertRaises(FileNotFoundError):
+            self.vision.ensure_up()
+        self.vision.end()
+        self.assertTrue(self.coder.ensure_up())
 
     def test_external_rival_is_never_stopped(self):
         ext = FakeProc()
@@ -535,6 +598,7 @@ class FakeThinker:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         fake = self
         self.bodies = []
+        self.fail_direct = None      # (status, body): answer to requests without thinking
 
         class H(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.0"
@@ -548,6 +612,9 @@ class FakeThinker:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.bodies.append(body)
+                if fake.fail_direct and (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False:
+                    self.send_response(fake.fail_direct[0]); self.end_headers(); self.wfile.write(fake.fail_direct[1])
+                    return
                 self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
                 ev = lambda d: ("data: " + json.dumps({"choices": [{"delta": d}]}) + "\n\n").encode()
                 try:
@@ -576,8 +643,6 @@ class FakeThinker:
 
 class TestThinkBudget(unittest.TestCase):
     def setUp(self):
-        import dataclasses
-        from unittest import mock
         from gateway.server import App, GatewayServer
         self.fake = FakeThinker()
         self.tmp = tempfile.TemporaryDirectory()
@@ -592,12 +657,11 @@ class TestThinkBudget(unittest.TestCase):
     def tearDown(self):
         self.gateway.shutdown(); self.gateway.server_close(); self.fake.close(); self.tmp.cleanup()
 
-    def chat(self, model, question="Eine Frage zum Nachdenken?"):
-        import urllib.request
+    def chat(self, model, question="Eine Frage zum Nachdenken?", memory="off"):
         req = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/chat/completions",
                                      json.dumps({"model": model, "stream": True, "messages": [
                                          {"role": "user", "content": question}]}).encode(),
-                                     {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
+                                     {"Content-Type": "application/json", "X-Qwen-Memory": memory})
         t0 = time.time()
         text = urllib.request.urlopen(req, timeout=10).read().decode()
         with open(self.stats) as f:
@@ -617,6 +681,59 @@ class TestThinkBudget(unittest.TestCase):
         self.assertTrue(row["think_capped"])
         self.assertNotIn("reasoning", row)                       # reasoning text doesn't end up in the statistics
         self.assertIsNotNone(row["answer_s"])
+
+    def test_second_request_fails_after_the_budget(self):
+        """HTTP 500 after the thinking was cut: the open stream ends readably, nothing counts as a good answer."""
+        self.fake.fail_direct = (500, b'{"error": "out of memory"}')
+        with self.assertLogs("gateway.server", "ERROR"):
+            text, took, row = self.chat("qwen-auto")
+        self.assertIn("Gedanke 0", text)
+        self.assertIn("HTTP 500", text)                          # visible for the user, as a normal message …
+        self.assertNotIn("out of memory", text)                  # … not the raw JSON in the middle of the stream
+        self.assertTrue(text.endswith("data: [DONE]\n\n"))
+        self.assertIn("HTTP 500", row["error"])
+        self.assertFalse(row["memory_saved"])
+
+    def test_failed_second_request_is_not_remembered(self):
+        saved = []
+
+        class Memory:
+            enrich = staticmethod(lambda msgs, wing: (msgs, 0))
+            remember = staticmethod(lambda *a: saved.append(a) or True)
+        self.gateway.app.memory = Memory()
+        self.fake.fail_direct = (500, b"{}")
+        with self.assertLogs("gateway.server", "ERROR"):
+            self.chat("qwen-auto", memory="on")
+        self.assertEqual(saved, [])
+        self.fake.fail_direct = None
+        self.chat("qwen-auto", memory="on")
+        self.assertEqual(len(saved), 1)
+
+    def test_daily_dies_during_the_second_request(self):
+        from gateway.watchdog import DailyWatchdog
+        kills = []
+        self.gateway.app.watchdog = DailyWatchdog(0, kill=lambda: kills.append(1))
+        self.fake.fail_direct = (404, b'{"error": "generation thread died"}')
+        with self.assertLogs("gateway", "ERROR"):
+            text, took, row = self.chat("qwen-auto")
+        self.assertIn("neu gestartet", text)
+        self.assertEqual((kills, row["error"]), ([1], "daily_dead"))
+
+    def test_crashing_model_start_is_answered_and_released(self):
+        """ensure_up() raises (e.g. program missing): coder falls back to Daily, an image gets a 503, no counter leaks."""
+        def broken():
+            raise FileNotFoundError("mlx_lm.server")
+        app = self.gateway.app
+        app.coder = CoderManager(start_process=broken, is_up=lambda: False, idle_seconds=60, label="Coder")
+        app.vision = CoderManager(start_process=broken, is_up=lambda: False, idle_seconds=60, label="Vision")
+        dead = {n: dataclasses.replace(config.TARGETS[n], port=1) for n in ("coder", "vision")}   # nothing listens there
+        with mock.patch.dict(config.TARGETS, dead), self.assertLogs("gateway.server", "ERROR"):
+            text, took, row = self.chat("qwen-coder")
+            self.assertEqual((row["target"], app.coder._active), ("daily", 0))
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.chat("qwen-vision", img_msg()["content"])
+            ctx.exception.close()
+        self.assertEqual((ctx.exception.code, app.vision._active), (503, 0))
 
     def test_triage_easy_question_answers_without_thinking(self):
         os.environ["QWEN_AUTO_TRIAGE"] = "1"   # off by default in this class — explicitly on here

@@ -181,6 +181,15 @@ def one_on_demand() -> bool:
     return os.environ.get("QWEN_ONE_ON_DEMAND", "1") == "1"
 
 
+def rival_wait_s() -> float:
+    """QWEN_RIVAL_WAIT_S (default 180): how long Coder or Vision waits for the other one to finish its running requests
+    before giving up (coder → Daily answers instead, image → error message)."""
+    try:
+        return float(os.environ.get("QWEN_RIVAL_WAIT_S", "180"))
+    except ValueError:
+        return 180.0
+
+
 def server_cmd(m: ModelConfig) -> list[str]:
     """Start command for this model's server (mlx_lm.server, or mlx_vlm.server for images)."""
     if m.name == "vision":
