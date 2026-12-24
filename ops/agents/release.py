@@ -159,6 +159,8 @@ class ReleaseSync:
             rc, out = git("-c", "advice.detachedHead=false", "checkout", "--quiet", tag)
             if rc != 0:
                 return self.r.add(NAME, "Repo", FAIL, f"git checkout {tag} fehlgeschlagen: {out[-150:]}")
+            switched = True
+        if switched:   # also when the checkout already was on that commit
             log_change(NAME, previous, tag, "auto", "ok", "Skripte und Gateway: aktiv nach dem nächsten ai start")
         save_state(STATE, {})
         self.r.add(NAME, "Version", OK, f"auf {tag}")

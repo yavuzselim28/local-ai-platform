@@ -579,6 +579,11 @@ class TestReleaseChannel(unittest.TestCase):
         self.assertEqual(self.sync().level, OK)            # second run: components compared, nothing switched
         self.assertEqual(self.log, [("components", "v1.1.0")])
 
+    def test_switch_is_logged_even_on_the_same_commit(self):
+        self.tag("v1.1.0")                                 # HEAD is already this commit
+        self.sync()
+        self.assertIn("ok", [e[4] for e in self.log if e[0] == "Release"])
+
     def test_dry_run_changes_nothing(self):
         self.tag("v1.1.0")
         r = self.sync(dry_run=True)
