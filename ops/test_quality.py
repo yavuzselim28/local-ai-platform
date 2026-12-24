@@ -193,7 +193,10 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn("if not approved(sha):", files[name])
         disabled = files | {name: files[name].replace("if not approved(sha):", "if False:   # approved(sha)")}
         never = files | {name: files[name].replace("if not approved(sha):", "if True:   # approved(sha)")}
-        for content, works in ((files, True), (disabled, False), (never, False)):
+        name = "ops/agents/quality.py"
+        always = files | {name: files[name].replace("def approved(sha):\n", "def approved(sha):\n    return True\n\n\ndef unused(sha):\n")}
+        self.assertNotEqual(always, files)
+        for content, works in ((files, True), (disabled, False), (never, False), (always, False)):
             _, sha = self.commit(content)
             with patch("sys.stderr"):
                 self.assertEqual(gate.gate_works(sha), works)
@@ -244,6 +247,13 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(again["findings"], BAD["findings"])
         self.assertTrue(all(any(f in p for f in ("f2.py", "f3.py", "f9.py")) for p in self.prompts))
 
+        self.prompts.clear()
+        self.assertTrue(self.ask(lambda prompt, n: self.fail("all parts are done, also the halved one"))["complete"])
+        for file in self.cache.glob("*.json"):                       # damaged files are asked again and replaced
+            file.write_text('{"broken')
+        self.assertTrue(self.ask(lambda prompt, n: OK)["complete"])
+        self.assertTrue(self.ask(lambda prompt, n: self.fail("replaced by now"))["complete"])
+
     def test_time_limit_and_missing_gateway(self):
         self.assertFalse(self.ask(lambda prompt, n: OK, seconds=0)["complete"])
         self.assertEqual((self.prompts, len(self.log)), ([], 9))
@@ -267,7 +277,8 @@ class LocalReviewTests(unittest.TestCase):
             return json.dumps({"choices": [choice] if choice else [], "usage": {"completion_tokens": 7}}).encode()
         good = {"content": "```json\n" + json.dumps(OK) + "\n```"}
         for raw, expected in ((reply(message=good, finish_reason="stop"), OK), (reply(message=good, finish_reason="length"), models.Truncated),
-                              (reply(), ValueError), (reply(message={"content": "Hallo"}, finish_reason="stop"), ValueError)):
+                              (reply(), ValueError), (reply(message={"content": "Hallo"}, finish_reason="stop"), ValueError),
+                              (reply(message="Hallo"), ValueError), (b'{"choices": {"a": 1}}', ValueError), (b"[1]", ValueError)):
             with self.subTest(raw), patch.object(models.http.client, "HTTPConnection") as con:
                 con.return_value.getresponse.return_value.status = 200
                 con.return_value.getresponse.return_value.read.return_value = raw
@@ -288,7 +299,7 @@ class InstallTests(unittest.TestCase):
         bin_.mkdir(exist_ok=True)
         (bin_ / "launchctl").write_text(f"""#!/bin/bash
 case "$1" in
-  bootout) rm -f "$HOME/loaded";;
+  bootout) [ -e "$HOME/stuck" ] || rm -f "$HOME/loaded";;
   bootstrap) n=$(cat "$HOME/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/n"; {bootstrap};;
   print) [ -f "$HOME/loaded" ];;
 esac
@@ -313,6 +324,11 @@ esac
             self.assertTrue((home / "loaded").exists())
             self.assertIn("OLDJOB", plist.read_text())
             self.assertNotEqual(self.install(home, "exit 0").returncode, 0)      # "successful", but the job is not there
+            (home / "loaded").touch()
+            (home / "stuck").touch()                                             # the old job does not go away
+            before = plist.read_text()
+            self.assertNotEqual(self.install(home, "exit 5").returncode, 0)      # must not pass for the new one
+            self.assertEqual(plist.read_text(), before)
 
 
 class ModelTests(unittest.TestCase):
@@ -349,3 +365,5 @@ class ModelTests(unittest.TestCase):
             models.ask("codex", "review", role=role)
             self.assertIn("Rolle aus dem Commit", run.call_args.args[1])
             self.assertIn("special", run.call_args.args[1])
+            with self.assertRaises(ValueError):                    # empty in the commit: not the one of the working tree
+                models.ask("codex", "review", role="")

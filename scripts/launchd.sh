@@ -11,10 +11,20 @@ launchd_render() {   # TEMPLATE [NAME] → plist on stdout; NAME defaults to the
   sed -e "s|@NAME@|$name|g" -e "s|@REPO@|$LAUNCHD_REPO|g" -e "s|@HOME@|$HOME|g" "$1"
 }
 
+launchd_gone() {   # LABEL — bootout returns before the job is gone; still listed it would pass for the new one
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    launchctl print "gui/$(id -u)/$1" >/dev/null 2>&1 || return 0
+    sleep 1
+  done
+  return 1
+}
+
 launchd_remove() {   # NAME — both the current and the old label; fine if neither is installed
   local prefix
   for prefix in "$LAUNCHD_PREFIX" "$LAUNCHD_OLD_PREFIX"; do
     launchctl bootout "gui/$(id -u)/$prefix.$1" 2>/dev/null || true
+    launchd_gone "$prefix.$1" || { echo "✗ $prefix.$1: launchd does not let go of the job" >&2; return 1; }
     rm -f "$LAUNCHD_DIR/$prefix.$1.plist"
   done
 }
@@ -40,7 +50,7 @@ launchd_install() {   # NAME TEMPLATE [HH:MM] — the time replaces the one in t
   fi
   plutil -lint -s "$tmp" || { rm -f "$tmp"; echo "✗ $1: invalid plist" >&2; return 1; }   # before touching the old one
   if [ -f "$dest" ]; then old="$(mktemp)"; cp "$dest" "$old"; fi
-  launchd_remove "$1"
+  launchd_remove "$1" || { rm -f "$tmp" "$old"; return 1; }   # nothing replaced, the old job goes on
   mv "$tmp" "$dest"; chmod 644 "$dest"
   if launchd_load "$dest" "$label"; then rm -f "$old"; return 0; fi
   echo "✗ $1: launchd did not load the job" >&2

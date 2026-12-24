@@ -29,7 +29,11 @@ PUSH_REVIEW_S, LOCAL_REVIEW_S = 90, 1800     # the push waits for the local revi
 # Runs in the target commit: its release agent has to refuse a release without approval, and to accept it with one
 GATE_PROBE = """import sys, unittest.mock as m
 sys.path.insert(0, 'ops')
-from agents import release
+import pathlib, tempfile
+from agents import quality, release
+quality.STORE = pathlib.Path(tempfile.mkdtemp())
+if quality.approved('a' * 40):
+    sys.exit('approved() accepts a commit without any record')
 sha, tag, calls = 'a' * 40, 'v9.9.9', []
 def git(*a, **k):
     return {'tag': (0, tag), 'rev-parse': (0, sha), 'ls-remote': (0, sha + '\\trefs/tags/' + tag),
