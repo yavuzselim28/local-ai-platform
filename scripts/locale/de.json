@@ -6,6 +6,7 @@
   "review all tracked source files (default Codex)": "alle versionierten Quelldateien prüfen (Standard Codex)",
   "run required checks for HEAD": "Pflichtprüfungen für HEAD ausführen",
   "accept the critical findings for HEAD one by one, with a reason": "kritische Befunde für HEAD einzeln mit Begründung akzeptieren",
+  "show live who is reviewing": "live anzeigen, wer gerade prüft",
   "show latest report and HEAD approval": "letzten Bericht und Freigabe für HEAD anzeigen",
   "Start and use": "Starten und nutzen",
   "Memory and stats": "Gedächtnis und Auswertung",

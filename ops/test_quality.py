@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents import quality as gate, quality_models as models
+from agents import quality as gate, quality_models as models, quality_watch as live
 
 SHA = "a" * 40
 OK = {"summary": "geprüft", "findings": [], "complete": True}
@@ -255,6 +255,66 @@ class QualityTests(unittest.TestCase):
     def test_release_tag_deletion_denied(self):
         with self.assertRaises(ValueError):
             gate.push([f"(delete) {'0'*40} refs/tags/v1.0.0 {SHA}"])
+
+
+class WatchTests(unittest.TestCase):
+    LOG = ["23:58:50 ── Release-Prüfung aaaaaaa", "23:59:30 Offline-Tests laufen …", "00:00:30 Offline-Tests bestanden",
+           "00:00:30 Codex prüft Teil 1 von 1 …", "00:00:44 Codex prüft Teil 1 von 1: fertig nach 14 s, 0 Befunde", "00:00:44 Fertig: nichts Kritisches"]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Path(tmp.name)
+
+    def test_bar_from_the_last_run(self):
+        self.assertEqual(live.usual(self.LOG), {"Offline-Tests": 60, "Codex": 14})
+        self.assertIn("Warte", live.status(self.LOG, 50))
+        self.assertIn("Warte", live.status([], 50))
+        running = [*self.LOG, "00:10:00 ── Release-Prüfung b", "00:10:00 Offline-Tests laufen …"]
+        self.assertEqual(live.status(running, 630), "[" + "█" * 10 + "░" * 10 + "] 30 s, zuletzt 60 s")
+        self.assertIn("█" * 19 + "░]", live.status(running, 900))                 # never shown as done
+        self.assertIn("vermutlich beendet", live.status(running, 600 + live.LOST_S + 1))
+        self.assertEqual(live.status(["00:10:00 Claude prüft Teil 1 von 1 …"], 605), "5 s")
+        aborted = ["10:00:00 Offline-Tests laufen …", "10:00:05 Abgebrochen", "11:00:00 ── Prüfung b", "11:00:01 Offline-Tests bestanden"]
+        self.assertEqual(live.usual(aborted), {})
+
+    def test_watch_starts_with_the_latest_review(self):
+        (self.store / "progress.log").write_text("\n".join(["10:00:00 ── old", *self.LOG]) + "\n")
+        with patch.object(live.time, "sleep", side_effect=KeyboardInterrupt), patch("builtins.print") as out:
+            self.assertEqual(live.watch(self.store), 0)
+        text = "".join(str(c.args[0]) for c in out.call_args_list if c.args)
+        self.assertNotIn("old", text)
+        self.assertIn("nichts Kritisches\a", text)
+
+    def test_one_window_only_and_none_in_a_terminal(self):
+        with patch.object(live.sys, "platform", "darwin"), patch.object(live.sys, "stderr") as err, patch.object(live.subprocess, "run") as run:
+            err.isatty.return_value = True
+            live.open_window(self.store)
+            run.assert_not_called()
+            err.isatty.return_value = False
+            live.open_window(self.store)
+            self.assertEqual(run.call_args.args[0][:3], ["open", "-a", "Terminal"])
+            script = Path(run.call_args.args[0][3])
+            self.assertTrue(os.access(script, os.X_OK) and "--watch" in script.read_text())
+            run.reset_mock()
+            with (self.store / "watch.lock").open("a") as lock:
+                gate.fcntl.flock(lock, gate.fcntl.LOCK_EX)
+                live.open_window(self.store)
+                run.assert_not_called()
+                with patch("builtins.print") as out:
+                    self.assertEqual(live.watch(self.store), 0)
+                self.assertIn("schon", out.call_args.args[0])
+            run.side_effect = OSError
+            live.open_window(self.store)                            # only a display
+
+    def test_release_review_opens_the_window_and_announces_its_end(self):
+        with patch.object(gate, "STORE", self.store), patch.object(gate, "git", return_value=""), patch.object(gate, "resolve", return_value=SHA), \
+                patch.object(live, "open_window") as window, patch.object(live, "announce") as announce, patch.object(gate, "review", return_value=1):
+            self.assertEqual(gate.main(["--release"]), 1)
+            window.assert_called_once_with(self.store)
+            announce.assert_called_once_with(1)
+            gate.main([])
+            self.assertEqual((window.call_count, announce.call_count), (1, 1))
 
 
 class SnapshotTests(unittest.TestCase):

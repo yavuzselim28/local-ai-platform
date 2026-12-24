@@ -321,7 +321,7 @@ def build_parser():
     for name in ("local", "codex", "claude"):
         provider.add_argument("--" + name, dest="provider", action="store_const", const=name)
     mode = p.add_mutually_exclusive_group()
-    for name in ("full", "release", "accept", "status"):
+    for name in ("full", "release", "accept", "status", "watch"):
         mode.add_argument("--" + name, action="store_true")
     mode.add_argument("--pre-push", action="store_true", help=argparse.SUPPRESS)
     return p
@@ -329,8 +329,11 @@ def build_parser():
 
 def main(args=None):
     a = build_parser().parse_args(args)
-    if a.provider and (a.release or a.accept or a.status or a.pre_push):
+    if a.provider and (a.release or a.accept or a.status or a.watch or a.pre_push):
         raise ValueError("Reviewer nur für Einzelprüfungen auswählbar")
+    from agents import quality_watch
+    if a.watch:
+        return quality_watch.watch(STORE)
     sha = resolve("HEAD")
     if a.status:
         print(f"HEAD {sha} · {'freigegeben' if approved(sha) else 'keine Freigabe'}")
@@ -353,7 +356,12 @@ def main(args=None):
             return accept(sha)
         if a.full:
             return review(sha, "full", a.provider)
-        return review(sha, "release" if a.release else "diff", a.provider)
+        if a.release:
+            quality_watch.open_window(STORE)
+            result = review(sha, "release")
+            quality_watch.announce(result)
+            return result
+        return review(sha, "diff", a.provider)
 
 
 if __name__ == "__main__":

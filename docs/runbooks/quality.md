@@ -30,8 +30,9 @@ strict spending cap. The CLI cannot enforce account billing settings. Subscripti
 - `ai quality --full` reviews committed source with Codex. Combine with `--local` or `--claude` to change provider.
   `ops/install-quality.sh` schedules this on Sundays at 14:00 local time. Remove with `ops/install-quality.sh --remove`.
   Check the job with `launchctl print "gui/$(id -u)/local-ai-platform.quality-weekly"`.
-- Every review shows who is at work. To follow one that was started elsewhere:
-  `tail -F ~/"Library/Application Support/local-ai-platform/quality/progress.log"`
+- Every review shows who is at work. `ai quality --watch` follows the reviews of all checkouts, with a bar based on how long each
+  step took last time. A release review that does not run in a terminal opens it in a Terminal window by itself, unless one is open,
+  and a notification tells when it is done. Neither uses a model.
 - `ai quality --status` shows the HEAD approval and the most recent report, which may be for another commit.
   Reports and approvals are local JSON under `~/Library/Application Support/local-ai-platform/quality/`.
   Review exit codes are 0 for pass, 1 for blocking findings or incomplete analysis, and 2 for an execution error.
