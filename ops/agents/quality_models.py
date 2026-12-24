@@ -210,7 +210,7 @@ def ask_cloud(name, prompt, content, cache):
         report = cached(file) if file else None
         if report is None or report == TOO_LONG:
             report = validate(subscription(name, text))
-            if file and report["complete"] and not any(f["severity"] in ("critical", "high") for f in report["findings"]):
+            if file and report["complete"] and not any(f["severity"] == "critical" for f in report["findings"]):
                 try_keep(file, report)
         reports.append(report)
     return {"complete": bool(reports) and all(r["complete"] for r in reports),

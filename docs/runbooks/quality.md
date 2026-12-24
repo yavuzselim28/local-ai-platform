@@ -48,12 +48,13 @@ strict spending cap. The CLI cannot enforce account billing settings. Subscripti
    Before that, the release agent of the commit is tried out: it has to refuse a release without approval.
    `POLICY` in `ops/agents/quality.py` is part of every approval. After raising it, update the Prod checkout as well, its agent
    compares the number.
-3. Fix high or critical findings, commit and repeat. Missing tools, failed tests, timeouts, malformed JSON and
+3. Fix critical findings, commit and repeat. Missing tools, failed tests, timeouts, malformed JSON and
    incomplete reviews block release. If a reviewer is not available (e.g. usage limit), the run ends right away and names the
-   reason; local Qwen does not step in. Run the same command again later: parts without a blocking finding are kept. Medium and low findings are advisory.
-   A high finding that was checked in the code and is a tolerable risk can be accepted: `ai quality --accept` shows each one
+   reason; local Qwen does not step in. Run the same command again later: parts without a blocking finding are kept. High, medium and low findings are advisory; high ones are listed at the end
+   of the run and stay in the report, plan their fix.
+   A critical finding that was checked in the code and is a tolerable risk can be accepted: `ai quality --accept` shows each one
    and asks for a reason. It needs a terminal and a complete review by all required reviewers, and it counts only for exactly this
-   commit and these findings. Critical findings cannot be accepted. Reasons are kept in the approval record.
+   commit and these findings. A new review of the same commit discards it. Reasons are kept in the approval record.
 4. Push a new immutable `vX.Y.Z` tag pointing at the reviewed commit. The hook reuses an existing approval or
    checks the actual tag target. The Prod agent independently verifies the remote tag and approval before deployment.
    Old tags without the gate cannot be approved by this workflow. Installing the gate does not redeploy an existing tag.

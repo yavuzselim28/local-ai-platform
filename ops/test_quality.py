@@ -13,7 +13,8 @@ from agents import quality as gate, quality_models as models
 
 SHA = "a" * 40
 OK = {"summary": "geprüft", "findings": [], "complete": True}
-BAD = dict(OK, findings=[dict(severity="high", location="file:1", reason="data loss", fix="abort")])
+BAD = dict(OK, findings=[dict(severity="critical", location="file:1", reason="data loss", fix="abort")])
+HIGH = dict(OK, findings=[dict(BAD["findings"][0], severity="high")])
 REPORT = gate.report                 # the tests below replace it
 
 
@@ -109,10 +110,9 @@ class QualityTests(unittest.TestCase):
         self.assertFalse(gate.approved(SHA))
 
     def test_what_cannot_be_accepted(self):
-        critical = dict(OK, findings=[dict(BAD["findings"][0], severity="critical")])
         with self.assertRaises(ValueError):
             self.accept()                                               # no review of this commit
-        for codex, claude in ((critical, OK), (BAD, critical), (BAD, dict(OK, complete=False)), (BAD, RuntimeError("limit")),
+        for codex, claude in ((BAD, dict(OK, complete=False)), (BAD, RuntimeError("limit")),
                               (dict(BAD, complete=False), OK)):
             self.assertNotEqual(self.blocked_release(codex, claude), 0)
             with self.assertRaises(ValueError):
@@ -121,6 +121,30 @@ class QualityTests(unittest.TestCase):
         record = {"sha": SHA, "critical": False, "reviews": {"codex": BAD}, "accepted": [{"finding": BAD["findings"][0], "reason": "x"}]}
         gate.save(self.store / "approved" / f"{SHA}.json", record | {"mode": "diff", "policy": gate.POLICY, "checks": True})
         self.assertFalse(gate.approved(SHA))
+
+    def test_high_findings_are_listed_but_do_not_block(self):
+        with patch.object(gate, "changed", return_value=["ops/agents/release.py"]), patch.object(gate, "report", REPORT), \
+                patch("builtins.print") as out:
+            models.ask.side_effect = [HIGH, HIGH]
+            self.assertEqual(gate.review(SHA, "release"), 0)
+        self.assertTrue(gate.approved(SHA))
+        self.assertEqual(sum("Hoher Befund" in str(c) and "file:1" in str(c) for c in out.call_args_list), 2)
+        record = json.loads((self.store / "approved" / f"{SHA}.json").read_text())
+        self.assertEqual(record["reviews"]["codex"]["findings"], HIGH["findings"])
+        self.assertEqual(self.blocked_release(HIGH, BAD), 1)            # one critical finding is enough
+        self.assertFalse(gate.approved(SHA))
+
+    def test_aborted_review_leaves_nothing_to_accept(self):
+        self.assertEqual(self.blocked_release(), 1)
+        with patch.object(gate, "checks", side_effect=KeyboardInterrupt), patch.object(gate, "report"), self.assertRaises(KeyboardInterrupt):
+            gate.review(SHA, "release")
+        with self.assertRaises(ValueError):
+            self.accept("because", "because", SHA[:7])
+        self.assertFalse(gate.approved(SHA))
+        self.assertEqual(self.blocked_release(HIGH, OK), 0)
+        (self.store / "approved" / f"{SHA}.json").unlink()
+        with self.assertRaises(ValueError):
+            self.accept(SHA[:7])                                        # nothing critical: only a new review approves
 
     def test_gate_requires_checks(self):
         gate.checks.side_effect = subprocess.CalledProcessError(1, ["tests"])

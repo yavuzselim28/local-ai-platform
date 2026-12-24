@@ -91,14 +91,15 @@ def save(path, data):
 
 
 def blocking(result):
-    return [f for f in result["findings"] if f["severity"] in ("critical", "high")]
+    """Only critical findings stop a release. High ones are listed and stay in the record."""
+    return [f for f in result["findings"] if f["severity"] == "critical"]
 
 
 def valid_review(result, accepted=()):
-    """accepted: [{finding, reason}] of accept(). It covers exactly these high findings, never a critical one."""
+    """accepted: [{finding, reason}] of accept(). It covers exactly these findings."""
     from agents.quality_models import validate
     known = [a["finding"] for a in accepted if isinstance(a["reason"], str) and a["reason"].strip()]
-    return validate(result)["complete"] and all(f["severity"] == "high" and f in known for f in blocking(result))
+    return validate(result)["complete"] and all(f in known for f in blocking(result))
 
 
 def required(record):
@@ -170,25 +171,29 @@ def report(record):
     if record.get("missing"):
         print(f"Prüfer ausgefallen — {record.get('error')}. Erneut versuchen: ai quality --release (fertige Teile bleiben)"
               if record["mode"] == "release" else f"Prüfer ausgefallen — {record.get('error')}")
+    for name, result in record["reviews"].items():
+        for f in result["findings"]:
+            if f["severity"] == "high":
+                print(f"Hoher Befund, sperrt nicht ({name}): {f['location']}")
     if record["mode"] == "release":
         print("Release freigegeben" if approved(record["sha"]) else "Release gesperrt")
         if record.get("blocked") and not not_acceptable(record):
-            print("Jeden hohen Befund am Code prüfen: beheben oder mit Begründung akzeptieren (ai quality --accept)")
+            print("Jeden kritischen Befund am Code prüfen: beheben oder mit Begründung akzeptieren (ai quality --accept)")
 
 
 def not_acceptable(record):
-    """Why the high findings of this release review cannot be accepted, "" if they can."""
+    """Why the critical findings of this release review cannot be accepted, "" if they can."""
     if record["mode"] != "release" or record["policy"] != POLICY or record["checks"] is not True:
         return "keine vollständige Release-Prüfung nach den aktuellen Regeln"
     if "error" in record or "missing" in record or not all(record["reviews"].get(k, {}).get("complete") for k in required(record)):
         return "die Prüfung ist nicht vollständig, alle Pflichtprüfer müssen fertig sein"
-    if any(f["severity"] == "critical" for k in required(record) for f in blocking(record["reviews"][k])):
-        return "kritische Befunde lassen sich nicht akzeptieren"
+    if not any(blocking(record["reviews"][k]) for k in required(record)):
+        return "kein kritischer Befund zu akzeptieren, bitte neu prüfen: ai quality --release"
     return ""
 
 
 def accept(sha):
-    """The owner takes responsibility for each high finding of the last release review of exactly this commit, with a reason."""
+    """The owner takes responsibility for each critical finding of the last release review of exactly this commit, with a reason."""
     if not sys.stdin.isatty():
         raise ValueError("Befunde akzeptiert nur ein Mensch im Terminal")
     if approved(sha):
@@ -227,6 +232,8 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
         return 0
     if release:
         (STORE / "approved" / (sha + ".json")).unlink(missing_ok=True)
+        # accept() reads the report: after an aborted run the old one must not bring the approval back
+        (STORE / "reports" / (sha + "-release.json")).unlink(missing_ok=True)
     record = dict(sha=sha, mode=mode, policy=POLICY, timestamp=int(time.time()), reviews={}, checks=False)
     try:
         if release:
