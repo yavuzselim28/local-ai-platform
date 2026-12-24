@@ -3,11 +3,11 @@
 # 7F63…28AD = key "argocd-sops (…)" without passphrase: only the ArgoCD repo server (secret argocd/sops-gpg) and the
 #             password manager hold its private part, not the Mac's keyring (scripts/sops-setup.sh).
 # Several clusters: one rule per path with the personal key + that cluster's key.
-# 5A5B…56D1 = key "argocd-sops (prod)", the same for the second cluster (ops/README.md, several clusters).
+# 9AF0…D41D = key "argocd-sops (prod)", the same for the second cluster (ops/README.md, several clusters).
 creation_rules:
   - path_regex: ^secrets/.*\.enc\.yaml$
     encrypted_regex: ^(data|stringData)$
     pgp: >-
       7ACCF525CC1E8B70B79BCBBB48B58109AA5DC939,
       7F632EE196114AB90B12AA41B0C5A22BFF4B28AD,
-      5A5BCC078DB499C8BDD5A03B75D0ADA1CC4B56D1
+      9AF05998614AFEE61AE3BF671E802D258C9CD41D
