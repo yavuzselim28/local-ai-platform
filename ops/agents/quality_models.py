@@ -201,28 +201,34 @@ def try_keep(file, value):
         return {"not_kept": str(e)[:120]}
 
 
-def ask_cloud(name, prompt, content, cache):
+def ask_cloud(name, prompt, content, cache, say):
     """Part by part. Parts without a blocking finding are kept: after an outage only the open ones cost quota again."""
-    reports, texts = [], [""]
+    reports, texts = [], [""]       # nothing to review → no request and not complete
     for _, text in split(content, CLOUD_CHARS):         # whole files; one that is too long is cut between hunks and named again
         if texts[-1] and len(texts[-1]) + len(text) > CLOUD_CHARS:
             texts.append("")
         texts[-1] += text if text.endswith("\n") else text + "\n"
-    for text in texts:
-        text = prompt + text
+    texts = [text for text in texts if text]
+    for n, text in enumerate(texts, 1):
+        text, part = prompt + text, f"{name.capitalize()} prüft Teil {n} von {len(texts)}"
         file = cache / (hashlib.sha256((name + "\0" + text).encode()).hexdigest() + ".json") if cache else None
         report = cached(file) if file else None
         if report is None or report == TOO_LONG:
+            say(f"{part} …")
+            start = time.monotonic()
             report = validate(subscription(name, text))
+            say(f"{part}: fertig nach {time.monotonic() - start:.0f} s, {len(report['findings'])} Befunde")
             if file and report["complete"] and not any(f["severity"] == "critical" for f in report["findings"]):
                 try_keep(file, report)
+        else:
+            say(f"{part}: schon geprüft, {len(report['findings'])} Befunde")
         reports.append(report)
     return {"complete": bool(reports) and all(r["complete"] for r in reports),
             "summary": "\n".join(r["summary"] for r in reports),
             "findings": [f for r in reports for f in r["findings"]]}
 
 
-def ask_local(prompt, content, seconds, cache, log):
+def ask_local(prompt, content, seconds, cache, log, say):
     """Part by part. What is done counts and is kept, also across calls; what is not makes the review incomplete."""
     deadline = time.monotonic() + seconds
     queue, reports, reason = split(content, LOCAL_CHARS), [], ""
@@ -240,6 +246,7 @@ def ask_local(prompt, content, seconds, cache, log):
                 continue
             if reason or start >= deadline:
                 raise TimeoutError(reason or "Zeitlimit erreicht")
+            say(f"Qwen prüft {where} …")
             result = validate(local(prompt + text, deadline - start, entry))
         except Truncated as e:
             log.append({**entry, "status": str(e), "seconds": round(time.monotonic() - start, 1)})
@@ -269,8 +276,8 @@ def ask_local(prompt, content, seconds, cache, log):
             "summary": "\n".join([f"{len(done)} von {len(reports)} Abschnitten geprüft", *(r["summary"] for r in done)])}
 
 
-def ask(name, content, role=None, seconds=90, cache=None, parts=None):
-    """role: text of the reviewer role (of the commit under review). parts: list that gets one entry per local request."""
+def ask(name, content, role=None, seconds=90, cache=None, parts=None, say=lambda text: None):
+    """role: text of the reviewer role (of the commit under review). parts: list that gets one entry per local request. say: gets a line of progress."""
     import tomllib
     if role is not None and not role.strip():
         raise ValueError("Die Prüferrolle des Commits ist leer")
@@ -287,5 +294,5 @@ def ask(name, content, role=None, seconds=90, cache=None, parts=None):
               "Set complete=false if unable to review this excerpt. Return only JSON, no markdown. Use an empty findings array if clean. Schema: " + json.dumps(SCHEMA) + "\n")
     if name == "local":
         prompt += "Report at most 5 findings, the most serious first, each field at most two sentences.\n"
-        return ask_local(prompt, content, seconds, cache, parts if parts is not None else [])
-    return ask_cloud(name, prompt, content, cache)
+        return ask_local(prompt, content, seconds, cache, parts if parts is not None else [], say)
+    return ask_cloud(name, prompt, content, cache, say)

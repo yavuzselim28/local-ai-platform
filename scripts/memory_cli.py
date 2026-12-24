@@ -212,7 +212,7 @@ def service_stop() -> None:
     if not _wait(lambda: _launchctl("print", service) == 113, 30):
         # the bootout may have worked although nobody confirmed it: do not leave the memory switched off
         sys.exit("MemPalace-Dienst ließ sich nicht stoppen — nichts geändert, " +
-                 ("der Dienst läuft" if service_start() else "aber der Dienst antwortet nicht. Neu einrichten: memory/install.sh"))
+                 ("der Dienst antwortet noch" if service_start() else "aber der Dienst antwortet nicht. Neu einrichten: memory/install.sh"))
 
 
 def service_start() -> bool:

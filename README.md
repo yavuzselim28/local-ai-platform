@@ -95,7 +95,7 @@ local-ai-platform/          # cloned to ~/mac-setup
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
 │   ├── start.sh             # Open WebUI + ingress port-forward (chat-local)
 │   ├── update-openwebui.sh  # Update Open WebUI (GitOps: commit + push → ArgoCD)
-│   └── git-hooks/pre-push   # quality-check.sh and a local review before every push
+│   └── git-hooks/pre-push   # quality-check.sh before every push, release review for tags
 ├── memory/                  # MemPalace: install.sh + LaunchAgent
 ├── ops/                     # Ops agents + launchd schedules
 ├── dotfiles/.zshrc          # Reference ~/.zshrc: old command names as aliases onto ai, completion
@@ -316,7 +316,7 @@ critical finding is a tolerable risk. High findings are listed but do not block.
 Pushing a new `vX.Y.Z` tag runs the same gate automatically. See the [quality runbook](docs/runbooks/quality.md)
 for login, exclusions, weekly scheduling and the shared approval directory.
 
-- Commit checks read the index. Branch pushes test the exact outgoing commit and request an advisory Qwen review.
+- Commit checks read the index. Branch pushes test the exact outgoing commit with all offline checks.
 - CI uses `scripts/quality-check.sh` for the offline suites, Ruff, Helm and shell syntax. No model credentials are needed in CI.
 - The release agent verifies the remote tag and checks the corresponding local approval before changing the cluster.
 - Code comments and documentation are in English. CLI help is available in English and German.

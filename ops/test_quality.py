@@ -15,6 +15,7 @@ SHA = "a" * 40
 OK = {"summary": "geprüft", "findings": [], "complete": True}
 BAD = dict(OK, findings=[dict(severity="critical", location="file:1", reason="data loss", fix="abort")])
 HIGH = dict(OK, findings=[dict(BAD["findings"][0], severity="high")])
+PROGRESS = gate.progress
 REPORT = gate.report                 # the tests below replace it
 
 
@@ -24,7 +25,7 @@ class QualityTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.store = Path(tmp.name)
         for obj, key, value in [(gate, "STORE", self.store), (gate, "checks", None),
-                                (gate, "report", None), (gate, "git", ""), (gate, "gate_works", True),
+                                (gate, "report", None), (gate, "progress", None), (gate, "git", ""), (gate, "gate_works", True),
                                 (gate, "base_for", None), (models, "material", "diff"), (models, "ask", OK)]:
             p = patch.object(obj, key, return_value=value) if key != "STORE" else patch.object(obj, key, value)
             p.start()
@@ -60,14 +61,6 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(gate.review(SHA, "release"), 0)
         with patch.object(gate, "POLICY", gate.POLICY + 1):
             self.assertFalse(gate.approved(SHA))
-
-    def test_open_push_review_can_be_continued(self):
-        self.assertIsNone(gate.open_push(SHA))
-        path = self.store / "reports" / f"{SHA}-push.json"
-        gate.save(path, {"base": "b" * 40, "reviews": {"local": dict(OK, complete=False)}})
-        self.assertEqual(gate.open_push(SHA), "b" * 40)
-        gate.save(path, {"base": "b" * 40, "reviews": {"local": OK}})
-        self.assertIsNone(gate.open_push(SHA))
 
     def test_required_second_review(self):
         with patch.object(gate, "changed", return_value=["ops/agents/release.py"]):
@@ -165,7 +158,7 @@ class QualityTests(unittest.TestCase):
 
     def test_report_is_shown_even_if_it_cannot_be_saved(self):
         with patch.object(gate, "save", side_effect=OSError("disk full")), patch("builtins.print") as out, self.assertRaises(OSError):
-            REPORT({"sha": SHA, "mode": "push", "reviews": {"local": BAD}})
+            REPORT({"sha": SHA, "mode": "diff", "reviews": {"local": BAD}})
         self.assertIn(BAD["findings"][0]["reason"], out.call_args.args[0])
 
     def test_individual_reviews_never_approve(self):
@@ -204,16 +197,42 @@ class QualityTests(unittest.TestCase):
             resolve.assert_called_once_with(tag)
             review.assert_called_once_with(SHA, "release", reuse=True)
 
-    def test_dev_push_advisory(self):
-        with patch.object(gate, "resolve", return_value=SHA), patch.object(gate, "review", return_value=2):
+    def test_branch_push_runs_the_checks_and_asks_no_model(self):
+        with patch.object(gate, "resolve", return_value=SHA):
             self.assertEqual(gate.push([f"HEAD {SHA} refs/heads/main {'b'*40}"]), 0)
             gate.checks.assert_called_once_with(SHA)
+            models.ask.assert_not_called()
+            gate.checks.side_effect = subprocess.CalledProcessError(1, "checks")
+            with self.assertRaises(subprocess.CalledProcessError):
+                gate.push([f"HEAD {SHA} refs/heads/main {'b'*40}"])
 
-    def test_branch_push_during_a_release_review(self):
+    def test_progress_can_be_followed_and_never_stops_a_review(self):
+        path = self.store / "progress.log"
+        with patch.object(gate, "progress", PROGRESS), patch.object(gate.sys, "stderr"):
+            self.assertEqual(gate.review(SHA, "release"), 0)
+            text = path.read_text()
+            for step in (SHA[:7], "Offline-Tests laufen", "Offline-Tests bestanden", "nichts Kritisches"):
+                self.assertIn(step, text)
+            models.ask.return_value = BAD
+            self.assertEqual(gate.review(SHA, "release"), 1)
+            self.assertTrue(path.read_text().startswith(text) and "gesperrt durch codex" in path.read_text())
+            path.write_text("x" * 100_000)
+            PROGRESS("new")
+            self.assertLess(path.stat().st_size, 100)
+            path.unlink()
+            path.mkdir()                                        # cannot be written
+            models.ask.return_value = OK
+            self.assertEqual(gate.review(SHA, "release"), 0)
+
+    def test_branch_push_waits_for_nobody(self):
         """The way back of an ops agent is a push. Only a tag has to wait for the lock of the release review."""
         zero, held = "0" * 40, (self.store / "release.lock").open("a")
         self.addCleanup(held.close)
         gate.fcntl.flock(held, gate.fcntl.LOCK_EX)
+        for name in ("push.lock", "review.lock"):
+            other = (self.store / name).open("a")
+            self.addCleanup(other.close)
+            gate.fcntl.flock(other, gate.fcntl.LOCK_EX)
         with patch.object(gate, "resolve", return_value=SHA), patch.object(gate, "push", return_value=0) as push:
             with patch.object(gate.sys, "stdin", [f"HEAD {SHA} refs/heads/main {'b' * 40}\n"]):
                 self.assertEqual(gate.main(["--pre-push"]), 0)
@@ -431,6 +450,22 @@ class LocalReviewTests(unittest.TestCase):
         for n in range(6):
             self.assertEqual([s.count(f"+line {n}\n") for s in sent if f"FILE f{n}.py\n" in s], [6000])
         self.assertEqual(sum(s.count("+big\n") for s in sent), 12000)
+
+    def test_progress_names_who_is_at_work(self):
+        said, content = [], "".join(f"FILE f{n}\n" + "+x\n" * 40000 for n in range(2))
+        with patch.object(models, "subscription", side_effect=[OK, ValueError("limit"), BAD]):
+            with self.assertRaises(ValueError):
+                models.ask("codex", content, cache=self.cache, say=said.append)
+            self.assertEqual(said, ["Codex prüft Teil 1 von 2 …", "Codex prüft Teil 1 von 2: fertig nach 0 s, 0 Befunde", "Codex prüft Teil 2 von 2 …"])
+            said.clear()
+            models.ask("codex", content, cache=self.cache, say=said.append)
+        self.assertEqual(said, ["Codex prüft Teil 1 von 2: schon geprüft, 0 Befunde", "Codex prüft Teil 2 von 2 …",
+                                "Codex prüft Teil 2 von 2: fertig nach 0 s, 1 Befunde"])
+
+    def test_nothing_to_review_is_no_review(self):
+        with patch.object(models, "subscription", return_value=OK) as run:
+            self.assertFalse(models.ask("codex", "")["complete"])
+            run.assert_not_called()
 
     def test_reviewers_know_what_blocks(self):
         with patch.object(models, "subscription", return_value=OK) as run:

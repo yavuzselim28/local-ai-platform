@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -155,12 +156,14 @@ def load_state(name: str) -> dict:
 def save_state(name: str, data: dict) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     path = STATE_DIR / f"{name}.json"
-    tmp = path.with_name(f".{path.name}.{os.getpid()}")      # a full disk must not leave an empty file that reads as "no state"
+    # a full disk must not leave an empty file that reads as "no state"
+    out = tempfile.NamedTemporaryFile("w", dir=STATE_DIR, prefix=f".{name}.", delete=False)
     try:
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False))
-        os.replace(tmp, path)
+        with out:
+            json.dump(data, out, indent=2, ensure_ascii=False)
+        os.replace(out.name, path)
     finally:
-        tmp.unlink(missing_ok=True)
+        Path(out.name).unlink(missing_ok=True)
 
 
 # ── Backup files ─────────────────────────────────────────────
@@ -184,7 +187,7 @@ def prune_backups(folder: Path, prefix: str, suffix: str, keep: int) -> None:
 
 
 # ── GitOps: GitHub → ArgoCD → Cluster ────────────────────────
-PUSH_TIMEOUT_S = 480            # the pre-push hook runs all tests and a local review first
+PUSH_TIMEOUT_S = 480            # the pre-push hook runs all tests first
 WEBUI_VALUES = REPO_DIR / "charts/open-webui/values.yaml"
 WEBUI_NS = "ai"                 # namespace, ArgoCD app, deployment and pod label of Open WebUI
 WEBUI_APP = "open-webui"

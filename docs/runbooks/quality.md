@@ -23,15 +23,15 @@ strict spending cap. The CLI cannot enforce account billing settings. Subscripti
 - The pre-commit hook checks staged whitespace, Python with Ruff, and Bash syntax.
 - The pre-push hook checks a temporary checkout of the outgoing branch tip using `scripts/quality-check.sh`.
   The script and the reviewer role come from that commit, not from the working tree.
-  It asks local Qwen about the outgoing diff, in parts of about 10,000 characters and for at most 90 seconds. The report lists
-  every part with its status; parts that are done are kept. `ai quality --local` continues with the open ones, without that limit.
-  An incomplete review is never shown as passed. Gateway errors and findings are advisory on Dev so emergency
-  GitOps reversions remain possible. Failed offline tests block a push.
+  No model is asked, so an outage cannot delay emergency GitOps reversions. Failed offline tests block a push.
 - `ai quality` and `ai quality --local` review HEAD against its first parent. Choose `--claude` or `--codex` for a
-  subscription review. After a push with an open local review, the first two continue that one. These commands do not inspect uncommitted changes.
+  subscription review. The local review works in parts of about 10,000 characters and reports the status of each; parts that are
+  done are kept, so running it again continues with the open ones. An incomplete review is never shown as passed. These commands do not inspect uncommitted changes.
 - `ai quality --full` reviews committed source with Codex. Combine with `--local` or `--claude` to change provider.
   `ops/install-quality.sh` schedules this on Sundays at 14:00 local time. Remove with `ops/install-quality.sh --remove`.
   Check the job with `launchctl print "gui/$(id -u)/local-ai-platform.quality-weekly"`.
+- Every review shows who is at work. To follow one that was started elsewhere:
+  `tail -F ~/"Library/Application Support/local-ai-platform/quality/progress.log"`
 - `ai quality --status` shows the HEAD approval and the most recent report, which may be for another commit.
   Reports and approvals are local JSON under `~/Library/Application Support/local-ai-platform/quality/`.
   Review exit codes are 0 for pass, 1 for blocking findings or incomplete analysis, and 2 for an execution error.
@@ -66,5 +66,5 @@ strict spending cap. The CLI cannot enforce account billing settings. Subscripti
 Codex and Claude receive tracked text or diffs through their CLIs in temporary working directories.
 The reviewer skips known secret paths, encrypted files, local environment files, Terraform state and binary content.
 It cannot detect every credential accidentally embedded in ordinary source. Keep private data out of Git.
-Large inputs are reviewed in overlapping excerpts. The static reviewers do not execute tests themselves.
+Large inputs are reviewed in several parts, cut between files and hunks. The static reviewers do not execute tests themselves.
 No account token or review report belongs in Git or a GitHub Actions secret.

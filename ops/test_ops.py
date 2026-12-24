@@ -596,12 +596,11 @@ class TestState(unittest.TestCase):
     def test_full_disk_keeps_the_old_state(self):
         lib.save_state("full", {"failed": "v1"})
         self.addCleanup((lib.STATE_DIR / "full.json").unlink)
-        real = Path.write_text
 
-        def half(path, text, *a, **k):
-            real(path, text[:3])
+        def half(data, out, **k):
+            out.write("{")
             raise OSError("disk full")
-        with mock.patch.object(Path, "write_text", half), self.assertRaises(OSError):
+        with mock.patch.object(lib.json, "dump", half), self.assertRaises(OSError):
             lib.save_state("full", {"failed": "v2"})
         self.assertEqual(lib.load_state("full"), {"failed": "v1"})
         self.assertEqual(list(lib.STATE_DIR.glob(".full*")), [])
@@ -692,11 +691,14 @@ class TestGitOps(unittest.TestCase):
     def test_commit_made_right_after_the_check_is_not_published(self):
         ok, commit = lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")
         self.assertTrue(ok, commit)
-        real = lib.gitops_blocked
+        real, private = lib.gitops_blocked, []
 
         def blocked(*paths):
             why = real(*paths)
-            self.assertEqual(lib.git("commit", "-qm", "private", "--allow-empty")[0], 0)
+            (self.repo / "private.txt").write_text(f"mine {len(private)}")
+            lib.git("add", "private.txt")
+            self.assertEqual(lib.git("commit", "-qm", "private")[0], 0)
+            private.append(lib.git("rev-parse", "HEAD")[1])
             return why
         before = lib.git("rev-parse", "origin/main")[1]
         for change in (lambda: lib.gitops_push(self.values, lambda t: t + "x", "auto"), lambda: lib.gitops_revert(commit, "revert: x")):
@@ -704,6 +706,8 @@ class TestGitOps(unittest.TestCase):
                 self.assertFalse(change()[0])
             lib.git("fetch", "-q", "origin")
             self.assertEqual(lib.git("rev-parse", "origin/main")[1], before)
+            self.assertEqual(lib.git("merge-base", "--is-ancestor", private[-1], "HEAD")[0], 0)     # and it is not lost
+            self.assertEqual(lib.git("status", "--porcelain")[1], "")
             self.assertEqual(lib.git("reset", "-q", "--hard", "origin/main")[0], 0)
 
     def test_staged_target_is_not_published(self):

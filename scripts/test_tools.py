@@ -112,7 +112,7 @@ class TestPurge(unittest.TestCase):
         self.assertTrue(self.backup.exists())
 
     def test_unconfirmed_stop_starts_the_service_again(self):
-        for starts, said in ((True, "der Dienst läuft"), (False, "antwortet nicht")):
+        for starts, said in ((True, "antwortet noch"), (False, "antwortet nicht")):
             with self.subTest(starts), mock.patch.multiple(memory_cli, _launchctl=lambda *a: 1, _wait=lambda check, s: check(),
                                                            service_start=lambda starts=starts: self.calls.append("start") or starts):
                 with self.assertRaises(SystemExit) as stop:

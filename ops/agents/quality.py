@@ -29,7 +29,7 @@ CRITICAL = ("ops/agents/", "ops/lib.py", "ops/ops.py", "scripts/git-hooks/", "sc
             "scripts/ai-qwen",
             "scripts/launchd.sh", "scripts/quality-", "ops/install-", "ops/launchd/")
 ROLE = ".codex/agents/quality-reviewer.toml"
-PUSH_REVIEW_S, LOCAL_REVIEW_S = 90, 1800     # the push waits for the local review only this long; by hand it may take its time
+LOCAL_REVIEW_S = 1800
 # Runs in the target commit: its release agent has to refuse a release without approval, and to accept it with one
 GATE_PROBE = """import sys, unittest.mock as m
 sys.path.insert(0, 'ops')
@@ -88,6 +88,18 @@ def save(path, data):
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as out:
         json.dump(data, out, ensure_ascii=False, indent=2)
     os.replace(out.name, path)
+
+
+def progress(text):
+    """Who is at work right now: in the terminal and, for runs started elsewhere, in a file to follow with tail -F."""
+    line = f"{time.strftime('%H:%M:%S')} {text}"
+    print(line, file=sys.stderr, flush=True)
+    try:
+        path = STORE / "progress.log"
+        with path.open("a" if path.is_file() and path.stat().st_size < 100_000 else "w") as out:
+            out.write(line + "\n")
+    except OSError:
+        pass                # only a display, never a reason to stop
 
 
 def blocking(result):
@@ -235,10 +247,13 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
         # accept() reads the report: after an aborted run the old one must not bring the approval back
         (STORE / "reports" / (sha + "-release.json")).unlink(missing_ok=True)
     record = dict(sha=sha, mode=mode, policy=POLICY, timestamp=int(time.time()), reviews={}, checks=False)
+    progress(f"── {'Release-Prüfung' if release else 'Prüfung'} {sha[:7]}")
     try:
         if release:
+            progress("Offline-Tests laufen …")
             checks(sha)
             record["checks"] = True
+            progress("Offline-Tests bestanden")
             if not gate_works(sha):
                 raise ValueError("Der Release-Agent der Zielversion verlangt keine Freigabe")
         if not base and mode != "full":
@@ -248,7 +263,7 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
         record.update(base=base, critical=critical)
         providers = (["codex", "claude"] if critical else ["codex"]) if release else [provider or ("codex" if mode == "full" else "local")]
         content = material(sha, base, paths)
-        options = dict(role=git("show", f"{sha}:{ROLE}"), seconds=seconds, cache=STORE / "parts", parts=record.setdefault("parts", []))
+        options = dict(role=git("show", f"{sha}:{ROLE}"), seconds=seconds, cache=STORE / "parts", parts=record.setdefault("parts", []), say=progress)
         for name in providers:
             try:
                 result = ask(name, content, **options)
@@ -270,6 +285,8 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
         record["error"] = str(exc)[:400]
         return 2
     finally:
+        progress(f"Abgebrochen: {record['error']}" if "error" in record else
+                 f"Fertig: gesperrt durch {record['blocked']}" if "blocked" in record else "Fertig: nichts Kritisches")
         report(record)
 
 
@@ -287,32 +304,13 @@ def push(lines):
                 raise ValueError("Release-Tag darf nicht verschoben werden")
             tags.add(sha)
         elif remote.startswith("refs/heads/"):
-            base = old if old.strip("0") else None
-            if not base and remote != "refs/heads/main":
-                try:
-                    base = git("merge-base", "refs/remotes/origin/main", sha)
-                except subprocess.CalledProcessError:
-                    pass
-            branches.append((sha, base))
-    for sha, base in branches:
-        checks(sha)
-        # Advisory only. A model outage must not block emergency GitOps reverts.
-        if review(sha, "push", "local", base, seconds=PUSH_REVIEW_S):
-            print("Hinweis: lokale Vorprüfung offen oder mit Befunden – Ergebnis: ai quality --status, offene Teile "
-                  "fortsetzen: ai quality --local", file=sys.stderr)
+            branches.append(sha)
+    for sha in branches:
+        checks(sha)         # no review: a model must not delay or block the way back of an ops agent
     for sha in sorted(tags):
         if review(sha, "release", reuse=True):
             return 1
     return 0
-
-
-def open_push(sha):
-    """Base of a push review of this commit that did not get through, None if there is none."""
-    try:
-        record = json.loads((STORE / "reports" / f"{sha}-push.json").read_text())
-        return None if record["reviews"].get("local", {}).get("complete") else record.get("base")
-    except ERRORS:
-        return None
 
 
 def build_parser():
@@ -342,8 +340,9 @@ def main(args=None):
     STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
     lines = list(sys.stdin) if a.pre_push else []
     tags = any(TAG.fullmatch(ref) for line in lines for ref in line.split()[2:3])
-    # a push of a branch must not wait for a release review: it can be the way back of an ops agent
-    lockname = "release.lock" if a.release or a.accept or tags else "push.lock" if a.pre_push else "review.lock"
+    if a.pre_push and not tags:
+        return push(lines)      # writes nothing shared, so no lock: it can be the way back of an ops agent
+    lockname = "release.lock" if a.release or a.accept or tags else "review.lock"
     with (STORE / lockname).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if a.pre_push:
@@ -352,8 +351,6 @@ def main(args=None):
             return accept(sha)
         if a.full:
             return review(sha, "full", a.provider)
-        if not a.release and a.provider in (None, "local") and (base := open_push(sha)):
-            return review(sha, "push", "local", base)      # parts that are done come from the cache
         return review(sha, "release" if a.release else "diff", a.provider)
 
 
