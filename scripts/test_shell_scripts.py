@@ -6,6 +6,7 @@ python3 scripts/test_shell_scripts.py"""
 import contextlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -30,7 +31,7 @@ printf '%s\\n' "$(basename "$0")$(printf ' %s' "$@") [KUBECONFIG=$KUBECONFIG]" >
 STUBS = {
     "kubectl": 'case "$*" in *readyReplicas*) echo 1;; *sync.revision*) echo "$(git -C "$CHECKOUT" rev-parse HEAD) Synced Healthy";;'
                ' *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *spec.type*) echo "$INGRESS_TYPE";;'
-               ' *port-forward*) [ "$FORWARD_STUB" = dies ] && exit 1; touch "$CALLS.port80"; [ "$FORWARD_STUB" = stays ] && exec /bin/sleep 5;;'
+               ' *port-forward*) [ "$FORWARD_STUB" = dies ] && exit 1; touch "$CALLS.port80"; [ "$FORWARD_STUB" = stays ] && exec /bin/sleep 5; exec /bin/sleep 1;;'
                ' *" logs "*) [ -n "$OTHER_CLUSTER" ] || grep -o "probe=[^ ]*" "$CALLS";; "$FAIL") exit 1;; esac',
     "curl": 'case "$*" in *api.github.com*) echo \'{"tag_name": "v9.9.9"}\';;'
             ' *127.0.0.1:80/api/version*) [ -e "$CALLS.port80" ] && [ "$PORT_80" = webui ] && echo \'{"version": "9.9.9"}\';; */api/version*) echo \'{"version": "9.9.9"}\';;'
@@ -126,9 +127,15 @@ class TestClusterOfTheCheckout(unittest.TestCase):
                 self.assertEqual([c for c in calls if never in c], [])
 
     def test_chat_local_reports_a_dead_forward(self):
-        p, _ = self.script("start.sh", FORWARD_STUB="dies")
+        p, calls = self.script("start.sh", FORWARD_STUB="dies")
         self.assertNotEqual(p.returncode, 0)
         self.assertNotIn("Done", p.stdout)
+        self.assertTrue([c for c in calls if c.startswith("sudo kill -0 ")])      # it runs as root, a plain kill says "dead"
+
+    def test_chat_local_ends_its_forward_as_root(self):
+        p, calls = self.script("start.sh", INGRESS_TYPE="NodePort", PORT_80="something else")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(len([c for c in calls if re.match(r"sudo kill \d", c)]), 1)
 
     def test_chat_local_leaves_the_forward_of_another_checkout_alone(self):
         Path(f"{self.calls}.port80").touch()                       # somebody already serves port 80

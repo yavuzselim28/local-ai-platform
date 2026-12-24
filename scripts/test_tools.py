@@ -111,6 +111,15 @@ class TestPurge(unittest.TestCase):
         self.assertEqual(memory_cli.snapshot(self.palace), self.old)
         self.assertTrue(self.backup.exists())
 
+    def test_unconfirmed_stop_starts_the_service_again(self):
+        for starts, said in ((True, "der Dienst läuft"), (False, "antwortet nicht")):
+            with self.subTest(starts), mock.patch.multiple(memory_cli, _launchctl=lambda *a: 1, _wait=lambda check, s: check(),
+                                                           service_start=lambda starts=starts: self.calls.append("start") or starts):
+                with self.assertRaises(SystemExit) as stop:
+                    memory_cli.service_stop()
+                self.assertIn(said, str(stop.exception))
+        self.assertEqual(self.calls, ["start", "start"])
+
     def test_complete_rebuild(self):
         self.assertTrue(self.purge())
         self.assertEqual(([p.name for p in self.home.iterdir()], self.calls), (["palace"], ["rebuild", "start"]))
@@ -164,8 +173,9 @@ class TestPurge(unittest.TestCase):
 
     def test_unconfirmed_stop_never_rebuilds(self):
         for rc in (0, 1, 5, 125):
+            self.calls.clear()
             self.assertFalse(self.purge(gone=rc))
-            self.assertEqual(self.calls, [])
+            self.assertEqual(self.calls, ["start"])      # the bootout may have worked
             self.assert_old_state()
 
 

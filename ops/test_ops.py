@@ -592,6 +592,21 @@ class TestK8sUpdates(unittest.TestCase):
         self.assertEqual(lib.pending_approvals(), {})
 
 
+class TestState(unittest.TestCase):
+    def test_full_disk_keeps_the_old_state(self):
+        lib.save_state("full", {"failed": "v1"})
+        self.addCleanup((lib.STATE_DIR / "full.json").unlink)
+        real = Path.write_text
+
+        def half(path, text, *a, **k):
+            real(path, text[:3])
+            raise OSError("disk full")
+        with mock.patch.object(Path, "write_text", half), self.assertRaises(OSError):
+            lib.save_state("full", {"failed": "v2"})
+        self.assertEqual(lib.load_state("full"), {"failed": "v1"})
+        self.assertEqual(list(lib.STATE_DIR.glob(".full*")), [])
+
+
 class TestChangeLog(unittest.TestCase):
     def test_log_and_filter(self):
         (lib.STATE_DIR / "changes.jsonl").unlink(missing_ok=True)
@@ -673,6 +688,23 @@ class TestGitOps(unittest.TestCase):
         self.assertEqual(lib.git("commit", "-qm", "unpublished", "--allow-empty")[0], 0)
         self.assertFalse(lib.gitops_push(self.values, lambda t: t + "x", "auto")[0])
         self.assertEqual(lib.git("rev-parse", "origin/main")[1], before)
+
+    def test_commit_made_right_after_the_check_is_not_published(self):
+        ok, commit = lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")
+        self.assertTrue(ok, commit)
+        real = lib.gitops_blocked
+
+        def blocked(*paths):
+            why = real(*paths)
+            self.assertEqual(lib.git("commit", "-qm", "private", "--allow-empty")[0], 0)
+            return why
+        before = lib.git("rev-parse", "origin/main")[1]
+        for change in (lambda: lib.gitops_push(self.values, lambda t: t + "x", "auto"), lambda: lib.gitops_revert(commit, "revert: x")):
+            with mock.patch.object(lib, "gitops_blocked", blocked):
+                self.assertFalse(change()[0])
+            lib.git("fetch", "-q", "origin")
+            self.assertEqual(lib.git("rev-parse", "origin/main")[1], before)
+            self.assertEqual(lib.git("reset", "-q", "--hard", "origin/main")[0], 0)
 
     def test_staged_target_is_not_published(self):
         self.values.write_text("manual edit")
@@ -1182,6 +1214,15 @@ class TestReleaseChannel(unittest.TestCase):
         self.assertEqual((self.restored, checks["Datenbank"].level, checks["Rollback"].level), ([], WARN, WARN))
         self.assertIn("nie gestartet", checks["Datenbank"].message)
 
+    def test_proof_of_a_start_beats_an_unchanged_rollout_number(self):
+        calls, agent = [], patch.PatchAgent("daily")
+        agent.wait, agent.webui_rollout = lambda check, *a: check(), lambda: "7"
+        agent.restore_webui_db = lambda path, version: calls.append((path, version)) or (True, path.name)
+        back = lambda started: agent.webui_db_back(lambda: True, "0.14.0", "0.14.3", Path("webui.db"), "7", started)  # noqa: E731
+        self.assertEqual((back(False)[0], back(None)[0], calls), (True, True, []))
+        self.assertTrue(back(True)[0])
+        self.assertEqual(calls, [(Path("webui.db"), "0.14.0")])
+
     def moved_after_approval(self, healthy):
         """The tag gets other pins right after the approval was read. Returns the approved commit."""
         self.tag("v1.1.0", webui="0.14.3")
@@ -1442,7 +1483,7 @@ class TestWebuiRollback(unittest.TestCase):
         self.assertEqual((self.restored, result), ([], "fehlgeschlagen"))
 
     def test_no_restore_without_proof_that_the_new_version_ran(self):
-        message, result = self.update("0.14.0", rollouts=("7", "7"))
+        message, result = self.update("0.14.0", rollouts=("7", "7"), started=None)
         self.assertEqual((self.restored, result), ([], "zurückgerollt"))
         self.assertIn("nie gestartet", message)
         message, result = self.update("0.14.0", rollouts=("1", ""))

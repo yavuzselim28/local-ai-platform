@@ -210,7 +210,9 @@ def service_stop() -> None:
     _launchctl("bootout", service)
     # bootout returns too early; 113 = "could not find service", any other error says nothing (as in scripts/launchd.sh)
     if not _wait(lambda: _launchctl("print", service) == 113, 30):
-        sys.exit("MemPalace-Dienst ließ sich nicht stoppen — nichts geändert")
+        # the bootout may have worked although nobody confirmed it: do not leave the memory switched off
+        sys.exit("MemPalace-Dienst ließ sich nicht stoppen — nichts geändert, " +
+                 ("der Dienst läuft" if service_start() else "aber der Dienst antwortet nicht. Neu einrichten: memory/install.sh"))
 
 
 def service_start() -> bool:

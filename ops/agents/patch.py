@@ -232,7 +232,8 @@ class PatchAgent:
                       started: bool | None) -> tuple[bool, str]:
         """Rollback of patch and release run: restore the database, but only once the old version is confirmed.
         Otherwise the new version could still start and migrate the restored file again.
-        rollout: webui_rollout() before the update. Still the same → the new version was never rolled out.
+        rollout: webui_rollout() before the update. Still the same → the new version was never rolled out,
+        unless `started` proves the opposite.
         started: webui_started(new) before the switch back. Only a version that ran can have migrated the database;
         otherwise restoring would just lose the newest chats. Unknown → a human decides."""
         if not self.wait(switched_back, 300, 3):
@@ -240,7 +241,7 @@ class PatchAgent:
         now = self.webui_rollout()
         if not rollout or not now:
             return False, "nicht feststellbar, ob die neue Version lief, Datenbank deshalb nicht angefasst"
-        if now == rollout:
+        if now == rollout and started is not True:
             return True, "unverändert, die neue Version wurde nie gestartet"
         if started is False and self.webui_pulled(new) is not False:   # its image arrived after we looked
             started = None

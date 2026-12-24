@@ -154,7 +154,13 @@ def load_state(name: str) -> dict:
 
 def save_state(name: str, data: dict) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    (STATE_DIR / f"{name}.json").write_text(json.dumps(data, indent=2, ensure_ascii=False))
+    path = STATE_DIR / f"{name}.json"
+    tmp = path.with_name(f".{path.name}.{os.getpid()}")      # a full disk must not leave an empty file that reads as "no state"
+    try:
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # ── Backup files ─────────────────────────────────────────────
@@ -306,7 +312,7 @@ def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
     new = edit(old)
     if new == old:
         return False, f"{rel}: nichts zu ändern"
-    parent = git("rev-parse", "HEAD")[1]
+    parent = git("rev-parse", f"origin/{GITOPS_BRANCH}")[1]    # not HEAD: a commit made since the check must not be published
     path.write_text(new)
     rc, out = git("commit", "-q", "-m", message, "--", rel)
     if rc != 0:
@@ -321,7 +327,7 @@ def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
     files = git("diff", "--name-only", f"{commit}~1", commit)[1].splitlines()
     if why := gitops_blocked(*files):
         return False, f"Revert von {commit[:7]} nicht möglich: {why}"
-    parent = git("rev-parse", "HEAD")[1]
+    parent = git("rev-parse", f"origin/{GITOPS_BRANCH}")[1]
     rc, tree = git("merge-tree", "--write-tree", f"--merge-base={commit}", parent, f"{commit}~1")   # what the revert has to give
     expected = tree if rc == 0 else ""      # git before 2.40 cannot tell: then what "git revert" made of it counts
     rc, out = git("revert", "--no-edit", commit)

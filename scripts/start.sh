@@ -32,6 +32,7 @@ webui_soon() { local _; for _ in $(seq 1 15); do webui && return 0; sleep 1; don
 sudo pkill -f "^$(printf '%s' "${KUBECTL[*]} ${FORWARD[*]}" | sed 's/[][\.*^$+?(){}|]/\\&/g')\$" 2>/dev/null
 sleep 2
 FORWARD_PID=""
+end_forward() { sudo kill "$FORWARD_PID" 2>/dev/null; }   # it belongs to root, a plain kill is refused
 if answers; then   # Docker Desktop publishes LoadBalancer services on this Mac by itself
   [ "$("${KUBECTL[@]}" get svc ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.type}')" = LoadBalancer ] ||
     stop "Port 80 ist schon belegt, z. B. durch chat-local eines anderen Checkouts"
@@ -41,11 +42,11 @@ else
   FORWARD_PID=$!
   for _ in $(seq 1 15); do
     answers && break
-    kill -0 "$FORWARD_PID" 2>/dev/null || stop "Port-Forward auf Port 80 ist beendet"
+    sudo kill -0 "$FORWARD_PID" 2>/dev/null || stop "Port-Forward auf Port 80 ist beendet"
     sleep 1
   done
-  answers || { kill "$FORWARD_PID" 2>/dev/null; stop "Port-Forward auf Port 80 antwortet nicht"; }
-  webui_soon || { kill "$FORWARD_PID" 2>/dev/null; stop "Open WebUI ist über den Ingress nicht erreichbar"; }
+  answers || { end_forward; stop "Port-Forward auf Port 80 antwortet nicht"; }
+  webui_soon || { end_forward; stop "Open WebUI ist über den Ingress nicht erreichbar"; }
 fi
 
 echo "✅ Done!"
