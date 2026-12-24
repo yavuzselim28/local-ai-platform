@@ -28,9 +28,11 @@ printf '%s' "$(basename "$0")" >> "$CALLS"; printf ' %s' "$@" >> "$CALLS"; echo 
 """
 STUBS = {
     "kubectl": 'case "$*" in *readyReplicas*) echo 1;; *sync.revision*) echo "$(git -C "$CHECKOUT" rev-parse HEAD) Synced Healthy";;'
-               ' *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; esac',
+               ' *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *spec.type*) echo "$INGRESS_TYPE";;'
+               ' *port-forward*) [ "$FORWARD_STUB" = dies ] && exit 1; touch "$CALLS.port80"; [ "$FORWARD_STUB" = stays ] && exec /bin/sleep 5;;'
+               ' "$FAIL") exit 1;; esac',
     "curl": 'case "$*" in *api.github.com*) echo \'{"tag_name": "v9.9.9"}\';; */api/version*) echo \'{"version": "9.9.9"}\';;'
-            ' */health*) echo \'{"daily": true, "memory": true}\';; esac',
+            ' */health*) echo \'{"daily": true, "memory": true}\';; *127.0.0.1:80) [ -e "$CALLS.port80" ];; esac',
     "sudo": 'while [ "${1#-}" != "$1" ]; do shift; done; case "$1" in sysctl|ifconfig|pkill) ;; *) exec "$@";; esac',
     "timeout": 'shift; exec "$@"', "ifconfig": "echo 10.254.254.254", "openssl": "echo secret",
     "docker": "", "open": "", "launchctl": "", "pkill": "", "sleep": "",
@@ -64,10 +66,10 @@ class TestClusterOfTheCheckout(unittest.TestCase):
     def settings(self, env):
         (self.repo / "environment.json").write_text(env if isinstance(env, str) else json.dumps(env))
 
-    def script(self, name):
+    def script(self, name, cwd=None, **extra):
         env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": str(self.calls), "CHECKOUT": str(self.repo),
-               "KUBECONFIG": "/user/config", "HOME": str(self.root)}
-        p = subprocess.run(["bash", str(self.repo / "scripts" / name)], env=env, capture_output=True, text=True, timeout=60)
+               "KUBECONFIG": "/user/config", "HOME": str(self.root), "FAIL": "-", "FORWARD_STUB": "", "INGRESS_TYPE": "NodePort", **extra}
+        p = subprocess.run(["bash", str(self.repo / "scripts" / name)], env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
         return p, self.calls.read_text().splitlines()
 
     def assert_only_target(self, calls, at_least):
@@ -108,6 +110,49 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.assertEqual(len(forward), 1)
         self.assertIn("[KUBECONFIG=/user/config]", forward[0])     # root would otherwise look into its own home
         self.assertTrue([c for c in calls if c.startswith("sudo env KUBECONFIG=/user/config kubectl")])
+
+    def test_chat_local_stops_at_the_first_failure(self):
+        for step, never in (("*scale*", " wait "), ("*wait*", " apply "), ("*apply*", "port-forward")):
+            with self.subTest(step):
+                self.calls.write_text("")
+                body = STUBS["kubectl"].replace('"$FAIL")', f"{step})")
+                (self.bin / "kubectl").write_text(STUB + body + "\n")
+                p, calls = self.script("start.sh")
+                self.assertNotEqual(p.returncode, 0)
+                self.assertNotIn("Done", p.stdout)
+                self.assertEqual([c for c in calls if never in c], [])
+
+    def test_chat_local_reports_a_dead_forward(self):
+        p, _ = self.script("start.sh", FORWARD_STUB="dies")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn("Done", p.stdout)
+
+    def test_chat_local_leaves_the_forward_of_another_checkout_alone(self):
+        Path(f"{self.calls}.port80").touch()                       # somebody already serves port 80
+        p, calls = self.script("start.sh")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("Port 80", p.stderr)
+        self.assertEqual([c for c in calls if c.startswith("kubectl ") and "port-forward" in c], [])
+        pattern = next(c for c in calls if c.startswith("sudo pkill")).split(" -f ")[1].split(" [KUBECONFIG")[0]
+        mine = "kubectl --kubeconfig /cluster/kubeconfig --context kind-x port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx"
+        self.assertRegex(mine, pattern)
+        self.assertNotRegex(mine.replace("kind-x", "docker-desktop"), pattern)
+        self.assertNotRegex(mine.replace("80:80", "8080:80"), pattern)
+
+    def test_chat_local_where_docker_desktop_publishes_port_80(self):
+        Path(f"{self.calls}.port80").touch()
+        p, calls = self.script("start.sh", INGRESS_TYPE="LoadBalancer")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("http://chat.local", p.stdout)
+        self.assertEqual([c for c in calls if c.startswith("kubectl ") and "port-forward" in c], [])
+
+    def test_relative_kubeconfig_starts_at_the_checkout(self):
+        self.settings({"name": "x", "context": "kind-x", "kubeconfig": "terraform/kubeconfig", "webui_port": 3999})
+        for cwd in (self.root, self.repo / "scripts"):
+            self.calls.write_text("")
+            _, calls = self.script("ai-start.sh", cwd=cwd)
+            used = {c.split()[2] for c in calls if c.startswith("kubectl ")}
+            self.assertEqual(used, {str(self.repo.resolve() / "terraform/kubeconfig")})
 
     def test_update_openwebui(self):
         self.with_remote()
@@ -172,7 +217,7 @@ class TestFreePorts(unittest.TestCase):
         real = os.kill
         self.patch(free_ports.os, "kill", lambda pid, sig: (self.signals.append((pid, sig)), real(pid, sig))[1])
         self.ports = {n: self.free_port() for n in ("daily", "coder")}
-        self.patch(free_ports, "SERVICES", {n: (p, free_ports._server("mlx_lm.server", p)) for n, p in self.ports.items()})
+        self.patch(free_ports, "SERVICES", {n: (p, free_ports._server("mlx_lm.server", p, "org/model")) for n, p in self.ports.items()})
 
     def patch(self, obj, name, value):
         self.addCleanup(setattr, obj, name, getattr(obj, name))
@@ -183,10 +228,10 @@ class TestFreePorts(unittest.TestCase):
         with contextlib.closing(socket.create_server(("127.0.0.1", 0))) as s:
             return s.getsockname()[1]
 
-    def server(self, name, program="mlx_lm.server", *extra):
+    def server(self, name, program="mlx_lm.server", *extra, model="org/model"):
         path = self.dir / program
         path.write_text(SERVER)
-        p = subprocess.Popen([sys.executable, str(path), "--port", str(self.ports[name]), *extra], stdout=subprocess.PIPE)
+        p = subprocess.Popen([sys.executable, str(path), "--model", model, "--port", str(self.ports[name]), *extra], stdout=subprocess.PIPE)
         self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait(), p.stdout.close()))
         p.stdout.readline()
         # collected as soon as it ends, like a server started from another terminal (a zombie would still be listed)
@@ -206,6 +251,50 @@ class TestFreePorts(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn(str(other.pid), problems[0])
         self.assertEqual((self.signals, own.poll(), other.poll()), ([], None, None))
+
+    def test_same_program_with_another_model_is_foreign(self):
+        for model in ("other/model", "org/model-2", "x/org/model"):
+            with self.subTest(model):
+                p = self.server("daily", model=model)
+                self.assertEqual(len(free_ports.free(["daily"])), 1)
+                self.assertEqual((self.signals, p.poll()), ([], None))
+                p.kill()
+                p.wait()
+                self.signals.clear()             # that was this test
+
+    def test_unclear_owner_stops_everything(self):
+        p = self.server("daily")
+        broken = self.dir / "broken"
+        broken.mkdir()
+        for tool in ("lsof", "ps"):
+            with self.subTest(tool):
+                (broken / tool).write_text("#!/bin/sh\necho 'no permission' >&2\nexit 1\n")
+                (broken / tool).chmod(0o755)
+                self.patch(os, "environ", {**os.environ, "PATH": f"{broken}:{os.environ['PATH']}"})
+                with self.assertRaises(free_ports.Unclear):
+                    free_ports.free(["daily"])
+                with self.assertRaises(SystemExit) as e:
+                    free_ports.main(["daily"])
+                self.assertIn("nothing started", str(e.exception))
+                (broken / tool).unlink()
+        self.patch(free_ports, "describe", lambda pid: None)      # listening, but ps does not know it
+        self.assertIn("cannot be identified", free_ports.free(["daily"])[0])
+        self.assertEqual((self.signals, p.poll()), ([], None))
+
+    def test_watchdog_stops_only_our_daily(self):
+        from gateway.watchdog import DailyWatchdog
+        p = self.server("daily", model="other/model")
+        with self.assertLogs("gateway.watchdog", "ERROR") as logs:
+            DailyWatchdog(self.ports["daily"]).report_dead()
+        self.assertEqual((self.signals, p.poll()), ([], None))
+        self.assertIn("nichts beendet", logs.output[-1])
+        p.kill()
+        p.wait()
+        self.signals.clear()                     # that was this test
+        p = self.server("daily")
+        with self.assertLogs("gateway.watchdog", "ERROR"):
+            DailyWatchdog(self.ports["daily"]).report_dead()
+        self.assertEqual(self.signals, [(p.pid, signal.SIGTERM)])
 
     def test_server_of_another_user_is_foreign(self):
         p = self.server("daily")
@@ -250,6 +339,41 @@ class TestFreePorts(unittest.TestCase):
             text = (REPO / "scripts" / name).read_text()
             self.assertNotIn("lsof", text)
             self.assertRegex(text, r"free_ports\.py.*\|\| exit 1")
+
+
+class TestOneStarter(unittest.TestCase):
+    """ai-qwen.sh twice: the second one must neither stop nor start anything."""
+    def test_second_start_gives_way(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            scripts, calls = root / "scripts", root / "calls"
+            (scripts / "gateway").mkdir(parents=True)
+            shutil.copy2(REPO / "scripts/ai-qwen.sh", scripts)
+            log = f"import sys\nopen({str(calls)!r}, 'a').write(sys.argv[0].rsplit('/', 1)[1] + '\\n')\n"
+            (scripts / "free_ports.py").write_text(log)
+            (scripts / "ai_gateway.py").write_text(log + "import time\ntime.sleep(30)\n")
+            (scripts / "gateway/config.py").write_text("print('/bin/sleep 30 x')\n".replace(" x", ""))
+            env = {**os.environ, "HOME": str(root)}
+            cmd = ["bash", str(scripts / "ai-qwen.sh")]
+
+            def start():
+                p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+                self.addCleanup(lambda: (p.poll() is None and os.killpg(p.pid, signal.SIGKILL), p.wait(), p.stdout.close()))
+                for line in p.stdout:
+                    if "this window" in line or "already running" in line:
+                        return p, line
+                self.fail("ended without a message")
+            first, _ = start()
+            second, message = start()
+            self.assertIn(f"PID {first.pid}", message)
+            self.assertEqual((second.wait(10), first.poll(), calls.read_text().count("free_ports.py")), (1, None, 1))
+            first.terminate()
+            first.wait(10)
+            third, message = start()                               # free again, whatever happened to the first one
+            self.assertIn("this window", message)
+            third.kill()                                           # even SIGKILL leaves no lock behind: its servers do not hold it
+            third.wait(10)
+            self.assertIn("this window", start()[1])
 
 
 if __name__ == "__main__":

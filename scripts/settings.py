@@ -18,7 +18,7 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from i18n import _config, save_config
@@ -31,7 +31,7 @@ ENVIRONMENT_FILE = Path(__file__).resolve().parent.parent / "environment.json"
 class Environment:
     name: str = "dev"                     # shown in reports; others than dev get the backup folder ~/Backups/<name>
     context: str = "docker-desktop"       # kubectl context: always passed, never "whatever is active right now"
-    kubeconfig: str = ""                  # "" = kubectl's default
+    kubeconfig: str = ""                  # "" = kubectl's default; a relative path starts at the checkout
     webui_port: int = 3000                # Open WebUI on this Mac
     webui_service: str = "LoadBalancer"   # NodePort where nothing provides load balancers (kind)
     ingress: str = "cloud"                # ingress-nginx manifest: deploy/static/provider/<ingress>
@@ -67,6 +67,10 @@ def load_environment(path: Path = ENVIRONMENT_FILE) -> Environment:
         raise SystemExit(f"{path}: name may contain a-z, 0-9 and -, daily_at must be HH:MM")
     if type(env.webui_port) is not int or not 0 < env.webui_port < 65536 or not env.context:
         raise SystemExit(f"{path}: webui_port must be a port number, context must not be empty")
+    if not isinstance(env.kubeconfig, str):
+        raise SystemExit(f"{path}: kubeconfig must be a path")
+    if env.kubeconfig:   # absolute from here on: the scripts are called from any folder
+        env = replace(env, kubeconfig=str(path.resolve().parent / os.path.expanduser(env.kubeconfig)))
     return env
 
 

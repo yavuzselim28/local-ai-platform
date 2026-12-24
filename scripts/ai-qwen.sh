@@ -8,6 +8,7 @@
 #             request with an image, stops it after QWEN_VISION_IDLE_MIN minutes (default 10) → frees ~16GB RAM
 #   Coder and vision are never loaded together (QWEN_ONE_ON_DEMAND=0 allows both).
 # If Daily hangs or crashes, it is restarted automatically (watchdog in the gateway, at most 5× in 10 minutes).
+# Only one of these runs at a time: a second start stops with a message instead of fighting over the Daily model.
 # Ctrl-C stops everything. Models, ports and parameters live in scripts/gateway/config.py
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,10 +16,21 @@ LOGS="$HOME/Library/Logs"
 read -r -a DAILY_CMD <<< "$(python3 "$SCRIPTS/gateway/config.py" cmd daily)" || exit 1
 export QWEN_CODER_IDLE_MIN="${QWEN_CODER_IDLE_MIN:-15}"
 
+# The lock belongs to this open file: it is gone as soon as this script ends, however it ends. 9>&- below keeps the servers
+# from inheriting it.
+mkdir -p "$LOGS"
+LOCK="${AI_QWEN_LOCK:-$HOME/Library/Caches/local-ai-platform/ai-qwen.lock}"
+mkdir -p "$(dirname "$LOCK")" && exec 9>>"$LOCK" || exit 1
+if ! python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
+  echo "[ai-qwen] ✗ ai start is already running in another terminal (PID $(cat "$LOCK")) — end it there with Ctrl-C first" >&2
+  exit 1
+fi
+echo $$ > "$LOCK"
+
 # A previous run is stopped first; anything else on these ports is reported and left alone (scripts/free_ports.py)
 python3 "$SCRIPTS/free_ports.py" daily coder gateway vision || exit 1
 
-python3 "$SCRIPTS/ai_gateway.py" > "$LOGS/ai-gateway.log" 2>&1 &
+python3 "$SCRIPTS/ai_gateway.py" > "$LOGS/ai-gateway.log" 2>&1 9>&- &
 GATEWAY_PID=$!
 echo "[ai-qwen] Gateway (qwen-auto/-fast/-coder) → :8083 — log: $LOGS/ai-gateway.log"
 echo "[ai-qwen] Coder starts on demand, unloads after ${QWEN_CODER_IDLE_MIN} min idle — log: $LOGS/mlxlm-coder.log"
@@ -41,7 +53,7 @@ trap 'cleanup; exit 0' INT TERM
 trap cleanup EXIT
 RESTARTS=()
 while :; do
-  "${DAILY_CMD[@]}" &
+  "${DAILY_CMD[@]}" 9>&- &
   DAILY_PID=$!
   wait "$DAILY_PID"
   [ "$STOPPING" = 1 ] && break

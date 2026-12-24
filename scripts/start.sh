@@ -11,17 +11,33 @@ echo "🚀 Starting Platform Stack..."
 sudo ifconfig lo0 alias 10.254.254.254 255.255.255.255 2>/dev/null
 
 # scale up the Open WebUI pod (models run via MLX on the host)
-"${KUBECTL[@]}" scale deployment open-webui -n ai --replicas=1
+stop() { echo "✗ $*" >&2; exit 1; }
+"${KUBECTL[@]}" scale deployment open-webui -n ai --replicas=1 || stop "Open WebUI ließ sich nicht starten"
 echo "⏳ Warte bis Pods ready sind..."
-"${KUBECTL[@]}" wait --for=condition=ready pod -l app=open-webui -n ai --timeout=120s
+"${KUBECTL[@]}" wait --for=condition=ready pod -l app=open-webui -n ai --timeout=120s || stop "Open WebUI ist nach 2 min nicht bereit"
 
-# kill our own ingress port-forward on port 80 if still active (not those of other ports or services)
-sudo pkill -f "port-forward svc/ingress-nginx-controller 80:80" 2>/dev/null
+"${KUBECTL[@]}" apply -f "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/k8s/open-webui-ingress.yaml" || stop "Ingress nicht angelegt"
+
+# port-forward on port 80 (chat.local). One left over from an earlier start is ended first: the full command with the cluster
+# must match, so the one of another checkout keeps running (port 80 is taken then, reported below).
+FORWARD=(port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx)
+answers() { curl -s -m 3 -o /dev/null http://127.0.0.1:80; }
+sudo pkill -f "^$(printf '%s' "${KUBECTL[*]} ${FORWARD[*]}" | sed 's/[][\.*^$+?(){}|]/\\&/g')\$" 2>/dev/null
 sleep 2
-
-# port-forward on port 80 (chat.local)
-"${KUBECTL[@]}" apply -f "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/k8s/open-webui-ingress.yaml"
-"${SUDO_KUBECTL[@]}" port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx &
+FORWARD_PID=""
+if answers; then   # Docker Desktop publishes LoadBalancer services on this Mac by itself
+  [ "$("${KUBECTL[@]}" get svc ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.type}')" = LoadBalancer ] ||
+    stop "Port 80 ist schon belegt, z. B. durch chat-local eines anderen Checkouts"
+else
+  "${SUDO_KUBECTL[@]}" "${FORWARD[@]}" &
+  FORWARD_PID=$!
+  for _ in $(seq 1 15); do
+    answers && break
+    kill -0 "$FORWARD_PID" 2>/dev/null || stop "Port-Forward auf Port 80 ist beendet"
+    sleep 1
+  done
+  answers || { kill "$FORWARD_PID" 2>/dev/null; stop "Port-Forward auf Port 80 antwortet nicht"; }
+fi
 
 echo "✅ Done!"
 echo "🤖 Open WebUI: http://chat.local"
@@ -31,5 +47,6 @@ echo "  ai-qwen-mlx    → MLXServer: Qwen3.8-27B Daily (Port 8081) + Qwen3-Code
 echo "  ai-chat        → Terminal-Chat mit Auto-Routing (Daily/Coder)"
 echo "  ai-qwen-vllm   → vllm-swift + TurboQuant, Qwen3.8-27B (Port 8000)"
 echo ""
+[ -n "$FORWARD_PID" ] || exit 0   # nothing of ours is running
 echo "Press Ctrl+C to stop"
 wait
