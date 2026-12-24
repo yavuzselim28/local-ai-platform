@@ -112,13 +112,13 @@ def daily_probe() -> tuple[bool, str]:
 def check_ai_stack(r: Result) -> None:
     h = http_json("http://localhost:8083/health", timeout=5)
     if h is None:
-        r.add(tr("AI stack"), "Gateway", INFO, tr("not running (ai-start when needed)"))
+        r.add(tr("AI stack"), "Gateway", INFO, tr("not running (ai start when needed)"))
     else:
         daily_ok, daily_msg = bool(h.get("daily")), tr("ready") if h.get("daily") else "NICHT erreichbar"
         if daily_ok:   # /v1/models alone doesn't detect a hung Daily → real mini request (1 token)
             daily_ok, why = daily_probe()
             daily_msg = tr("ready") if daily_ok else tr("does not answer ({why}) — the gateway restarts it with the next "
-                                                     "request, otherwise ai-start",
+                                                     "request, otherwise ai start",
                                                      why=why)
         r.add(tr("AI stack"), "Gateway", OK if daily_ok else WARN, f"Daily {daily_msg}, Coder: {h.get('coder_state', '?')}")
     st = http_json(f"{MEMPALACE_URL}/statusz", timeout=5)
@@ -159,7 +159,7 @@ def check_websearch(r: Result) -> None:
                   timeout=10)
     if rc != 0:
         r.add(tr("AI stack"), tr("Web search"), WARN, tr("SearXNG is missing — kubectl apply -f {repo_dir}/k8s/searxng.yaml (or "
-                                               "ai-start)",
+                                               "ai start)",
                                                repo_dir=REPO_DIR))
     elif out.strip() != "1":
         r.add(tr("AI stack"), tr("Web search"), WARN, tr("SearXNG pod not ready (kubectl -n search get pods)"))
@@ -185,7 +185,7 @@ def check_remote(r: Result) -> None:
     if on is None:
         r.add(tr("AI stack"), tr("Phone access"), INFO, tr("state unclear — Tailscale did not answer (e.g. right after waking up)"))
     elif not on:
-        r.add(tr("AI stack"), tr("Phone access"), INFO, tr("off — turn it on with the command ai-remote on"))
+        r.add(tr("AI stack"), tr("Phone access"), INFO, tr("off — turn it on with the command ai remote on"))
     elif st.get("BackendState") != "Running":
         r.add(tr("AI stack"), tr("Phone access"), WARN, tr("access on, but Tailscale {backendstate}", backendstate=st.get('BackendState') or tr("off")))
     else:

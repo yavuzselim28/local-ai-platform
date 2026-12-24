@@ -271,7 +271,7 @@ class TestI18n(unittest.TestCase):
             with self.subTest(lang=code):
                 self.assertTrue(all(texts))
         self.assertIn("Unterbefehle", ai.help_command(ai.COMMANDS["ops"], color=False))
-        self.assertIn("Aufruf: ops", build_parser().format_help())
+        self.assertIn("Aufruf: ai ops", build_parser().format_help())
 
 
 class TestUpdateChannel(unittest.TestCase):

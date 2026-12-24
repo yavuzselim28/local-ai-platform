@@ -1,7 +1,7 @@
 #!/bin/bash
 # chat-local — also make Open WebUI reachable at http://chat.local:
 #   scale up the Open WebUI pod, apply the ingress, port-forward the ingress controller on port 80 (needs sudo).
-# For normal use ai-start is enough (Open WebUI at http://localhost:3000).
+# For normal use ai start is enough (Open WebUI at http://localhost:3000).
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cluster.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/i18n.sh"
@@ -54,9 +54,9 @@ echo "✅ Done!"
 echo "🤖 Open WebUI: http://chat.local"
 echo ""
 t "Start the AI backends:"
-t "  ai-qwen-mlx    → MLXServer: Qwen3.8-27B Daily (port 8081) + Qwen3-Coder-30B (port 8082) ✅ recommended"
-t "  ai-chat        → terminal chat with auto routing (Daily/Coder)"
-echo "  ai-qwen-vllm   → vllm-swift + TurboQuant, Qwen3.8-27B (port 8000)"
+t "  ai models mlx  → MLXServer: Qwen3.8-27B Daily (port 8081) + Qwen3-Coder-30B (port 8082) ✅ recommended"
+t "  ai chat        → terminal chat with auto routing (Daily/Coder)"
+echo "  ai models vllm → vllm-swift + TurboQuant, Qwen3.8-27B (port 8000)"
 echo ""
 [ -n "$FORWARD_PID" ] || exit 0   # nothing of ours is running
 echo "Press Ctrl+C to stop"

@@ -1,5 +1,5 @@
-"""ops-status / ai-report: overview of the ops team, reports and change history. Read-only (except for the
-"last viewed" timestamp for ai-report)."""
+"""ai ops status / ai ops report: overview of the ops team, reports and change history. Read-only (except for the
+"last viewed" timestamp for ai ops report)."""
 from __future__ import annotations
 
 import plistlib
@@ -131,13 +131,13 @@ def show() -> None:
     backups = sorted(BACKUP_DIR.glob("webui-*.db"))
     if backups:
         print(tr("\n{b}Open WebUI backups{r}: {count}, latest {name}", b=B, r=R, count=len(backups), name=backups[-1].name))
-    print(tr("\n{d}Read the report: ai-report · Changes: ai-report --changes · Live log: tail -f "
+    print(tr("\n{d}Read the report: ai ops report · Changes: ai ops report --changes · Live log: tail -f "
              "$HOME/Library/Logs/{daily_job}.log · Run now: launchctl kickstart gui/$(id "
              "-u)/local-ai-platform.{daily_job}{r}",
              d=D, daily_job=ENVIRONMENT.daily_job, r=R))
 
 
-# ── Approvals and change history (ai-report) ───────────────
+# ── Approvals and change history (ai ops report) ───────────────
 # with the German values that entries until 2026-12-25 have
 RESULT_ICON = {"ok": "✅", "rolled back": "↩️", "failed": "❌", "zurückgerollt": "↩️", "fehlgeschlagen": "❌"}
 TRIGGER_LABEL = {"auto": tr("automatically"), "manual": tr("by hand"), "approved": tr("approved by you"),
@@ -148,7 +148,7 @@ def print_pending() -> None:
     pending = pending_approvals()
     if not pending:
         return
-    print(tr("\n{b}⏳ Waiting for your approval{r}  {d}(ops approve){r}", b=B, r=R, d=D))
+    print(tr("\n{b}⏳ Waiting for your approval{r}  {d}(ai ops approve){r}", b=B, r=R, d=D))
     for name, item in pending.items():
         print(f"  {name}: {item['current']} → {item['target']} — {item.get('reason', '')[:140]}")
 
@@ -167,7 +167,7 @@ def change_line(e: dict) -> str:
 
 
 def show_report() -> None:
-    """ai-report: first what happened since the last look, then the latest report."""
+    """ai ops report: first what happened since the last look, then the latest report."""
     seen = load_state("seen").get("report", "")
     changes = load_changes(since=seen)
     since = tr("since {seen}", seen=seen[:16].replace('T', ' ')) if seen else tr("so far")
@@ -177,7 +177,7 @@ def show_report() -> None:
     path = REPORT_DIR / "latest.md"
     print(f"\n{D}{'─' * 70}{R}")
     print(path.read_text() if path.exists() else tr("no report yet"))
-    print(tr("{d}Older reports: ls {report_dir} · Change history: ai-report --changes{r}",
+    print(tr("{d}Older reports: ls {report_dir} · Change history: ai ops report --changes{r}",
              d=D, report_dir=REPORT_DIR, r=R))
     save_state("seen", {**load_state("seen"), "report": datetime.now().isoformat(timespec="seconds")})
 

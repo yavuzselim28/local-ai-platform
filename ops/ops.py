@@ -2,7 +2,7 @@
 """Ops coordinator: calls the agents and lets the reporter sum up.
 
   python3 ops/ops.py [status]            # overview: schedules, last runs, latest report (alias: ops-status)
-  python3 ops/ops.py report              # report + what the agents did since you last looked (ai-report)
+  python3 ops/ops.py report              # report + what the agents did since you last looked (ai ops report)
   python3 ops/ops.py report --changes    # change history: what was updated when and why (--days N)
   python3 ops/ops.py approve             # look at queued minor/major versions and approve them with y/n (--yes: all)
   python3 ops/ops.py health              # check state + available updates, report + notification
@@ -70,7 +70,7 @@ def wait_for_cluster(seconds: int = 300) -> None:
 
 
 def save_status(level: str) -> None:
-    """For "ops status" and watch.py: what this checkout runs and how the last daily run ended."""
+    """For "ai ops status" and watch.py: what this checkout runs and how the last daily run ended."""
     rc, version = git("describe", "--tags", "--always")
     save_state("status", {"name": ENVIRONMENT.name, "version": version if rc == 0 else "", "level": level,
                           "time": datetime.now().isoformat(timespec="seconds")})
@@ -78,11 +78,11 @@ def save_status(level: str) -> None:
 
 def overview() -> str:
     """ops --help: short overview grouped by task (built from cli_spec, so it matches the commands)."""
-    width = max(len(f"ops {n}") for _title, names in GROUPS for n in names) + 2
+    width = max(len(f"ai ops {n}") for _title, names in GROUPS for n in names) + 2
     lines = [_("Ops team: checks, patches and rotates secrets — daily at 9:30 by itself (caught up at login)."),
-             _("Help for a command: ops COMMAND --help  (or: ai help ops COMMAND)")]
+             _("Help for a command: ai ops COMMAND --help  (or: ai help ops COMMAND)")]
     for title, names in GROUPS:
-        lines += ["", _(title)] + [f"  {'ops ' + n:<{width}} {_(COMMANDS[n][0])}" for n in names]
+        lines += ["", _(title)] + [f"  {'ai ops ' + n:<{width}} {_(COMMANDS[n][0])}" for n in names]
     lines += ["", _("Reports: ops/reports/ (latest.md) · exit code: 0 ok, 1 warning, 2 error, 3 crashed")]
     return "\n".join(lines)
 
@@ -112,7 +112,7 @@ def _help_args(p: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = OpsParser(prog="ops", usage="ops " + _("[COMMAND] [OPTIONS]"), description=overview(), add_help=False,
+    p = OpsParser(prog="ai ops", usage="ai ops " + _("[COMMAND] [OPTIONS]"), description=overview(), add_help=False,
                   formatter_class=HelpFormat)
     _help_args(p)
     # every option has a default here, so the dispatch can read any of them whatever the command
@@ -120,8 +120,8 @@ def build_parser() -> argparse.ArgumentParser:
                    yes=False, write=False, changes=False, days=30, daily=False)
     sub = p.add_subparsers(dest="command", help=argparse.SUPPRESS)
     for name, (summary, details, options) in COMMANDS.items():
-        c = sub.add_parser(name, add_help=False, formatter_class=HelpFormat, prog=f"ops {name}",
-                           usage=f"ops {name}" + (" " + _("[OPTIONS]") if options else ""),
+        c = sub.add_parser(name, add_help=False, formatter_class=HelpFormat, prog=f"ai ops {name}",
+                           usage=f"ai ops {name}" + (" " + _("[OPTIONS]") if options else ""),
                            description=f"{_(summary)}\n\n{_(details)}")
         _help_args(c)
         for flag, text in options:
@@ -160,7 +160,7 @@ def main() -> int:
         ok, msg = store_admin_key()
         print(("✅ " if ok else "❌ ") + msg)
         if ok:
-            print(tr("   Check: ops rotate --dry-run · also update it in Passwords"))
+            print(tr("   Check: ai ops rotate --dry-run · also update it in Passwords"))
         return 0 if ok else 1
 
     mode = "daily"
@@ -236,7 +236,7 @@ def approve(a) -> int:
                 print(tr("  → stays queued"))
     if not chosen:
         if not interactive and not a.yes:
-            print(tr("\nTo approve: ops approve (in a terminal) or ops approve --yes"))
+            print(tr("\nTo approve: ai ops approve (in a terminal) or ai ops approve --yes"))
         return 0
     with Lock(HOST_LOCK), Lock():
         for name in chosen:
@@ -259,7 +259,7 @@ EXIT_CRASH = 3
 def crash_report(argv: list[str]) -> str:
     """Write a report even on a crash — otherwise latest.md silently shows the old state."""
     stamp = time.strftime("%Y-%m-%d_%H%M")
-    md = (tr("# Ops report {now} — 💥 CRASHED\n\nCommand: `ops {argv}`\n\nThe run ended before a normal report could be "
+    md = (tr("# Ops report {now} — 💥 CRASHED\n\nCommand: `ai ops {argv}`\n\nThe run ended before a normal report could be "
              "written.\n\n```\n{trace}```\n",
              now=time.strftime('%d.%m.%Y %H:%M'), argv=' '.join(argv), trace=traceback.format_exc()))
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -278,7 +278,7 @@ if __name__ == "__main__":
             path = crash_report(sys.argv[1:])
             print(tr("\nCrash report: {path}", path=path))
             if "--quiet" not in sys.argv:
-                notify(tr("Ops team {name}", name=ENVIRONMENT.name), tr("Run crashed — see ops status"), tr("💥 Crash"))
+                notify(tr("Ops team {name}", name=ENVIRONMENT.name), tr("Run crashed — see ai ops status"), tr("💥 Crash"))
         except Exception:  # noqa: BLE001 — the crash report itself must not crash again
             traceback.print_exc()
         sys.exit(EXIT_CRASH)

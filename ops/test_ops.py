@@ -2435,7 +2435,7 @@ class TestCli(unittest.TestCase):
             with self.subTest(name=name), contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
                 build_parser().parse_args([name, "--help"])
             self.assertEqual(e.exception.code, 0)
-            self.assertIn(f"usage: ops {name}", out.getvalue())
+            self.assertIn(f"usage: ai ops {name}", out.getvalue())
 
     def test_options_belong_to_their_command(self):
         err = io.StringIO()

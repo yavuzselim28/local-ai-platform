@@ -65,7 +65,7 @@ def user_id(headers) -> str:
 def memory_wing(headers, owner: str = "", require_user: bool = False) -> str | None:
     """Wing for this request's memories, or None = no memory at all.
 
-    The owner (QWEN_MEMORY_OWNER) and local clients without a user (ai-chat, scripts) share WING, so memories
+    The owner (QWEN_MEMORY_OWNER) and local clients without a user (ai chat, scripts) share WING, so memories
     filed before the split stay reachable. Every other user gets USER_WING_PREFIX + id. require_user: requests
     without a user get no memory (several users)."""
     if not memory_wanted(headers):

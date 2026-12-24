@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts the local Qwen models on mlx_lm.server (the official MLX server) plus the AI gateway:
 #   Daily   → Qwen3.8-27B            (port 8081, foreground, always loaded)
-#   Gateway → qwen-auto / qwen-fast / qwen-coder (port 8083 — the only endpoint for Open WebUI and ai-chat)
+#   Gateway → qwen-auto / qwen-fast / qwen-coder (port 8083 — the only endpoint for Open WebUI and ai chat)
 #   Coder   → Qwen3-Coder-30B-A3B    (port 8082) — the gateway starts it on the first coding request and
 #             stops it after QWEN_CODER_IDLE_MIN minutes idle (default 15) → frees ~17–24GB RAM
 #   Vision  → Qwen3.8-27B with image understanding on mlx_vlm.server (port 8084) — the gateway starts it on the first
@@ -17,6 +17,7 @@ read -r -a DAILY_CMD <<< "$(python3 "$SCRIPTS/gateway/config.py" cmd daily)" || 
 export QWEN_CODER_IDLE_MIN="${QWEN_CODER_IDLE_MIN:-15}"
 
 mkdir -p "$LOGS"
+. "$SCRIPTS/ui.sh"
 . "$SCRIPTS/start_lock.sh"   # the servers below get 9>&-, so they do not inherit the lock
 
 # A previous run is stopped first; anything else on these ports is reported and left alone (scripts/free_ports.py)
@@ -24,10 +25,11 @@ python3 "$SCRIPTS/free_ports.py" daily coder gateway vision || exit 1
 
 python3 "$SCRIPTS/ai_gateway.py" > "$LOGS/ai-gateway.log" 2>&1 9>&- &
 GATEWAY_PID=$!
-echo "[ai-qwen] Gateway (qwen-auto/-fast/-coder) → :8083 — log: $LOGS/ai-gateway.log"
-echo "[ai-qwen] Coder starts on demand, unloads after ${QWEN_CODER_IDLE_MIN} min idle — log: $LOGS/mlxlm-coder.log"
-echo "[ai-qwen] Vision (images) starts on demand, unloads after ${QWEN_VISION_IDLE_MIN:-10} min idle — log: $LOGS/mlxvlm-vision.log"
-echo "[ai-qwen] Daily → :8081 (this window): ${DAILY_CMD[*]:2:1}"
+row info "Gateway" ":8083 · log: ${LOGS/#$HOME/~}/ai-gateway.log"
+MODEL="${DAILY_CMD[*]:2:1}"
+row info "Daily model" ":8081 · ${MODEL##*/} · log: this window"
+row info "Coder" "on demand, off after ${QWEN_CODER_IDLE_MIN} min · log: mlxlm-coder.log"
+row info "Vision (images)" "on demand, off after ${QWEN_VISION_IDLE_MIN:-10} min · log: mlxvlm-vision.log"
 
 # Daily in the background + wait: bash reacts to Ctrl-C/SIGTERM at once (with a foreground command the trap
 # would only run after it ends). On SIGTERM the gateway also stops a coder it started.
@@ -39,7 +41,7 @@ cleanup() {
   trap - INT TERM EXIT
   kill "$GATEWAY_PID" "$DAILY_PID" 2>/dev/null
   wait "$GATEWAY_PID" "$DAILY_PID" 2>/dev/null
-  echo "[ai-qwen] stopped"
+  row info "Models" "stopped"
 }
 trap 'cleanup; exit 0' INT TERM
 trap cleanup EXIT
@@ -52,9 +54,9 @@ while :; do
   now=$(date +%s)
   RESTARTS=($(for t in "${RESTARTS[@]}"; do [ $((now - t)) -lt 600 ] && echo "$t"; done) "$now")
   if [ "${#RESTARTS[@]}" -gt 5 ]; then
-    echo "[ai-qwen] Daily failed 5× in 10 minutes — giving up. Check the log above, then run ai-start again."
+    row fail "Daily model" "failed 5× in 10 minutes, giving up — check the log above, then run ai start again"
     break
   fi
-  echo "[ai-qwen] ⚠️  Daily stopped/crashed — restarting ($(date +%H:%M:%S))"
+  row warn "Daily model" "stopped or crashed, restarting ($(date +%H:%M:%S))"
   sleep 2
 done

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""ai-memory — look at the memory of the local AI (MemPalace) and tidy it up.
+"""ai memory — look at the memory of the local AI (MemPalace) and tidy it up.
 
-  ai-memory                      overview + the latest memories
-  ai-memory list [--all]         list memories (latest first; the last 20 without --all)
-  ai-memory search "question"    search by content (like the gateway)
-  ai-memory show ID              show one memory in full
-  ai-memory delete ID [ID …]     delete single ones
-  ai-memory forget "topic"       find what matches the topic, delete a selection (numbers or all)
-  ai-memory clear                delete EVERYTHING (backup to ~/Backups first)
-  ai-memory purge                remove the remains of deleted memories for good (rebuild, service off briefly),
+  ai memory                      overview + the latest memories
+  ai memory list [--all]         list memories (latest first; the last 20 without --all)
+  ai memory search "question"    search by content (like the gateway)
+  ai memory show ID              show one memory in full
+  ai memory delete ID [ID …]     delete single ones
+  ai memory forget "topic"       find what matches the topic, delete a selection (numbers or all)
+  ai memory clear                delete EVERYTHING (backup to ~/Backups first)
+  ai memory purge                remove the remains of deleted memories for good (rebuild, service off briefly),
                                  on request also the old backups
 
 IDs can be shortened (the last 8 characters are enough while they are unique).
@@ -155,7 +155,7 @@ def cmd_overview(_):
     if rows:
         print(tr("\n{bold}Latest{reset}:", bold=BOLD, reset=RESET))
         print_rows(rows[:10], "content_preview")
-        print(tr("\n{dim}More: ai-memory list --all · show ID · search \"…\" · forget \"…\" · clear{reset}",
+        print(tr("\n{dim}More: ai memory list --all · show ID · search \"…\" · forget \"…\" · clear{reset}",
                  dim=DIM, reset=RESET))
 
 
@@ -163,7 +163,7 @@ def cmd_list(a):
     rows = all_drawers()
     print_rows(rows if a.all else rows[:20], "content_preview")
     if not a.all and len(rows) > 20:
-        print(tr("{dim}… {count} more (ai-memory list --all){reset}", dim=DIM, count=len(rows) - 20, reset=RESET))
+        print(tr("{dim}… {count} more (ai memory list --all){reset}", dim=DIM, count=len(rows) - 20, reset=RESET))
 
 
 def cmd_search(a):
@@ -326,12 +326,12 @@ def cmd_clear(a):
         tar.add(Path.home() / ".mempalace", arcname=".mempalace", filter=lambda t: None if "/locks" in t.name else t)
     print(f"Backup: {backup}")
     delete([d["drawer_id"] for d in rows])
-    print(tr("{dim}Remains stay in the database file and in the backup until you run 'ai-memory purge'.{reset}",
+    print(tr("{dim}Remains stay in the database file and in the backup until you run 'ai memory purge'.{reset}",
              dim=DIM, reset=RESET))
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="ai-memory", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(prog="ai memory", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("list", help=tr("list them (latest first)"))
     s.add_argument("--all", action="store_true")

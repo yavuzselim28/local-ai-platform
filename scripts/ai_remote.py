@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""ai-remote — use Open WebUI from an iPhone/iPad/other devices, through Tailscale (private, with HTTPS).
+"""ai remote — use Open WebUI from an iPhone/iPad/other devices, through Tailscale (private, with HTTPS).
 
-  ai-remote          state: Tailscale, access, address for the phone, security check
-  ai-remote on       turn access on: https://<mac>.<tailnet>.ts.net:8443 → Open WebUI (localhost:3000)
-  ai-remote off      turn access off
+  ai remote          state: Tailscale, access, address for the phone, security check
+  ai remote on       turn access on: https://<mac>.<tailnet>.ts.net:8443 → Open WebUI (localhost:3000)
+  ai remote off      turn access off
 
 Only your own Tailscale devices reach the address ("tailscale serve"), not the internet
 ("tailscale funnel" is deliberately not used). Access survives restarts; it works while the
-Mac is awake and ai-start has run (Open WebUI on localhost:3000).
+Mac is awake and ai start has run (Open WebUI on localhost:3000).
 Requirements: Tailscale app signed in, HTTPS certificates allowed in the tailnet, Open WebUI login on.
 On the iPhone: Tailscale app (same account) → open the address in Safari → Share → "Add to Home Screen".
 """
@@ -103,7 +103,7 @@ def problems(st: dict) -> list[str]:
         out.append(tr("HTTPS certificates are off in the tailnet — https://login.tailscale.com/admin/dns → enable “HTTPS Certificates”"))
     auth = webui_auth()
     if auth is None:
-        out.append(tr("Open WebUI not reachable (localhost:{port}) — ai-start", port=WEBUI_PORT))
+        out.append(tr("Open WebUI not reachable (localhost:{port}) — ai start", port=WEBUI_PORT))
     elif not auth:
         out.append(tr("Open WebUI runs without login — set auth: \"True\" in charts/open-webui/values.yaml, then git commit + push"))
     elif (works := default_password_works()) is None:
@@ -127,20 +127,20 @@ def show() -> int:
     for p in issues:
         print(f"  {YELLOW}!{RESET} {p}")
     if on is False and not issues:
-        print(f"  {DIM}{tr('ready — turn it on with: ai-remote on')}{RESET}")
+        print(f"  {DIM}{tr('ready — turn it on with: ai remote on')}{RESET}")
     return 0
 
 
 def brief() -> int:
-    """One line for ai-start; nothing if sharing was never set up."""
+    """One line for ai start (state, name, text — tab separated, see ui.sh); nothing if sharing was never set up."""
     st = status()
     if not serving(st):
         return 0
     issues, label = problems(st), tr("Phone access")
     if issues:
-        print(f"{YELLOW}!{RESET} {label}: {issues[0]}")
+        print(f"warn\t{label}\t{issues[0]}")
     else:
-        print(f"{GREEN}✓{RESET} {label} → {url(st)}")
+        print(f"ok\t{label}\t{url(st)}")
     return 0
 
 
@@ -178,7 +178,7 @@ if __name__ == "__main__":
     elif cmd == "status":
         sys.exit(show())
     elif cmd in ("brief", "brief-en"):
-        if cmd == "brief-en":        # ai-start speaks English only
+        if cmd == "brief-en":        # ai start speaks English only
             os.environ["AI_LANG"] = "en"
         sys.exit(brief())
     elif cmd == "on":
@@ -186,4 +186,4 @@ if __name__ == "__main__":
     elif cmd == "off":
         sys.exit(turn_off())
     else:
-        sys.exit(tr("Unknown: {cmd} — ai-remote -h", cmd=cmd))
+        sys.exit(tr("Unknown: {cmd} — ai remote -h", cmd=cmd))

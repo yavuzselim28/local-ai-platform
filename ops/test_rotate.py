@@ -368,7 +368,7 @@ class TestDailyReadiness(RotationTest):
         self.webui._maybe_fail = lambda name: (_ for _ in ()).throw(WebUIError("/openai/config: HTTP 401"))
         c = self.check()
         self.assertEqual(c.level, WARN)
-        self.assertIn("ops admin-key", c.message)
+        self.assertIn("ai ops admin-key", c.message)
 
     def test_missing_admin_key_warns(self):
         self.assertIn("Schlüsselbund", self.check(webui=lambda: None).message)

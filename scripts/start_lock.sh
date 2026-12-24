@@ -6,7 +6,7 @@ if [ "${AI_START_LOCKED:-}" != "$$" ]; then
   LOCK="${AI_QWEN_LOCK:-$HOME/Library/Caches/local-ai-platform/ai-qwen.lock}"
   mkdir -p "$(dirname "$LOCK")" && exec 9>>"$LOCK" || exit 1
   if ! python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
-    echo "[ai-start] ✗ ai start is already running in another terminal (PID $(cat "$LOCK")) — end it there with Ctrl-C first" >&2
+    echo "  ✗ ai start is already running in another terminal (PID $(cat "$LOCK")) — end it there with Ctrl-C first" >&2
     exit 1
   fi
   echo $$ > "$LOCK"

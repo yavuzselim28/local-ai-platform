@@ -70,7 +70,8 @@ local-ai-platform/          # cloned to ~/mac-setup
 │   └── searxng.yaml                  # SearXNG web search (namespace search)
 ├── scripts/
 │   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI, both models
-│   ├── ai_remote.py         # ai-remote: Open WebUI on the phone via Tailscale serve
+│   ├── ui.sh                # How the start looks: logo, aligned lines, closing panel
+│   ├── ai_remote.py         # ai remote: Open WebUI on the phone via Tailscale serve
 │   ├── ai-qwen.sh           # Daily (:8081, supervised: restarted if it crashes or hangs) + gateway (:8083)
 │   ├── gateway/             # AI gateway package: one responsibility per module
 │   │   ├── config.py        #   single source of truth: models, ports, sampling, server commands, switches
@@ -121,7 +122,7 @@ One entry point for everything, like `gh` or `az` (`scripts/ai.py`, linked to `~
 ```bash
 ai                       # overview: commands grouped by task, with their subcommands
 ai help ops              # a command: subcommands, options, examples
-ai help ops rotate       # a subcommand
+ai help ai ops rotate       # a subcommand
 ai ops rotate --dry-run  # runs it — arguments go to the tool unchanged
 ai ops <TAB>             # tab completion with descriptions (zsh)
 ai config lang de        # German help, output, reports and completion (default English; AI_LANG=de for one call)
@@ -184,7 +185,7 @@ Models run natively on the host via MLX (Apple Silicon GPU, unified memory) — 
 | Daily | Qwen3.8-27B (MLX 4-bit) | 8081 | ~16GB | General questions, reasoning |
 | Coder | Qwen3-Coder-30B-A3B (MLX 4-bit) | 8082 | ~17GB | Code; MoE → fast |
 | Vision | Qwen3.8-27B (same checkpoint) on mlx_vlm.server | 8084 | ~16GB | Images: photos, screenshots, handwriting |
-| Alternative | Qwen3.8-27B on vllm-swift | 8000 | ~16GB | TurboQuant KV cache, batching (`ai-qwen-vllm`) |
+| Alternative | Qwen3.8-27B on vllm-swift | 8000 | ~16GB | TurboQuant KV cache, batching (`ai models vllm`) |
 
 The gateway starts the coder on the first coding request and unloads it after 15 minutes idle, and the
 vision server on the first request with an image (unloaded after 10 minutes idle), so most of the time only
@@ -234,14 +235,14 @@ unless search results are already in the conversation. Measured: easy questions 
 - *Loop guard* — stops answers that repeat themselves.
 
 The coder only gets research tools (web search, fetch URL, uploaded files) out of Open WebUI's ~39 built-in tools.
-Statistics per request (routing, time to first token, thinking, triage decisions): `ai-stats`.
+Statistics per request (routing, time to first token, thinking, triage decisions): `ai stats`.
 
 **API key.** Every request except `/health` needs `Authorization: Bearer <key>` (Open WebUI's OCR sends
 `token <key>`), otherwise 401 — so the user header for per-user memory can be trusted. The key file
 `~/Library/Application Support/ai-gateway/api-key` holds one key per line (first = current, all accepted) and is
-re-read on change, no restart. ai-chat, the ops agents and the live tests send its first line; Open WebUI gets the
+re-read on change, no restart. ai chat, the ops agents and the live tests send its first line; Open WebUI gets the
 key from the SOPS secret (`openWebui.gatewayKeySecret`, `$(GATEWAY_KEY)`) and stores it in its database. Without a
-key file the gateway is open (single-user Mac only). **Rotation:** automatically every 90 days or `ops rotate`,
+key file the gateway is open (single-user Mac only). **Rotation:** automatically every 90 days or `ai ops rotate`,
 without downtime — [docs/runbooks/secret-rotation.md](docs/runbooks/secret-rotation.md).
 
 ### Memory (MemPalace, :8765)
@@ -260,11 +261,11 @@ LaunchAgent on loopback only and stores every exchange verbatim (wing `chats`, r
   `X-OpenWebUI-User-Id`); every user gets an own wing `chats-<id>`, so memories never cross between people
   sharing the box. The owner keeps the wing `chats`: put their Open WebUI user id in
   `~/Library/Application Support/ai-gateway/memory-owner` (or `QWEN_MEMORY_OWNER`). Requests without a user
-  (ai-chat, scripts) use `chats` too; `QWEN_MEMORY_REQUIRE_USER=1` gives them no memory instead. The header is
-  only trustworthy with the gateway's API key (see AI gateway) or when nobody else can reach the gateway. `ai-memory` shows only `chats`.
+  (ai chat, scripts) use `chats` too; `QWEN_MEMORY_REQUIRE_USER=1` gives them no memory instead. The header is
+  only trustworthy with the gateway's API key (see AI gateway) or when nobody else can reach the gateway. `ai memory` shows only `chats`.
 - If MemPalace is down, chats simply run without memory. Off switch: `QWEN_MEMORY=0`; per request the header
   `X-Qwen-Memory: off` (used by the live tests and the ops agents, so their traffic never lands in memory).
-- Inspect and clean up with `ai-memory` (`scripts/memory_cli.py`): overview, `list`, `search "…"`, `show ID`,
+- Inspect and clean up with `ai memory` (`scripts/memory_cli.py`): overview, `list`, `search "…"`, `show ID`,
   `delete ID`, `forget "topic"` (pick matches by number), `clear` (everything, backup first),
   `purge` (rebuilds the palace so traces of deleted memories are gone from disk too).
   Backups: on every (daily) run of the patch agent (`~/Backups/mempalace-*.tar.gz`).
@@ -272,10 +273,10 @@ LaunchAgent on loopback only and stores every exchange verbatim (wing `chats`, r
 ### Web Search (SearXNG)
 SearXNG runs in the cluster (`k8s/searxng.yaml`, namespace `search`, only reachable inside the cluster).
 Open WebUI uses it via `http://searxng.search.svc.cluster.local:8080/search?q=<query>` — toggle web search
-per chat with the globe icon. `ai-start` deploys it if missing; the health agent checks it.
+per chat with the globe icon. `ai start` deploys it if missing; the health agent checks it.
 
 ### Phone Access (Tailscale)
-`ai-remote on` publishes Open WebUI with `tailscale serve` at `https://<mac>.<tailnet>.ts.net:8443` — reachable
+`ai remote on` publishes Open WebUI with `tailscale serve` at `https://<mac>.<tailnet>.ts.net:8443` — reachable
 only from your own Tailscale devices (no `funnel`, nothing public). It refuses to turn on while Tailscale
 is logged out, HTTPS certificates are off, Open WebUI has no login, or the default password is unchanged.
 Port 8443, not 443: Docker Desktop binds `*:443` for the ingress-nginx LoadBalancer and would catch the connections.
@@ -291,8 +292,8 @@ to catch up runs missed while the Mac was off).
 | Agent | Task |
 |-------|------|
 | Health | Docker/K8s, pod restarts, disk/swap/RAM, AI stack incl. memory, secrets (rotation ready: admin key valid, Open WebUI in sync), repo state, available updates — read-only |
-| Patch | One daily run: Homebrew incl. Docker Desktop, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`), mlx-lm (tested via test stack), MemPalace (backup every run; update → check → rollback of version and data), ArgoCD/ingress-nginx: patches always, minor/major versions automatically when the scout finds nothing affecting this setup, otherwise queued for `ops approve` (y/n) — all with rollback |
-| Rotation | Gateway API key: every 90 days in the patch run or `ops rotate`, without downtime (key file new+old → SOPS commit → ArgoCD → Open WebUI admin API → chat check → old key rejected), rollback on every step, only fingerprints in reports |
+| Patch | One daily run: Homebrew incl. Docker Desktop, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`), mlx-lm (tested via test stack), MemPalace (backup every run; update → check → rollback of version and data), ArgoCD/ingress-nginx: patches always, minor/major versions automatically when the scout finds nothing affecting this setup, otherwise queued for `ai ops approve` (y/n) — all with rollback |
+| Rotation | Gateway API key: every 90 days in the patch run or `ai ops rotate`, without downtime (key file new+old → SOPS commit → ArgoCD → Open WebUI admin API → chat check → old key rejected), rollback on every step, only fingerprints in reports |
 | Scout | Reads release notes between installed and latest version with the local model: security fixes, breaking changes, and whether they affect the configuration actually in use |
 | Reporter | Markdown report + macOS notification |
 

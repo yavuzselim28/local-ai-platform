@@ -9,7 +9,7 @@ re-assessed as soon as the model runs. For minor/major versions the keyword sear
 "not checked by the model" instead of "nothing notable".
 
 The patch agent uses assess() + auto_ok(): minor/major versions are only applied automatically if the
-model read the notes and nothing affects this setup — otherwise they wait for "ops approve".
+model read the notes and nothing affects this setup — otherwise they wait for "ai ops approve".
 """
 from __future__ import annotations
 

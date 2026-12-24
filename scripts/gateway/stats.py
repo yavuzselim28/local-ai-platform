@@ -1,4 +1,4 @@
-"""Statistics: one JSON line per request/event (analysed with ai-stats), with size-based rotation."""
+"""Statistics: one JSON line per request/event (analysed with ai stats), with size-based rotation."""
 from __future__ import annotations
 
 import json

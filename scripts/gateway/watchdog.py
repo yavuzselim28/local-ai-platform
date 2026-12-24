@@ -2,7 +2,7 @@
 
 Found 2026-12-05: after ~11 minutes of continuous thinking mlx_lm's generation thread died
 ([metal::malloc] Resource limit (499000) exceeded). The process kept running and /v1/models answered normally —
-but every chat request only got {"error": "generation thread died"}. Neither the gateway nor the ops report
+but every chat request only got {"error": "generation thread died"}. Neither the gateway nor the ai ops report
 noticed; all chats were broken until a manual restart.
 
 Flow: the gateway sees the error in a response → stops our Daily server (scripts/free_ports.py: never another program) →

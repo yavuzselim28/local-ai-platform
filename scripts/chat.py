@@ -88,7 +88,7 @@ def stream(model_id, messages, show_think):
 
 # ── Main loop ─────────────────────────────────────────────────
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="ai-chat", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(prog="ai chat", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--show-think", action="store_true", help="show the daily model's reasoning")
     p.add_argument("--system", default=None, help="own system prompt")
     return p
@@ -99,13 +99,13 @@ def main():
 
     health = gateway_health()
     if not health:
-        sys.exit(tr("Gateway (:8083) is not running — start it with: ai-start (or ai-qwen-mlx)"))
+        sys.exit(tr("Gateway (:8083) is not running — start it with: ai start (or ai models mlx)"))
     online = {name: m["model"] for name, m in MODELS.items()}
 
     sys_msg = [{"role": "system", "content": a.system}] if a.system else []
     messages, mode, last, show_think = list(sys_msg), "auto", None, a.show_think
 
-    print(f"{BOLD}ai-chat{RESET}  (auto-routing)")
+    print(f"{BOLD}ai chat{RESET}  (auto-routing)")
     status = {"daily": tr("ready") if health.get("daily") else f"{YELLOW}offline{RESET}",
               "coder": health.get("coder_state") or (tr("ready") if health.get("coder") else tr("starts on demand"))}
     for name, m in MODELS.items():

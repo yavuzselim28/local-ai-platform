@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""ai-stats — evaluates the statistics of the gateway (~/Library/Logs/ai-gateway-stats.jsonl).
+"""ai stats — evaluates the statistics of the gateway (~/Library/Logs/ai-gateway-stats.jsonl).
 
-  ai-stats            last 7 days
-  ai-stats --days 1   only today/the last 24 h
+  ai stats            last 7 days
+  ai stats --days 1   only today/the last 24 h
 """
 import argparse, json, os, statistics, sys, time
 from collections import Counter, defaultdict
@@ -59,7 +59,7 @@ def print_first_token(reqs):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="ai-stats", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(prog="ai stats", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--days", type=float, default=7, help=tr("period in days (default 7)"))
     return p
 
@@ -81,7 +81,7 @@ def main():
                 rows.append(r)
     reqs = [r for r in rows if r.get("event") == "request"]
 
-    print(tr("{bold}ai-stats{reset} — last {days:g} days, {count} requests\n",
+    print(tr("{bold}ai stats{reset} — last {days:g} days, {count} requests\n",
              bold=BOLD, reset=RESET, days=a.days, count=len(reqs)))
     if not reqs:
         print(tr("No requests in this period."))

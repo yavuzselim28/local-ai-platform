@@ -1,7 +1,7 @@
 """Tested version set: versions.json in the repo root says which component versions a release was tested with.
 
-  ops versions           installed versions next to versions.json, exit code 1 if they differ
-  ops versions --write   record the installed versions (before tagging a release)
+  ai ops versions           installed versions next to versions.json, exit code 1 if they differ
+  ai ops versions --write   record the installed versions (before tagging a release)
 
 The daily patch run does not touch the file: it describes the last recorded state, not the newest one."""
 from __future__ import annotations

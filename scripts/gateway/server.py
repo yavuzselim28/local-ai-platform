@@ -144,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
             if target is None:
                 msg = (tr("Image model (qwen-vision) not available: the start failed, or the coder is still working and "
                           "needs the memory — log: ~/Library/Logs/mlxvlm-vision.log")
-                       if wanted == "vision" else tr("Neither Daily nor Coder is running — start ai-qwen-mlx"))
+                       if wanted == "vision" else tr("Neither Daily nor Coder is running — start ai models mlx"))
                 return self.send_json(503, {"error": {"message": msg}})
             if target != wanted:   # answered by the other model: hold that one instead
                 if held:
@@ -520,7 +520,7 @@ def build_app() -> App:
 
 
 def serve(host: str, port: int, app: App, retries: int = 60, retry_delay: float = 5) -> None:
-    """Binds and serves one address. The loopback alias may not exist yet (ai-start sets it up in parallel)."""
+    """Binds and serves one address. The loopback alias may not exist yet (ai start sets it up in parallel)."""
     for attempt in range(retries):
         try:
             srv = GatewayServer((host, port), app)

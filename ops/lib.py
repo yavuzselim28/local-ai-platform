@@ -382,7 +382,7 @@ def load_changes(since: str = "") -> list[dict]:
 
 
 def pending_approvals() -> dict:
-    """Updates waiting for "ops approve": {component: {current, target, kind, reason, summary, since}}."""
+    """Updates waiting for "ai ops approve": {component: {current, target, kind, reason, summary, since}}."""
     return load_state("pending")
 
 

@@ -107,6 +107,17 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.assert_only_target(calls, 6)
         self.assertTrue([c for c in calls if " apply -f " in c and "searxng.yaml" in c])
 
+    def test_start_screen_is_aligned_in_every_locale(self):
+        show = '. scripts/ui.sh; banner v1; row warn Docker "not ready"; panel warn "Title (3 s)" "Down|memory, web search" "Browser|http://x/' + "y" * 70 + '"'
+        for lang in ("C", "en_US.UTF-8", "de_DE.UTF-8"):
+            p = subprocess.run(["/bin/bash", "-c", show], cwd=self.repo, env={**os.environ, "LC_ALL": lang}, capture_output=True)
+            out = p.stdout.decode()                                    # bash 3.2 once cut special characters in half
+            box = [line for line in out.splitlines() if line[2:3] in tuple("╭│├╰")]
+            with self.subTest(lang):
+                self.assertEqual((p.stderr, len(box), len({len(line) for line in box})), (b"", 6, 1), out)
+                self.assertIn("  ! Docker               not ready\n", out)
+                self.assertNotIn("\033", out)                          # no terminal, no colors
+
     def test_chat_local_also_with_sudo(self):
         p, calls = self.script("start.sh")
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -527,6 +538,7 @@ class TestOneStarter(unittest.TestCase):
             (scripts / "gateway").mkdir(parents=True)
             shutil.copy2(REPO / "scripts/ai-qwen.sh", scripts)
             shutil.copy2(REPO / "scripts/start_lock.sh", scripts)
+            shutil.copy2(REPO / "scripts/ui.sh", scripts)
             log = f"import sys\nopen({str(calls)!r}, 'a').write(sys.argv[0].rsplit('/', 1)[1] + '\\n')\n"
             (scripts / "free_ports.py").write_text(log)
             (scripts / "ai_gateway.py").write_text(log + "import time\ntime.sleep(30)\n")

@@ -9,11 +9,11 @@ The tag is resolved to its commit once; from then on only that commit counts, al
 The way back is a commit too, the one all applications were running on before. Without such a common healthy start nothing
 is changed.
 If a step fails, ArgoCD goes back to that commit, and scheduled runs leave this release alone until a
-newer one appears ("ops patch" by hand tries again). It is marked as failed before the first change and cleared at the
+newer one appears ("ai ops patch" by hand tries again). It is marked as failed before the first change and cleared at the
 end, so an interrupted run or an error in this program leaves the mark too. Only a failed checkout in step 3 is repeated by
 the next run: the cluster is healthy on the release then, and going back would cost the newest chats. A tag that was moved after it was fetched is refused.
 
-Not covered: Homebrew packages and Docker Desktop have no fixed versions and are left alone; "ops versions" shows
+Not covered: Homebrew packages and Docker Desktop have no fixed versions and are left alone; "ai ops versions" shows
 differences. If the release brought another Open WebUI version, the rollback also restores its database
 (agents/webui_db.py); what was written after the backup is lost then."""
 from __future__ import annotations
@@ -110,7 +110,7 @@ class ReleaseSync:
             return ""
         if load_state(STATE).get("failed") == tag and not self.retry_failed:
             self.r.add(NAME, "Version", WARN, tr("{tag} failed at the last attempt — waiting for a newer release (again "
-                                                 "by hand: ops patch)",
+                                                 "by hand: ai ops patch)",
                                                  tag=tag))
             return ""
         if git("status", "--porcelain", "--untracked-files=no")[1]:
@@ -181,7 +181,7 @@ class ReleaseSync:
         moved = previous != self.commit
         if not moved and not self.dry_run and not self.agent.wait(lambda: apps_ready(self.commit, pins["open-webui"]), 120, 5):
             return self.r.add(NAME, tr("ArgoCD apps"), WARN, tr("not completely running on {tag} ({commit}) — nothing changed, "
-                                                     "please check: ops status",
+                                                     "please check: ai ops status",
                                                      tag=tag, commit=self.commit[:12]))
         if moved:
             self.agent.act(tr("ArgoCD apps {previous} → {tag} (database backup, check, back on failure)",
@@ -193,7 +193,7 @@ class ReleaseSync:
             if not self.before or not self.rollout or not self.agent.wait(lambda: apps_ready(self.before, current), 120, 5):
                 return self.r.add(NAME, tr("ArgoCD apps"), WARN, tr("starting state not confirmed (all apps in sync and healthy on the "
                                                      "same commit, Open WebUI {current} reachable) — nothing changed, "
-                                                     "please check: ops status",
+                                                     "please check: ai ops status",
                                                      current=current))
             self.backup = self.agent.backup_webui_db()
             if not self.backup:   # nothing changed yet, so the next run may try again

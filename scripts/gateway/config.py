@@ -1,6 +1,6 @@
 """Central configuration of the local Qwen stack — the ONLY place for models, ports and parameters.
 
-Used by the gateway, ai-chat, ai-stats and (via CLI) by ai-qwen.sh:
+Used by the gateway, ai chat, ai stats and (via CLI) by ai-qwen.sh:
   python3 scripts/gateway/config.py cmd daily    → start command for the Daily server
 """
 from __future__ import annotations
@@ -148,7 +148,7 @@ def gateway_key() -> str:
 
 
 def auth_headers() -> dict:
-    """Headers for local clients of the gateway (ai-chat, ops agents, live tests)."""
+    """Headers for local clients of the gateway (ai chat, ops agents, live tests)."""
     key = gateway_key()
     return {"Authorization": f"Bearer {key}"} if key else {}
 

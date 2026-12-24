@@ -1,4 +1,4 @@
-"""Rotation agent: replaces the gateway API key without downtime, every ROTATE_AFTER_DAYS or on demand (ops rotate).
+"""Rotation agent: replaces the gateway API key without downtime, every ROTATE_AFTER_DAYS or on demand (ai ops rotate).
 
 The key is used in four places; the order below keeps every chat working at every moment, and each step that
 fails undoes the ones before it:
@@ -197,7 +197,7 @@ ADMIN_KEY_FORMAT = re.compile(r"sk-[A-Za-z0-9]{20,}")
 def store_admin_key(paste: Callable[[], str] = clipboard_get, store: Callable[[str, str], bool] = keychain_set,
                     clear: Callable[[], None] = clipboard_clear,
                     check: Callable[[str], str] | None = None) -> tuple[bool, str]:
-    """ops admin-key: Open WebUI admin key from the clipboard → validated → tested → keychain → clipboard cleared.
+    """ai ops admin-key: Open WebUI admin key from the clipboard → validated → tested → keychain → clipboard cleared.
     Never overwrites a working key with something that is not a valid, accepted admin key."""
     key = "".join(paste().split())
     if not ADMIN_KEY_FORMAT.fullmatch(key):
@@ -319,24 +319,24 @@ def readiness(deps: Deps, key: str, also: list[str] | None = None) -> tuple[str,
     Shared by the rotation's precondition and the daily health check, so both always agree."""
     webui = deps.webui()
     if webui is None:
-        return (tr("no Open WebUI admin key in the keychain ({webui_token_service}) — copy the key, then: ops admin-key "
+        return (tr("no Open WebUI admin key in the keychain ({webui_token_service}) — copy the key, then: ai ops admin-key "
                    "(setup: docs/runbooks/secret-rotation.md)",
                    webui_token_service=WEBUI_TOKEN_SERVICE)), None
     try:   # everything must use the same key, otherwise a rotation would break something
         in_sync = {webui.gateway_key(), webui.ocr_token()} <= {key, *(also or [])}
     except WebUIError as e:
-        hint = (tr(" — copy a new admin key, then: ops admin-key")
+        hint = (tr(" — copy a new admin key, then: ai ops admin-key")
                 if any(c in str(e) for c in ("HTTP 401", "HTTP 403")) else "")
         return tr("Open WebUI not reachable or admin key invalid ({e}){hint}", e=e, hint=hint), None
     if not in_sync:
         return tr("Open WebUI uses another key than the gateway — align them first"), None
     if not deps.gateway_accepts(key, 200):
-        return tr("the gateway does not accept the current key (is it running? ai-start)"), None
+        return tr("the gateway does not accept the current key (is it running? ai start)"), None
     return "", webui
 
 
 def check_rotation_ready(r: Result, deps: Deps | None = None) -> None:
-    """Daily health check: is the next rotation (90-day or emergency "ops rotate") able to run?
+    """Daily health check: is the next rotation (90-day or emergency "ai ops rotate") able to run?
     Finds a deleted/replaced admin key or a hand-edited Open WebUI the next day, not after 90 days."""
     deps = deps or default_deps()
     keys = deps.key_file.read()
@@ -348,7 +348,7 @@ def check_rotation_ready(r: Result, deps: Deps | None = None) -> None:
         r.add("Secrets", "Rotation", WARN, tr("not ready: {why}", why=why))
         return
     probe = Rotator(Result(agent="probe"), deps)
-    shared = tr(" — several clusters use the key, so only by hand: ops rotate") if deps.shared() else ""
+    shared = tr(" — several clusters use the key, so only by hand: ai ops rotate") if deps.shared() else ""
     if open_case := probe.unfinished():
         r.add("Secrets", "Rotation", WARN, f"{open_case}{shared or tr(" — the next patch run rotates again")}")
         return
@@ -409,7 +409,7 @@ class Rotator:
         shared = d.shared()
         if shared and trigger == "auto":
             return self._skip(tr("several clusters use this key, Open WebUI of the others would lose its connection "
-                                 "({reason}). By hand: ops rotate, then enter the new key there "
+                                 "({reason}). By hand: ai ops rotate, then enter the new key there "
                                  "(docs/runbooks/secret-rotation.md)",
                                  reason=reason))
         why, webui = readiness(d, keys[0], keys)

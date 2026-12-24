@@ -5,10 +5,10 @@ One run (daily) updates everything:
   Open WebUI (GitOps: DB backup → commit → ArgoCD → verify, else git revert) if Kubernetes is up,
   mlx-lm, MemPalace (always with backup), ArgoCD and ingress-nginx:
   patches always; minor/major versions automatically if the scout (model) read the release notes
-  and nothing affects this setup — otherwise queued for "ops approve" (a human decides with y/n).
+  and nothing affects this setup — otherwise queued for "ai ops approve" (a human decides with y/n).
   If the model isn't running, it is started briefly for the assessment.
 
-Every applied (or rolled back) change ends up in ops/state/changes.jsonl (ai-report --changes).
+Every applied (or rolled back) change ends up in ops/state/changes.jsonl (ai ops report --changes).
 dry_run=True only shows what would happen.
 """
 from __future__ import annotations
@@ -331,7 +331,7 @@ class PatchAgent:
             return self.r.add("mlx-lm", "Update", INFO, tr("{current} → {latest} available, the AI stack is running — will be "
                                                      "installed by the next run without running models",
                                                      current=current, latest=latest))
-        self.act(tr("mlx-lm {current} → {latest} (test with ai-test --live, otherwise back to {current})",
+        self.act(tr("mlx-lm {current} → {latest} (test with ai test --live, otherwise back to {current})",
                     current=current, latest=latest))
         if self.dry_run:
             return
@@ -340,8 +340,8 @@ class PatchAgent:
         if ok:
             ok, detail = self._test_ai_stack()
         if ok:
-            log_change("mlx-lm", current, latest, "auto", "ok", tr("ai-test --live passed"))
-            return self.r.add("mlx-lm", "Update", OK, tr("{current} → {latest}, ai-test --live passed", current=current, latest=latest))
+            log_change("mlx-lm", current, latest, "auto", "ok", tr("ai test --live passed"))
+            return self.r.add("mlx-lm", "Update", OK, tr("{current} → {latest}, ai test --live passed", current=current, latest=latest))
         rc, out = run(["pipx", "install", "--force", f"mlx-lm=={current}"], timeout=900)
         if rc != 0:
             detail = tr("{latest} faulty ({detail}), reinstalling {current} failed: {out}",
@@ -535,11 +535,11 @@ class PatchAgent:
         return False
 
     def _queue(self, name: str, current: str, target: str, kind: str, reason: str, a: dict | None, failed: bool = False) -> None:
-        """Queue for "ops approve" (replaces an older entry for the same component)."""
+        """Queue for "ai ops approve" (replaces an older entry for the same component)."""
         if self.dry_run:
-            return self.act(tr("queue {name} {current} → {target} for approval (ops approve) — {reason}",
+            return self.act(tr("queue {name} {current} → {target} for approval (ai ops approve) — {reason}",
                                name=name, current=current, target=target, reason=reason))
-        self.r.add(name, tr("Approval needed"), WARN, tr("{current} → {target} is waiting for you: ops approve — {reason}",
+        self.r.add(name, tr("Approval needed"), WARN, tr("{current} → {target} is waiting for you: ai ops approve — {reason}",
                                                     current=current, target=target, reason=reason))
         pending = load_state("pending")
         old = pending.get(name, {})
@@ -622,7 +622,7 @@ class PatchAgent:
             self.k8s_component(name)
 
     def approve(self, name: str) -> bool:
-        """Install an update approved by a human (ops approve)."""
+        """Install an update approved by a human (ai ops approve)."""
         item = load_state("pending").get(name)
         if not item:
             return False

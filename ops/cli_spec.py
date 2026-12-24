@@ -16,11 +16,11 @@ DRY_RUN = ("--dry-run", N_("only show what would happen"))
 # command → (one-line summary, details for "ops COMMAND --help", options)
 COMMANDS = {
     "status": (N_("overview: schedules, last runs, latest report"),
-               N_("Only shows, changes nothing. Also: ops-status, or ops without a command."), []),
+               N_("Only shows, changes nothing. Also: ai ops without a command."), []),
     "report": (N_("report + what the agents did since you last looked"),
-               N_("Examples:\n  ops report                       latest report\n"
-                  "  ops report --changes             what changed when and why (30 days)\n"
-                  "  ops report --changes --days 7    only the last 7 days"),
+               N_("Examples:\n  ai ops report                       latest report\n"
+                  "  ai ops report --changes             what changed when and why (30 days)\n"
+                  "  ai ops report --changes --days 7    only the last 7 days"),
                [("--changes", N_("change history instead of the report")),
                 ("--days", N_("period for --changes in days (default 30)"))]),
     "health": (N_("check state + available updates"),
@@ -41,7 +41,7 @@ COMMANDS = {
                   "Flow, failures, emergency: docs/runbooks/secret-rotation.md"),
                [("--dry-run", N_("only check whether a rotation would work now")), NO_AI, QUIET]),
     "admin-key": (N_("store the Open WebUI admin key from the clipboard"),
-                  N_("Copy the key in Open WebUI with the copy icon, then: ops admin-key\n"
+                  N_("Copy the key in Open WebUI with the copy icon, then: ai ops admin-key\n"
                      "It is checked (format, accepted by Open WebUI), stored in the keychain, the clipboard cleared.\n"
                      "An invalid value never replaces the current key."), []),
 }
