@@ -9,11 +9,13 @@ file it is "dev", the everyday one (docker-desktop, port 3000). Example for a se
 
   python3 scripts/settings.py kubectl         kubectl options for shell scripts, one per line
   python3 scripts/settings.py webui-service   service type for Open WebUI
+  python3 scripts/settings.py daily-job       launchd name of the daily run (daily-at: its time, host: yes | no)
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,12 +35,21 @@ class Environment:
     webui_service: str = "LoadBalancer"   # NodePort where nothing provides load balancers (kind)
     ingress: str = "cloud"                # ingress-nginx manifest: deploy/static/provider/<ingress>
     host: bool = True                     # manages Homebrew, Docker Desktop, mlx-lm, MemPalace on this Mac
+    daily_at: str = ""                    # HH:MM of the daily run, "" = 09:30, without host 10:30 (after the Mac's own)
     updates: str = ""                     # latest | release, "" = the user's setting
 
     @property
     def kubectl(self) -> list[str]:
         return (["--kubeconfig", os.path.expanduser(self.kubeconfig)] if self.kubeconfig else []) + \
             ["--context", self.context]
+
+    @property
+    def daily_job(self) -> str:
+        return "ops-daily" if self.name == Environment.name else f"ops-daily-{self.name}"
+
+    @property
+    def daily_time(self) -> str:
+        return self.daily_at or ("09:30" if self.host else "10:30")
 
 
 def load_environment(path: Path = ENVIRONMENT_FILE) -> Environment:
@@ -51,6 +62,8 @@ def load_environment(path: Path = ENVIRONMENT_FILE) -> Environment:
         raise SystemExit(f"{path}: {e}") from None
     if env.updates not in ("", *CHANNELS) or (env.context != Environment.context and env.name in ("", Environment.name)):
         raise SystemExit(f"{path}: updates must be one of {', '.join(CHANNELS)}; another context needs its own name")
+    if not re.fullmatch(r"[a-z0-9-]+", env.name) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", env.daily_time):
+        raise SystemExit(f"{path}: name may contain a-z, 0-9 and -, daily_at must be HH:MM")
     return env
 
 
@@ -74,7 +87,9 @@ def set_updates(value: str) -> None:
 
 
 if __name__ == "__main__":
-    what = {"kubectl": ENVIRONMENT.kubectl, "webui-service": [ENVIRONMENT.webui_service]}
+    what = {"kubectl": ENVIRONMENT.kubectl, "webui-service": [ENVIRONMENT.webui_service],
+            "daily-job": [ENVIRONMENT.daily_job], "daily-at": [ENVIRONMENT.daily_time],
+            "host": ["yes" if ENVIRONMENT.host else "no"]}
     if len(sys.argv) != 2 or sys.argv[1] not in what:
         sys.exit(f"usage: settings.py {'|'.join(what)}")
     print("\n".join(what[sys.argv[1]]))

@@ -6,6 +6,7 @@ pod phase: a pod in CrashLoopBackOff often still has phase=Running.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 
@@ -184,6 +185,18 @@ def check_remote(r: Result) -> None:
         r.add("KI-Stack", "Handy-Zugriff", OK, ai_remote.url(st))
 
 
+def check_watch(r: Result) -> None:
+    """ops-watch reports missed runs; this is the check that ops-watch itself works."""
+    rc, out = run(["launchctl", "print", f"gui/{os.getuid()}/local-ai-platform.ops-watch"], timeout=10)
+    code = re.search(r"last exit code = (\d+)", out)
+    if rc != 0:
+        r.add("Zeitplan", "Überwachung", WARN, "nicht installiert — ausgefallene Läufe fallen nicht auf (ops/install-launchd.sh)")
+    elif code and code.group(1) != "0":
+        r.add("Zeitplan", "Überwachung", WARN, "bricht mit Fehler ab — siehe ~/Library/Logs/ops-watch.log")
+    else:
+        r.add("Zeitplan", "Überwachung", OK, "aktiv, meldet ausgefallene Läufe")
+
+
 def check_repo(r: Result) -> None:
     rc, out = run(["git", "status", "--porcelain"], cwd=REPO_DIR)
     changed = [l for l in out.splitlines() if l.strip()]
@@ -290,6 +303,7 @@ def run_health(with_updates: bool = True) -> Result:
     _guarded(r, "Speicher", check_memory_disk)
     _guarded(r, "KI-Stack", check_ai_stack)
     _guarded(r, "Secrets", check_secrets)
+    _guarded(r, "Zeitplan", check_watch)
     _guarded(r, "Repo", check_repo)
     if with_updates:
         _guarded(r, "Updates", check_updates, k8s_ok)

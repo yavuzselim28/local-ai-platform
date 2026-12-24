@@ -6,7 +6,8 @@ import plistlib
 import re
 from datetime import datetime, timedelta
 
-from lib import BACKUP_DIR, ICON, OPS_DIR, REPO_DIR, REPORT_DIR, load_changes, load_state, pending_approvals, run, save_state
+import watch
+from lib import BACKUP_DIR, ENVIRONMENT, ICON, OPS_DIR, REPO_DIR, REPORT_DIR, load_changes, load_state, pending_approvals, run, save_state
 
 B, D, R = "\033[1m", "\033[2m", "\033[0m"
 LEVEL_OF_EXIT = {"0": "✅ ok", "1": "⚠️ Warnung", "2": "❌ Fehler", "3": "💥 abgestürzt"}
@@ -38,11 +39,15 @@ def prev_run(cal: dict, now: datetime) -> datetime:
 def schedule(kind: str) -> dict:
     """StartCalendarInterval of the launchd job ops-<kind>."""
     plist = OPS_DIR / "launchd" / f"ops-{kind}.plist.tmpl"
-    return plistlib.loads(plist.read_bytes()).get("StartCalendarInterval", {})
+    cal = plistlib.loads(plist.read_bytes()).get("StartCalendarInterval", {})
+    if kind == "daily":   # install-launchd.sh puts the time of this environment into the plist
+        hour, minute = ENVIRONMENT.daily_time.split(":")
+        cal = {**cal, "Hour": int(hour), "Minute": int(minute)}
+    return cal
 
 
 def job_info(kind: str) -> str:
-    label = f"local-ai-platform.ops-{kind}"
+    label = f"local-ai-platform.{ENVIRONMENT.daily_job if kind == 'daily' else 'ops-' + kind}"
     rc, out = run(["launchctl", "print", f"gui/{__import__('os').getuid()}/{label}"], timeout=10)
     if rc != 0:
         return f"  {kind:7} {B}nicht installiert{R} (ops/install-launchd.sh)"
@@ -88,10 +93,25 @@ def latest_report() -> list[str]:
     return lines
 
 
+def environments(now: datetime) -> list[str]:
+    """One line per daily run installed on this Mac, whichever checkout it belongs to."""
+    lines = []
+    for d in watch.dailies(now):
+        icon = "⏰" if d.overdue else ICON.get(d.status.get("level", ""), "•")
+        last = f"{d.last:%d.%m. %H:%M}" if d.last else "noch nie"
+        lines.append(f"  {icon} {d.name:7} {d.status.get('version', ''):22} letzter Lauf: {last}"
+                     + (f"  {B}überfällig seit {d.slot:%d.%m. %H:%M}{R}" if d.overdue else ""))
+    return lines
+
+
 def show() -> None:
     print(f"{B}🛠  Ops-Team{R}\n")
     print(f"{B}Zeitpläne{R}")
     print(job_info("daily"))
+    envs = environments(datetime.now())
+    if envs:
+        print(f"\n{B}Umgebungen auf diesem Mac{R}")
+        print("\n".join(envs))
     print(f"\n{B}Neuester Bericht{R} {D}({REPORT_DIR / 'latest.md'}){R}")
     print("\n".join(latest_report()))
     reports = sorted((p for p in REPORT_DIR.glob("20*.md")), reverse=True)[:5]
@@ -109,7 +129,8 @@ def show() -> None:
     if backups:
         print(f"\n{B}Open-WebUI-Backups{R}: {len(backups)}, neuestes {backups[-1].name}")
     print(f"\n{D}Bericht lesen: ai-report · Änderungen: ai-report --changes · Live-Log: tail -f "
-          f"$HOME/Library/Logs/ops-daily.log · Sofort laufen lassen: launchctl kickstart gui/$(id -u)/local-ai-platform.ops-daily{R}")
+          f"$HOME/Library/Logs/{ENVIRONMENT.daily_job}.log · Sofort laufen lassen: launchctl kickstart "
+          f"gui/$(id -u)/local-ai-platform.{ENVIRONMENT.daily_job}{R}")
 
 
 # ── Approvals and change history (ai-report) ───────────────

@@ -8,7 +8,7 @@
 		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:@HOME@/.local/bin</string>
 	</dict>
 	<key>Label</key>
-	<string>local-ai-platform.ops-daily</string>
+	<string>local-ai-platform.@NAME@</string>
 	<key>ProcessType</key>
 	<string>Background</string>
 	<key>ProgramArguments</key>
@@ -21,9 +21,9 @@
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>@HOME@/Library/Logs/ops-daily.log</string>
+	<string>@HOME@/Library/Logs/@NAME@.log</string>
 	<key>StandardOutPath</key>
-	<string>@HOME@/Library/Logs/ops-daily.log</string>
+	<string>@HOME@/Library/Logs/@NAME@.log</string>
 	<key>StartCalendarInterval</key>
 	<dict>
 		<key>Hour</key>

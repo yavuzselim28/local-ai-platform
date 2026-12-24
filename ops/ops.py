@@ -16,7 +16,7 @@
                                          # Patch-Lauf; --dry-run prüft nur die Voraussetzungen)
   … --auto                               # (launchd) nur laufen, wenn seit dem letzten Termin noch keiner lief
 
-launchd startet den Lauf täglich um 9:30 UND bei jeder Anmeldung, jeweils mit --auto: so werden Läufe
+launchd startet den Lauf täglich (dev 9:30, weitere Cluster 10:30) UND bei jeder Anmeldung, jeweils mit --auto: so werden Läufe
 nachgeholt, die verpasst wurden, weil der Mac ausgeschaltet war — ohne doppelt zu laufen.
 
 Berichte: ops/reports/ (latest.md = neuester). Zustand: ops/state/. Beides nicht im Git.
@@ -25,6 +25,7 @@ Exit-Code: 0 ok/info, 1 Warnung, 2 Fehler, 3 abgestürzt (Crash-Bericht in repor
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import sys
 
@@ -32,8 +33,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import time                                    # noqa: E402
 import traceback                               # noqa: E402 — imported up front: a crash can come from a vanished stdlib
 from datetime import datetime, timedelta       # noqa: E402
-from lib import (FAIL, LEVEL_ORDER, REPORT_DIR, WARN, Lock, load_state, notify, pending_approvals,  # noqa: E402
-                 run, save_state)
+from lib import (ENVIRONMENT, FAIL, HOST_LOCK, LEVEL_ORDER, REPORT_DIR, WARN, Lock, git, load_state,  # noqa: E402
+                 notify, pending_approvals, run, save_state)
 from agents.health import run_health          # noqa: E402
 from agents.patch import PatchAgent           # noqa: E402
 from agents.reporter import report            # noqa: E402
@@ -49,6 +50,7 @@ from settings import updates as update_channel  # noqa: E402
 # AUTO_LEAD before it counts as done (catch-up at login 9:00 → the 9:30 run is skipped). Unlike a minimum gap,
 # a late catch-up (22:00) doesn't swallow the next morning's run.
 AUTO_LEAD = timedelta(hours=1)
+HOST_WAIT_S = 2 * 3600   # --auto: how long to wait for the run of another checkout
 
 
 def is_due(cal: dict, last: float | None, now: datetime) -> tuple[bool, datetime]:
@@ -58,13 +60,20 @@ def is_due(cal: dict, last: float | None, now: datetime) -> tuple[bool, datetime
     return (last is None or datetime.fromtimestamp(last) < slot - AUTO_LEAD), slot
 
 
-def wait_for_docker(seconds: int = 180) -> None:
-    """Right after login Docker Desktop is still starting — wait briefly instead of reporting "Docker not running"."""
+def wait_for_cluster(seconds: int = 300) -> None:
+    """Right after login Docker Desktop and the cluster are still starting — wait instead of reporting them as down."""
     deadline = time.time() + seconds
     while time.time() < deadline:
-        if run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=10)[0] == 0:
+        if run(["kubectl", "get", "--raw=/readyz"], timeout=10) == (0, "ok"):
             return
         time.sleep(10)
+
+
+def save_status(level: str) -> None:
+    """For "ops status" and watch.py: what this checkout runs and how the last daily run ended."""
+    rc, version = git("describe", "--tags", "--always")
+    save_state("status", {"name": ENVIRONMENT.name, "version": version if rc == 0 else "", "level": level,
+                          "time": datetime.now().isoformat(timespec="seconds")})
 
 
 def overview() -> str:
@@ -163,9 +172,14 @@ def main() -> int:
             print(f"{time.strftime('%d.%m. %H:%M')} {mode}: Termin {slot:%d.%m. %H:%M} schon erledigt "
                   f"(letzter Lauf {datetime.fromtimestamp(last):%d.%m. %H:%M}) — nichts nachzuholen")
             return 0
-        wait_for_docker()
+        wait = HOST_WAIT_S
+    else:
+        wait = 0
 
-    with Lock():
+    changes_host = a.command in ("patch", "rotate") and not a.dry_run
+    with Lock(HOST_LOCK, wait) if changes_host else contextlib.nullcontext(), Lock():
+        if wait:
+            wait_for_cluster()
         if a.command == "patch":
             channel = update_channel()
             results = [PatchAgent(mode, dry_run=a.dry_run, channel=channel, retry_failed=not a.auto).run(),
@@ -181,10 +195,11 @@ def main() -> int:
         if updates and a.command != "rotate":
             results.append(run_scout(updates, use_ai=not a.no_ai))
         path = report(results, use_ai=not a.no_ai, send_notification=not a.quiet, name=name)
+        level = max((r.level for r in results), key=LEVEL_ORDER.get)
         if a.command == "patch" and not a.dry_run:
+            save_status(level)
             save_state("lastrun", {**load_state("lastrun"), mode: time.time()})
 
-    level = max((r.level for r in results), key=LEVEL_ORDER.get)
     print(open(path).read())
     print(f"\nBericht: {path}")
     return 2 if level == FAIL else 1 if level == WARN else 0
@@ -223,7 +238,7 @@ def approve(a) -> int:
         if not interactive and not a.yes:
             print("\nFreigeben: ops approve (im Terminal) oder ops approve --yes")
         return 0
-    with Lock():
+    with Lock(HOST_LOCK), Lock():
         for name in chosen:
             print(f"\n{name}: wird eingespielt …", flush=True)
             agent.approve(name)
@@ -264,7 +279,7 @@ if __name__ == "__main__":
             path = crash_report(sys.argv[1:])
             print(f"\nCrash-Bericht: {path}")
             if "--quiet" not in sys.argv:
-                notify("Ops-Team", "Lauf abgestürzt — siehe ops status", "💥 Absturz")
+                notify(f"Ops-Team {ENVIRONMENT.name}", "Lauf abgestürzt — siehe ops status", "💥 Absturz")
         except Exception:  # noqa: BLE001 — the crash report itself must not crash again
             traceback.print_exc()
         sys.exit(EXIT_CRASH)

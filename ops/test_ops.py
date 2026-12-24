@@ -772,6 +772,84 @@ class TestWebuiDb(unittest.TestCase):
             self.db.run = saved
 
 
+class TestWatch(unittest.TestCase):
+    """ops-watch: missed runs are reported, a Mac that was off is not."""
+    def setUp(self):
+        import plistlib
+        import watch
+        from datetime import datetime
+        self.watch, self.at = watch, datetime.fromisoformat
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.agents, self.repo = root / "agents", root / "repo"
+        self.agents.mkdir()
+        (self.repo / "ops/state").mkdir(parents=True)
+        (self.repo / "environment.json").write_text('{"name": "prod"}')
+        (self.agents / "local-ai-platform.ops-daily-prod.plist").write_bytes(plistlib.dumps(
+            {"WorkingDirectory": str(self.repo), "StartCalendarInterval": {"Hour": 10, "Minute": 30}}))
+        self.state = {}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def ran(self, when):
+        (self.repo / "ops/state/lastrun.json").write_text(json.dumps({"daily": self.at(when).timestamp()}))
+
+    def ticks(self, *times):
+        sent = []
+        for t in times:
+            messages, self.state = self.watch.check(self.watch.dailies(self.at(t), self.agents), self.state)
+            sent += messages
+        return sent
+
+    def test_quiet_while_runs_happen(self):
+        self.ran("2026-12-20T10:31")
+        self.assertEqual(self.ticks(*[f"2026-12-21T{h:02}:00" for h in range(0, 11)]), [])   # next slot is 10:30
+        self.assertEqual(self.state, {})
+
+    def test_missed_run_is_reported_once_per_day(self):
+        self.ran("2026-12-20T10:31")
+        self.assertEqual(self.ticks("2026-12-21T10:45", "2026-12-21T11:15", "2026-12-21T11:45"), [])
+        sent = self.ticks("2026-12-21T12:15", "2026-12-21T12:45", "2026-12-21T13:15")
+        self.assertEqual(len(sent), 1)
+        self.assertIn("prod: seit 20.12. 10:31", sent[0])
+        self.assertEqual(len(self.ticks("2026-12-22T09:00", "2026-12-22T10:45", "2026-12-22T11:15")), 1)
+
+    def test_mac_was_off_for_days(self):
+        self.ran("2026-12-10T10:31")
+        self.assertEqual(self.ticks("2026-12-21T08:30"), [])   # first tick after login, the catch-up is still running
+        self.ran("2026-12-21T08:40")
+        self.assertEqual(self.ticks("2026-12-21T09:00", "2026-12-21T10:00"), [])
+        self.assertEqual(self.state, {})
+
+    def test_never_run_and_broken_state(self):
+        (self.repo / "ops/state/lastrun.json").write_text("{")
+        sent = self.ticks(*["2026-12-21T12:00"] * 4)
+        self.assertIn("noch nie", sent[0])
+
+    def test_runs_on_the_system_python_without_the_agents(self):
+        """/usr/bin/python3 is older; it must neither need newer syntax nor import the agents."""
+        import ast
+        tree = ast.parse(Path(self.watch.__file__).read_text(), feature_version=(3, 9))
+        names = {n.module if isinstance(n, ast.ImportFrom) else a.name for n in ast.walk(tree)
+                 if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+        self.assertEqual(names - {"__future__", "json", "plistlib", "subprocess", "sys", "dataclasses", "datetime", "pathlib"}, set())
+
+
+class TestHostLock(unittest.TestCase):
+    def test_second_run_waits_or_gives_up(self):
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "sub" / "host.lock"
+            first = lib.Lock(path)
+            first.__enter__()
+            with self.assertRaises(SystemExit), lib.Lock(path):
+                pass
+            threading.Timer(0.3, first.__exit__).start()
+            with lib.Lock(path, wait=0.2 + 5):
+                pass
+
+
 class TestNoPersonalPaths(unittest.TestCase):
     """The platform runs from any checkout: no user name, home path, checkout path or repo owner in code or manifests."""
     # README (badges, clone URL), the personal reference ~/.zshrc and docs/ may name them
@@ -797,13 +875,14 @@ class TestNoPersonalPaths(unittest.TestCase):
         import plistlib
         import subprocess
         from lib import REPO_DIR
-        for tmpl in ("memory/mempalace.plist.tmpl", "ops/launchd/ops-daily.plist.tmpl"):
+        for tmpl in ("memory/mempalace.plist.tmpl", "ops/launchd/ops-daily.plist.tmpl", "ops/launchd/ops-watch.plist.tmpl"):
             out = subprocess.run(["bash", "-c", '. "$0/scripts/launchd.sh"; launchd_render "$0/$1"', str(REPO_DIR), tmpl],
                                  capture_output=True, check=True).stdout
             plist = plistlib.loads(out)
             self.assertTrue(plist["Label"].startswith("local-ai-platform."))
             self.assertNotIn(b"@HOME@", out)
             self.assertNotIn(b"@REPO@", out)
+            self.assertNotIn(b"@NAME@", out)
 
 
 class TestPatchModes(unittest.TestCase):

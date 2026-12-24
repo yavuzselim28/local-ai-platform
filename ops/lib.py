@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
@@ -192,7 +193,7 @@ def _git_failure(what: str, out: str) -> str:
     print(f"── {what} — vollständige Ausgabe ──\n{out.rstrip()}\n── Ende ──", file=sys.stderr, flush=True)
     failed = [ln.strip("▸ ✗").strip() for ln in out.splitlines() if ln.rstrip().endswith("✗")]
     detail = f"Hook-Prüfung fehlgeschlagen: {', '.join(failed)}" if failed else out[-150:]
-    return f"{what}: {detail} (Details: ~/Library/Logs/ops-daily.log)"
+    return f"{what}: {detail} (Details: ~/Library/Logs/{ENVIRONMENT.daily_job}.log)"
 
 
 def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
@@ -275,21 +276,30 @@ def pending_approvals() -> dict:
     return load_state("pending")
 
 
-class Lock:
-    """Prevents two ops runs from working at the same time."""
+HOST_LOCK = Path.home() / "Library/Caches/local-ai-platform/host.lock"
 
-    def __init__(self, name: str = "ops"):
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        self.path = STATE_DIR / f"{name}.lock"
+
+class Lock:
+    """Prevents two ops runs from working at the same time: per checkout, or with HOST_LOCK for the whole Mac (an update
+    of Docker Desktop restarts every cluster). wait: seconds to wait for the other run instead of giving up."""
+
+    def __init__(self, path: Path | None = None, wait: float = 0):
+        self.path, self.wait = path or STATE_DIR / "ops.lock", wait
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self.fh = None
 
     def __enter__(self):
         self.fh = open(self.path, "w")
-        try:
-            fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit("Ein anderer Ops-Lauf ist noch aktiv — abgebrochen.") from None
-        return self
+        end = time.monotonic() + self.wait
+        while True:
+            try:
+                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    self.fh.close()
+                    raise SystemExit("Ein anderer Ops-Lauf ist noch aktiv — abgebrochen.") from None
+                time.sleep(min(2, self.wait))
 
     def __exit__(self, *exc):
         fcntl.flock(self.fh, fcntl.LOCK_UN)

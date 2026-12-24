@@ -63,14 +63,23 @@ A checkout manages exactly one cluster: `dev` (context `docker-desktop`) with Op
 `scripts/sops-setup.sh` always pass that cluster to kubectl, whatever context is active; a broken file stops them. With
 `"host": false` the run leaves Homebrew, Docker Desktop, mlx-lm and MemPalace alone, because they belong to the Mac, not
 to the cluster. Browser addresses: http://dev.localhost:3000 and
-http://prod.localhost:3001 (`*.localhost` always is this Mac; separate names keep the logins apart). So a second cluster can follow releases (`"updates": "release"`) next to the everyday one on `latest`.
+http://prod.localhost:3001 (`*.localhost` always is this Mac; separate names keep the logins apart). So a second cluster can
+follow releases (`"updates": "release"`) next to the everyday one on `latest`.
+
+Each checkout has its own daily run (`ops/install-launchd.sh` there): `ops-daily` at 9:30, the others `ops-daily-<name>` at
+10:30 (`"daily_at"`). Runs that change something never overlap: a scheduled one waits up to 2 h for the other, because an
+update of Docker Desktop restarts every cluster. `ai ops status` lists all of them.
 
 ## Missed runs
 launchd starts the run on schedule (daily 9:30) **and at every login**, each with `--auto`: a run only happens if none has
 happened since the most recent scheduled time (read from the plist), counting runs up to 1 h before it. This catches
 up runs missed because the Mac was **switched off** (launchd only catches up schedules missed during *sleep*) —
 without double runs (login 9:00 → run; schedule 9:30 → skipped). A late catch-up (22:00) does not skip the next
-morning. After login a run waits up to 3 min for Docker. `ai-start` does not need to be running.
+morning. After login a run waits up to 5 min for the cluster. `ai-start` does not need to be running.
+
+If a run does not happen or keeps crashing, `ops-watch` (`ops/watch.py`, every 30 min) sends a notification after about
+2 h, repeated once per day. Only time the Mac is awake counts, so a Mac that was off raises no alarm. The health check in
+turn reports if `ops-watch` is missing or fails. All of this stays on the Mac: while it is off, nobody is told.
 
 ## Major updates: automatic, a human only when needed
 The patch agent applies minor/major versions of ArgoCD and ingress-nginx **automatically** if the Daily
@@ -97,6 +106,6 @@ repo; ingress-nginx 1.12.8 → 1.15.1 via `ops approve`.
 2026-12-02: update **and** rollback for Open WebUI, mlx-lm and ingress-nginx (ArgoCD uses the same path); real run
 ArgoCD 3.3.8 → 3.3.19, ingress-nginx 1.12.0 → 1.12.8; run under launchd.
 
-Log: `~/Library/Logs/ops-daily.log`. Backups: `~/Backups/webui-*.db`,
+Logs: `~/Library/Logs/ops-daily*.log`, `ops-watch.log`. Backups: `~/Backups/webui-*.db`,
 `~/Backups/mempalace-*.tar.gz` (last 5 each). State: `ops/state/` (restart counters, scout cache, approvals
 `pending.json`, change log `changes.jsonl`, lock). Reports and state are not in git.

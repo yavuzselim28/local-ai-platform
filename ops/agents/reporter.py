@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from lib import FAIL, ICON, LEVEL_ORDER, OK, REPORT_DIR, WARN, Result, gateway_headers, http_json, notify
+from lib import ENVIRONMENT, FAIL, ICON, LEVEL_ORDER, OK, REPORT_DIR, WARN, Result, gateway_headers, http_json, notify
 
 GATEWAY = "http://localhost:8083"
 KIND_LABEL = {"patch": "Patch", "minor": "Nebenversion", "major": "Hauptversion", "unknown": "?"}
@@ -79,5 +79,7 @@ def report(results: list[Result], use_ai: bool = True, send_notification: bool =
             title, msg = "Ops: ✅ alles in Ordnung", "Keine Auffälligkeiten."
         extra = ", ".join(x for x in (f"{actions} Aktion(en)" if actions else "",
                                       f"{updates} Update(s) verfügbar" if updates else "") if x)
+        if ENVIRONMENT.name != "dev":
+            title = title.replace("Ops:", f"Ops {ENVIRONMENT.name}:")
         notify(title, msg, subtitle=extra)
     return str(path)

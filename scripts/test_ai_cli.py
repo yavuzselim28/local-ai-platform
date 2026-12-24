@@ -287,6 +287,15 @@ class TestEnvironment(unittest.TestCase):
         env = self.load('{"name": "x", "context": "kind-x", "kubeconfig": "/k", "updates": "release", "host": false}')
         self.assertEqual(env.kubectl, ["--kubeconfig", "/k", "--context", "kind-x"])
 
+    def test_daily_run_has_its_own_name_and_time(self):
+        self.assertEqual((self.load(None).daily_job, self.load(None).daily_time), ("ops-daily", "09:30"))
+        env = self.load('{"name": "x", "context": "kind-x", "host": false}')
+        self.assertEqual((env.daily_job, env.daily_time), ("ops-daily-x", "10:30"))
+        self.assertEqual(self.load('{"daily_at": "07:05"}').daily_time, "07:05")
+        for text in ('{"daily_at": "7:5"}', '{"daily_at": "24:00"}', '{"name": "a b", "context": "kind-x"}'):
+            with self.subTest(text=text), self.assertRaises(SystemExit):
+                self.load(text)
+
     def test_broken_file_never_falls_back(self):
         for text in ("{", '{"contxt": "kind-x"}', '{"context": "kind-x"}', '{"name": "dev", "context": "kind-x"}', '{"updates": "newest"}'):
             with self.subTest(text=text), self.assertRaises(SystemExit):
