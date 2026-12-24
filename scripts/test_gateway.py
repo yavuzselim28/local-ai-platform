@@ -765,6 +765,15 @@ class TestThinkBudget(unittest.TestCase):
             ctx.exception.close()
         self.assertEqual((ctx.exception.code, app.vision._active), (503, 0))
 
+    def test_coder_that_may_not_be_used_gets_no_request(self):
+        """It still answers while it is being unloaded; the request would break off in the middle."""
+        app = self.gateway.app
+        app.coder = CoderManager(start_process=lambda: self.fail("already up"), is_up=lambda: True, idle_seconds=60, rival_wait=0.1)
+        app.coder._stopping = True
+        with mock.patch.dict(config.TARGETS, {"coder": dataclasses.replace(config.CODER, port=self.fake.port)}):
+            with self.assertLogs("gateway.server", "WARNING"):
+                self.assertEqual(self.chat("qwen-coder")[2]["target"], "daily")
+
     def test_fallback_to_coder_holds_the_coder(self):
         """Daily is down and Coder answers: Vision must not push it out in the middle of that answer."""
         app = self.gateway.app

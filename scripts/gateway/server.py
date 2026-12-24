@@ -131,12 +131,14 @@ class Handler(BaseHTTPRequestHandler):
         if held:
             held.begin()           # BEFORE ensure_up: otherwise the idle watchdog could unload the model in between
         try:                       # directly after begin(): whatever fails below, end() follows
+            up = True
             if held:
                 try:
-                    held.ensure_up()
+                    up = held.ensure_up()   # False: do not use it, even if it still answers (it may be on its way down)
                 except Exception:  # e.g. the server program is missing: go on as if it were offline
                     log.exception("❌ %s: Start fehlgeschlagen", target)
-            target = self._available_target(target)
+                    up = False
+            target = self._available_target(target, up)
             if target is None:
                 msg = ("Bild-Modell (qwen-vision) nicht verfügbar: Start fehlgeschlagen, oder der Coder rechnet "
                        "noch und braucht den Speicher — Log: ~/Library/Logs/mlxvlm-vision.log"
@@ -255,8 +257,8 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     @staticmethod
-    def _available_target(target: str) -> str | None:
-        if target_up(target):
+    def _available_target(target: str, usable: bool = True) -> str | None:
+        if usable and target_up(target):
             return target
         if target == "vision":   # no fallback: Daily/Coder reject images
             return None
