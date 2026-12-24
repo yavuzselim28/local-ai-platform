@@ -66,6 +66,12 @@ def intact(path: Path) -> bool:
         return False
 
 
+def prune(folder: Path) -> None:
+    """Keep the last KEEP automatic backups; files with a name added by hand (webui-…-before-x.db) are never deleted."""
+    for old in sorted(folder.glob("webui-????-??-??_????.db"))[:-KEEP]:
+        old.unlink()
+
+
 def backup() -> Path | None:
     pod = next((p for p in _pods() if p != "?"), "")
     if not pod:
@@ -78,8 +84,7 @@ def backup() -> Path | None:
         run(["kubectl", "exec", "-n", WEBUI_NS, pod, "--", "rm", "-f", "/tmp/webui-backup.db"], timeout=20)
     if rc != 0 or not intact(dest):
         return None
-    for old in sorted(BACKUP_DIR.glob("webui-2*.db"))[:-KEEP]:
-        old.unlink()
+    prune(BACKUP_DIR)
     return dest
 
 

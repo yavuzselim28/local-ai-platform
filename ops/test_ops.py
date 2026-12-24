@@ -755,6 +755,13 @@ class TestWebuiDb(unittest.TestCase):
         self.assertTrue(any("--replicas=1" in c for c in calls))
         self.assertTrue(calls[-1].endswith("skip-reconcile-"))
 
+    def test_prune_spares_backups_named_by_hand(self):
+        names = [f"webui-2026-12-{d:02}_0930.db" for d in range(1, 8)] + ["webui-2026-12-01_0800-before-x.db"]
+        for n in names:
+            (self.data / n).touch()
+        self.db.prune(self.data)
+        self.assertEqual(sorted(p.name for p in self.data.iterdir()), sorted(names[2:]))
+
     def test_broken_backup_touches_nothing(self):
         bad = self.data / "bad.db"
         bad.write_bytes(b"x" * 5000)
