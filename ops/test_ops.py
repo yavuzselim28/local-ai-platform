@@ -260,6 +260,16 @@ class TestMemPalacePatch(unittest.TestCase):
         patch.run = lambda cmd, **kw: (124, "Timeout")
         self.assertFalse(a._mempalace_service(start=False))
 
+    def test_mark_stays_until_the_service_works(self):
+        a = self.agent()
+        inner = patch.run
+        patch.run = lambda cmd, **kw: (1, "no network") if cmd[0] == "pipx" else inner(cmd, **kw)      # nothing replaced, goes on
+        for works in (False, True):
+            a._mempalace_ok = lambda works=works: (works, "Suche fehlgeschlagen")
+            lib.save_state("mempalace", {})
+            a.mempalace()
+            self.assertEqual(bool(lib.load_state("mempalace")), not works)
+
     def test_mark_is_written_before_the_first_change(self):
         a = self.agent(healthy_after_update=False)
         with mock.patch.object(patch, "save_state", side_effect=OSError("disk full")):
@@ -460,11 +470,16 @@ class TestScoutDecision(unittest.TestCase):
 
     def test_missing_release_notes_are_marked(self):
         def notes(*releases):
+            latest = f"v{releases[0][0]}" if releases[0][0][0] in "23" else "v1.2.0"
             with mock.patch.object(scout, "run", lambda *a, **k: (0, json.dumps([{"tag": f"v{t}", "body": b} for t, b in releases]))):
-                return self.saved["release_notes"]("x/y", "v", "v1.0.0", "v1.2.0")
+                return self.saved["release_notes"]("x/y", "v", "v1.0.0", latest)
         ok = ("1.2.0", "b"), ("1.1.0", "a"), ("1.0.0", "x")
         self.assertNotIn(scout.CUT, notes(*ok))
+        self.assertNotIn(scout.CUT, notes(("3.1.0", "e"), ("3.0.0", "d"), ("2.0.0", "c"), ("1.1.0", "b"), ("1.0.0", "x")))
         for name, releases in (("target missing", ok[1:]), ("target empty", (("1.2.0", ""), *ok[1:])), ("list too short", ok[:2]),
+                               ("major: step of the target missing", (("3.1.0", "c"), ("2.0.0", "b"), ("1.0.0", "x"))),
+                               ("major: whole version missing", (("3.0.0", "c"), ("1.0.0", "x"))),
+                               ("major: step before missing", (("2.0.0", "c"), ("1.2.0", "x"), ("1.0.0", "x"))),
                                ("step missing", (ok[0], ok[2])), ("step empty", (ok[0], ("1.1.0", " "), ok[2])),
                                ("long text", (("1.2.0", "b" * 20_000 + "breaking"), *ok[1:])),
                                ("long sum", (*[(f"1.2.{i}", "b" * 14_000) for i in range(1)], *[(f"1.0.{i}", "b" * 14_000) for i in range(6)]))):

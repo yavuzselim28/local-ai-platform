@@ -63,8 +63,10 @@ def release_notes(repo: str, prefix: str, current: str, latest: str) -> str:
     notes = cut("\n\n".join(f"## {rel['tag']}\n{cut(rel.get('body') or '', MAX_RELEASE_CHARS)}"
                             for v, rel in sorted(picked, key=lambda x: x[0])), MAX_NOTES_CHARS)
     seen = [v for rel in releases if rel["tag"].startswith(prefix) and (v := parse_version(rel["tag"]))]
-    there, major = {v for v, _ in picked}, lat[0] != cur[0]
-    steps = [(lat[0], 0)] if major else [(cur[0], n) for n in range(cur[1] + 1, lat[1] + 1)]     # every minor version on the way
+    there = {v for v, _ in picked}
+    last = {major: max([v[1] for v in there if v[0] == major], default=0) for major in range(cur[0], lat[0] + 1)}
+    steps = [(major, n) for major in last      # every minor version on the way, of every major version
+             for n in range(cur[1] + 1 if major == cur[0] else 0, last[major] + 1)]
     # target missing, notes empty, a version on the way missing, or the list does not reach back far enough
     if (lat not in there or any(not (rel.get("body") or "").strip() for _, rel in picked) or min(seen) > cur
             or any(step not in {v[:2] for v in there} for step in steps)):

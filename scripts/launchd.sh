@@ -47,7 +47,7 @@ launchd_restore() {   # DIR NAME — the plists saved in DIR are in place and lo
       { cp "$1/$prefix" "$LAUNCHD_DIR/$prefix.$2.plist" && chmod 644 "$LAUNCHD_DIR/$prefix.$2.plist"; } || { rc=1; continue; }
       launchd_load "$LAUNCHD_DIR/$prefix.$2.plist" "$prefix.$2" || rc=1
     else
-      rm -f "$LAUNCHD_DIR/$prefix.$2.plist"
+      rm -f "$LAUNCHD_DIR/$prefix.$2.plist" || rc=1
     fi
   done
   return $rc

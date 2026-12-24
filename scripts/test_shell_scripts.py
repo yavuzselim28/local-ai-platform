@@ -439,60 +439,45 @@ class TestSopsSetup(unittest.TestCase):
 
 
 class TestCopyRunbook(unittest.TestCase):
-    """The script in docs/runbooks/copy-pvc-data.md: interrupted at any step, a second start finishes it without loss."""
-    def test_interrupted_anywhere(self):
+    """The script in docs/runbooks/copy-pvc-data.md: only into an empty destination, DONE only for a complete, intact copy."""
+    def copy(self, damaged=False, present=()):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        old, new = Path(tmp.name) / "old", Path(tmp.name) / "new"
+        (old / "sub").mkdir(parents=True)
+        new.mkdir()
+        for name in ("webui.db", "sub/a\nb.sqlite3"):
+            with contextlib.closing(sqlite3.connect(old / name)) as c:
+                c.execute("create table t(x)")
+                c.commit()
+        for name in ("..hidden", ".env", "sub/x y"):
+            (old / name).write_text(name)
+        (old / "link").symlink_to("/nowhere")
+        if damaged:
+            (old / "sub/a\nb.sqlite3").write_bytes(b"damaged" * 1000)
+        for name in present:
+            (new / name).write_text("present")
         text = (REPO / "docs/runbooks/copy-pvc-data.md").read_text()
         block = text[text.index("        - |\n") + len("        - |\n"):text.index("      volumeMounts:")]
-        stop = 0
-        while True:
-            stop += 1
-            with tempfile.TemporaryDirectory() as d:
-                root, bin_ = Path(d), Path(d) / "bin"
-                old, new = root / "old", root / "new"
-                for folder in (old, new, bin_):
-                    folder.mkdir()
-                with contextlib.closing(sqlite3.connect(old / "webui.db")) as c:
-                    c.execute("create table t(x)")
-                    c.commit()
-                source = {"webui.db": (old / "webui.db").read_bytes(), "webui.db-journal": b"", ".hidden": b"h", "a b": b"source"}
-                before = {"webui.db": b"present", "webui.db-wal": b"log", "a b": b"present", ".other": b"o"}
-                for folder, content in ((old, source), (new, before)):
-                    for name, data in content.items():
-                        (folder / name).write_bytes(data)
-                for name in ("mkdir", "cp", "mv", "touch", "rm", "rmdir", "sync"):
-                    (bin_ / name).write_text(f'#!/bin/bash\nread -r n < "{root}/steps"; echo $((n + 1)) > "{root}/steps"\n[ "$n" -ne "$STOP" ] || exit 1\n'
-                                             f'PATH=/bin:/usr/bin exec {"true" if name == "sync" else name} "$@"\n')      # a real sync takes a second
-                    (bin_ / name).chmod(0o755)
-                (bin_ / "python3").write_text("#!/bin/sh\nexit 0\n")       # the check of the copies; only slows the many runs down
-                (bin_ / "python3").chmod(0o755)
-                script = "\n".join(line[10:] for line in block.splitlines()).replace("cd /new", f"cd {new}").replace("/old/", f"{old}/")
+        script = "\n".join(line[10:] for line in block.splitlines()).replace("/old/", f"{old}/").replace("/new", str(new))
+        p = subprocess.run(["sh", "-ec", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual("DONE" in p.stdout, p.returncode == 0, p.stderr)
+        names = lambda folder: sorted(str(f.relative_to(folder)) for f in folder.rglob("*"))  # noqa: E731
+        return p.returncode == 0, names(old), names(new)
 
-                def run(at, script=script, root=root, bin_=bin_):
-                    (root / "steps").write_text("1\n")
-                    p = subprocess.run(["sh", "-ec", script], env={**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "STOP": str(at)},
-                                       capture_output=True, text=True, timeout=30)
-                    self.assertEqual("DONE" in p.stdout, p.returncode == 0)
-                    return p.returncode
-                done = run(stop) == 0
-                self.assertEqual(run(0), 0, stop)              # every interruption can be made up for
-                self.assertEqual(run(0), 0, stop)              # and once more changes nothing
-                content = lambda folder: {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file()}  # noqa: E731
-                self.assertEqual((content(new), content(new / ".pvc-copy/before")), (source, before), stop)
-                if done:
-                    self.assertGreater(stop, 10)
-                    return
+    def test_complete_copy(self):
+        done, old, new = self.copy()
+        self.assertTrue(done)
+        self.assertEqual((len(old), new), (7, old))
+        self.assertTrue(self.copy(present=["lost+found"])[0])
 
-    def test_foreign_folder_of_the_same_name(self):
-        text = (REPO / "docs/runbooks/copy-pvc-data.md").read_text()
-        block = text[text.index("        - |\n") + len("        - |\n"):text.index("      volumeMounts:")]
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "old").mkdir()
-            (Path(d) / "new/.pvc-copy/new").mkdir(parents=True)
-            (Path(d) / "new/.pvc-copy/new/mine").write_text("x")
-            script = "\n".join(line[10:] for line in block.splitlines()).replace("cd /new", f"cd {d}/new").replace("/old/", f"{d}/old/")
-            p = subprocess.run(["sh", "-ec", script], capture_output=True, text=True, timeout=30)
-            self.assertNotEqual(p.returncode, 0)
-            self.assertEqual([str(f.relative_to(d)) for f in sorted(Path(d).rglob("*")) if f.is_file()], ["new/.pvc-copy/new/mine"])
+    def test_destination_in_use_is_not_touched(self):
+        for name in ("webui.db", "..x", ".env"):
+            done, _, new = self.copy(present=[name])
+            self.assertEqual((done, new), (False, [name]))
+
+    def test_damaged_database_is_not_done(self):
+        self.assertFalse(self.copy(damaged=True)[0])
 
 
 class TestOneStarter(unittest.TestCase):

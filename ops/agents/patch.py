@@ -470,11 +470,11 @@ class PatchAgent:
         finally:
             if start:
                 self._mempalace_service(start=True)
-                if load_state("mempalace"):
-                    save_state("mempalace", {})
                 ok, detail = self._mempalace_ok()
                 if not ok:
                     self.r.add("MemPalace", "Dienst", FAIL, detail)
+                elif load_state("mempalace"):            # only now it is proven that software and data fit together
+                    save_state("mempalace", {})
 
     @staticmethod
     def _test_ai_stack() -> tuple[bool, str]:

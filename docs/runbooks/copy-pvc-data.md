@@ -10,7 +10,7 @@ The old PVC still contains the data (e.g. app data) but the new Pod uses the new
 - When moving data from one PVC to another
 
 ## Solution
-Stop everything that uses the two PVCs, back up the destination, then copy with a temporary Pod.
+Stop everything that uses the two PVCs, then copy with a temporary Pod.
 
 **Not for the Open WebUI database after a failed update:** the agents restore it themselves (`ops/agents/webui_db.py`).
 
@@ -31,9 +31,9 @@ kubectl get pods -n <namespace>                                            # con
 ```
 
 ### 3. Create the copy Pod
-It works in `/new/.pvc-copy`: a checked copy of the source first, then the present content of the destination goes to
-`.pvc-copy/before` and the copy takes its place. It notes how far it got: **after an interruption delete the Pod and create it
-again, it goes on where it stopped.** Nothing of the old data is deleted.
+It copies only into an **empty** destination and changes nothing in the source. If the app already started once with the new
+PVC, or a copy was interrupted, the destination is not empty. Then delete and create that PVC again. Check first that it really
+is the new one and holds nothing you need: its data is gone after that.
 ```bash
 cat > /tmp/copy-pod.yaml << 'YAML'
 apiVersion: v1
@@ -49,30 +49,17 @@ spec:
         - sh
         - -ec
         - |
-          cd /new
-          w=.pvc-copy                                # everything this script needs is in here
-          mkdir -p $w
-          [ -e $w/by-runbook ] || [ -z "$(ls -A $w)" ] || { echo "$w holds something else, nothing changed"; exit 1; }
-          touch $w/by-runbook
-          if [ ! -e $w/copied ]; then                # 1. a complete, checked copy next to the present data
-            rm -rf $w/new
-            mkdir $w/new
-            cp -a /old/. $w/new/
-            find $w/new -name '*.db' -o -name '*.sqlite3' | while read -r f; do
-              python3 -c 'import sqlite3, sys; r = sqlite3.connect(sys.argv[1]).execute("pragma integrity_check").fetchone()[0]; sys.exit(r != "ok")' "$f"
-            done
-            mkdir -p $w/before
-            sync
-            touch $w/copied
-          fi
-          if [ ! -e $w/moved ]; then                 # 2. the present data goes to .pvc-copy/before
-            for f in * .[!.]*; do
-              [ "$f" = $w ] || [ ! -e "$f" ] || mv "$f" $w/before/
-            done
-            sync
-            touch $w/moved
-          fi
-          for f in $w/new/* $w/new/.[!.]*; do [ ! -e "$f" ] || mv "$f" .; done      # 3. the copy takes its place
+          [ -z "$(ls -A /new | grep -vx lost+found)" ] || { echo "destination is not empty, nothing changed"; exit 1; }
+          cp -a /old/. /new/
+          python3 - <<'PY'
+          import os, sqlite3
+          def stop(error): raise error
+          for folder, _, names in os.walk("/new", onerror=stop):
+              for name in names:
+                  if name.endswith((".db", ".sqlite3")):
+                      result = sqlite3.connect(os.path.join(folder, name)).execute("pragma integrity_check").fetchone()[0]
+                      if result != "ok": raise SystemExit(f"{name}: {result}")
+          PY
           sync
           echo DONE
       volumeMounts:
@@ -98,7 +85,7 @@ kubectl apply -f /tmp/copy-pod.yaml
 ```bash
 kubectl logs -n <namespace> pvc-copy -f
 ```
-Wait for `DONE` at the end. Without it the destination may be half exchanged: do not start any consumer, create the Pod again.
+Wait for `DONE` at the end. Without it the copy is not complete: do not start any consumer, begin again with step 3.
 
 ### 5. Cleanup
 ```bash
@@ -110,8 +97,7 @@ kubectl delete pod pvc-copy -n <namespace>
 kubectl scale deployment <deployment-name> -n <namespace> --replicas=1
 kubectl annotate application <app> -n argocd argocd.argoproj.io/skip-reconcile-
 ```
-Once the app works with the copied data, delete `.pvc-copy` on the volume: it still holds the old data, and with it there
-another copy would not start from the beginning.
+Keep the source PVC until the app has worked with the copied data for a while.
 
 ## Command Explanation
 
@@ -124,5 +110,4 @@ another copy would not start from the beginning.
 | `restartPolicy: Never` | Pod runs once and stops, does not restart |
 
 ## Notes
-- The destination needs free space for a second copy of the data
 - Use an image that is already in the cluster if there is no internet access

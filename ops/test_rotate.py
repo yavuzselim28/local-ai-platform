@@ -289,7 +289,8 @@ class TestSharedKey(RotationTest):
                 keys = ",\n".join(str(i) * 40 for i in range(clusters + 1))
                 (Path(d) / ".sops.yaml").write_text(f"# {'9' * 40}\ncreation_rules:\n  - pgp: >-\n{keys}\n")
                 self.assertEqual(rotate.key_is_shared(), clusters > 1)
-            for keys, shared in ((["a" * 40, "b" * 40, "C" * 40], True), (["a" * 40, "A" * 40, "b" * 40], False)):
+            for keys, shared in ((["a" * 40, "b" * 40, "C" * 40], True), (["a" * 40, "A" * 40, "b" * 40], False),
+                                 (["a" * 40], True), (["age1xyz"], True)):
                 (Path(d) / ".sops.yaml").write_text("pgp: " + ",".join(keys))
                 self.assertEqual(rotate.key_is_shared(), shared)
 

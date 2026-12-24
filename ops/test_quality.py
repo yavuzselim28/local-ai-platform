@@ -402,6 +402,12 @@ esac
                 p = self.install(home, 'grep -q OLDJOB "$3" && touch "$HOME/loaded" || exit 5')
                 self.assertNotEqual(p.returncode, 0)
                 self.assertEqual((old.read_text(), [f.name for f in agents.iterdir()], (home / "loaded").exists()), ("OLDJOB", [old.name], True))
+                if not stuck:                          # the new plist cannot be removed: it would be loaded as well at the next login
+                    (home / "bin/rm").write_text('#!/bin/bash\n[[ "$*" = *local-ai-platform.quality-weekly.plist ]] && [ -e "$HOME/n" ] && exit 1\n/bin/rm "$@"\n')
+                    p = self.install(home, 'grep -q OLDJOB "$3" && touch "$HOME/loaded" || exit 5')
+                    self.assertNotIn("active again", p.stderr)
+                    saved = Path(re.search(r"still in (.+)", p.stderr).group(1))
+                    self.addCleanup(shutil.rmtree, saved)
 
 
 class ModelTests(unittest.TestCase):
