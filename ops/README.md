@@ -50,7 +50,9 @@ the previous revision and scheduled runs skip that release. Tags that were moved
 Preview: `AI_UPDATES=release ai ops patch --dry-run`. Back to normal: `ai config updates latest`, `git checkout main`,
 `argocd/bootstrap.sh`.
 
-Making a release: `ai ops versions --write`, commit, push, then `git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0`.
+Making a release requires [local quality approval](../docs/runbooks/quality.md). Run `ai ops versions --write`,
+commit, push the branch, then run `ai quality --release`. Tag the approved commit and push that tag.
+The release agent compares the remote tag with the local commit and refuses missing or failed approvals.
 
 Limits: Homebrew and Docker Desktop are not updated in this channel (no fixed versions), mlx-vlm is only compared by
 `ai ops versions`, mlx-lm waits until the AI stack is off, and the gateway key is not rotated (it comes from the release).

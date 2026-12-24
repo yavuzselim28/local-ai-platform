@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Check the index, including partially staged files.
+set -euo pipefail
+git diff --cached --check
+git diff --cached --name-only --diff-filter=ACMR -z | while IFS= read -r -d '' file; do
+  case "$file" in
+    *.py) git show ":$file" | bash scripts/quality-ruff.sh check --no-cache --stdin-filename "$file" - ;;
+    *.sh|scripts/git-hooks/*) git show ":$file" | bash -n ;;
+  esac
+done

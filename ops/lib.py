@@ -201,10 +201,15 @@ def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
 
     Returns (True, commit hash); on failure (False, reason) and the repo is back to its previous state."""
     rel = str(path.relative_to(REPO_DIR))
-    rc, out = git("pull", "--ff-only", "-q")
+    if git("branch", "--show-current") != (0, "main"):
+        return False, "Automatischer Push nur aus main"
+    rc, out = git("pull", "--ff-only", "-q", "origin", "main")
     if rc != 0:
         return False, _git_failure("git pull fehlgeschlagen", out)
-    if git("diff", "--quiet", "--", rel)[0] != 0:
+    # Scheduled updates must never publish unrelated work awaiting review.
+    if git("rev-parse", "HEAD") != git("rev-parse", "refs/remotes/origin/main"):
+        return False, "Lokale Commits warten auf manuellen Push — nichts veröffentlicht"
+    if git("diff", "--quiet", "HEAD", "--", rel)[0] or git("diff", "--cached", "--quiet", "--", rel)[0]:
         return False, f"{rel} hat uncommittete Änderungen — nichts angefasst"
     old = path.read_text()
     new = edit(old)
@@ -215,7 +220,7 @@ def gitops_push(path: Path, edit, message: str) -> tuple[bool, str]:
     if rc != 0:
         path.write_text(old)
         return False, _git_failure("git commit fehlgeschlagen", out)
-    rc, out = git("push", "-q", "origin", "main", timeout=120)
+    rc, out = git("push", "-q", "origin", "main", timeout=480)
     if rc != 0:
         git("reset", "-q", "--soft", "HEAD~1")        # only undo our own commit, touch nothing else
         git("restore", "--staged", "--", rel)
@@ -232,7 +237,7 @@ def gitops_revert(commit: str, message: str) -> tuple[bool, str]:
         git("revert", "--abort")
         return False, _git_failure("git revert fehlgeschlagen", out)
     git("commit", "-q", "--amend", "-m", message)
-    rc, out = git("push", "-q", "origin", "main", timeout=120)
+    rc, out = git("push", "-q", "origin", "main", timeout=480)
     if rc != 0:
         return False, _git_failure("git push (Revert) fehlgeschlagen", out)
     return True, git("rev-parse", "HEAD")[1]

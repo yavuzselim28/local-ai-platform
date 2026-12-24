@@ -1,17 +1,5 @@
 #!/usr/bin/env bash
-# Runs before every "git push" (enabled with: git config core.hooksPath scripts/git-hooks).
-# If anything fails, nothing is pushed. Skip in an emergency: git push --no-verify
-set -u
-cd "$(git rev-parse --show-toplevel)" || exit 1
-fail=0
-step() { printf "▸ %-28s" "$1"; shift; if out=$("$@" 2>&1); then echo "✓"; else echo "✗"; echo "$out" | tail -25; fail=1; fi; }
-
-step "Gateway-Tests" python3 scripts/test_gateway.py
-step "CLI-Tests (ai)" python3 scripts/test_ai_cli.py
-step "Ops-Tests" bash -c "cd ops && python3 -m unittest discover -p 'test_*.py'"
-if command -v ruff >/dev/null; then step "Code-Prüfung (ruff)" ruff check ops scripts
-elif command -v pipx >/dev/null; then step "Code-Prüfung (ruff)" pipx run ruff check ops scripts
-else echo "▸ Code-Prüfung übersprungen (weder ruff noch pipx gefunden)"; fi
-
-if [ "$fail" = 1 ]; then echo "✗ Push abgebrochen — erst die Fehler oben beheben."; exit 1; fi
-echo "✓ Alles grün — Push läuft."
+# Keep stdin intact: Git supplies the actual refs and object IDs being pushed.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+exec python3 ops/agents/quality.py --pre-push

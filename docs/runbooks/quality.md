@@ -1,0 +1,56 @@
+# Local quality gate
+
+Dev and Prod use separate checkouts under the same macOS account. The release channel requires the approval
+for the exact target commit before backup, ArgoCD changes, component updates or checkout. Reviews do not publish
+tags or deploy software. Local hooks and files are a workflow guard for a trusted personal Mac. Anyone with
+write access to the account can modify them. Direct ArgoCD operations and other machines are outside this gate.
+
+## Setup
+
+Use Python 3.13, Git, Helm, Ruff, Codex CLI and Claude Code. The local reviewer expects the project's gateway
+on loopback port 8083. Install the hooks with `git config core.hooksPath scripts/git-hooks` in the Dev checkout.
+Keep the review role in `.codex/agents/quality-reviewer.toml` under version control.
+
+Use the ChatGPT sign-in in Codex and a personal Claude Code subscription. Check with
+`codex login status` and `claude auth status`. For login use `codex login` or `claude auth login`.
+The adapters remove API environment variables, check login type and stop on unconfirmed credentials.
+Disable paid extra usage, automatic credit purchases and overages in each provider account if you want a
+strict spending cap. The CLI cannot enforce account billing settings. Subscription reviews consume quota.
+
+## Daily development
+
+- Scheduled GitOps updates wait for unpublished local main commits to be pushed manually.
+- The pre-commit hook checks staged whitespace, Python with Ruff, and Bash syntax.
+- The pre-push hook checks a temporary checkout of the outgoing branch tip using `scripts/quality-check.sh`.
+  It asks local Qwen about the outgoing diff. Gateway errors and findings are advisory on Dev so emergency
+  GitOps reversions remain possible. Failed offline tests block a push.
+- `ai quality` and `ai quality --local` review HEAD against its first parent. Choose `--claude` or `--codex` for a
+  subscription review. These commands do not inspect uncommitted changes.
+- `ai quality --full` reviews committed source with Codex. Combine with `--local` or `--claude` to change provider.
+  `ops/install-quality.sh` schedules this on Sundays at 14:00 local time. Remove with `ops/install-quality.sh --remove`.
+  Check the job with `launchctl print "gui/$(id -u)/local-ai-platform.quality-weekly"`.
+- `ai quality --status` shows the HEAD approval and the most recent report, which may be for another commit.
+  Reports and approvals are local JSON under `~/Library/Application Support/local-ai-platform/quality/`.
+  Review exit codes are 0 for pass, 1 for blocking findings or incomplete analysis, and 2 for an execution error.
+
+## Release
+
+1. Commit all intended changes, including new files. Run `ai quality --release` on the intended HEAD.
+   A manual rerun invalidates the previous approval first. No staged or unstaged edits to tracked files are allowed.
+2. The first review covers the tracked source. Later reviews cover changes since the nearest approved first-parent
+   ancestor within 500 commits. Codex is required. Claude is also required for critical paths in
+   `ops/agents/quality.py`, including deployments, credentials, ops agents, CI, hooks and version pins.
+   The first release therefore normally requires both. Reviewers run sequentially and stop on a blocking result.
+3. Fix high or critical findings, commit and repeat. Missing tools, failed tests, timeouts, malformed JSON and
+   incomplete reviews block release. Local fallback output never grants approval. Medium and low findings are advisory.
+4. Push a new immutable `vX.Y.Z` tag pointing at the reviewed commit. The hook reuses an existing approval or
+   checks the actual tag target. The Prod agent independently verifies the remote tag and approval before deployment.
+   Old tags without the gate cannot be approved by this workflow. Installing the gate does not redeploy an existing tag.
+
+## Data handling
+
+Codex and Claude receive tracked text or diffs through their CLIs in temporary working directories.
+The reviewer skips known secret paths, encrypted files, local environment files, Terraform state and binary content.
+It cannot detect every credential accidentally embedded in ordinary source. Keep private data out of Git.
+Large inputs are reviewed in overlapping excerpts. The static reviewers do not execute tests themselves.
+No account token or review report belongs in Git or a GitHub Actions secret.

@@ -19,6 +19,7 @@ import re
 from lib import (ARGO_APPS, FAIL, INFO, OK, REPO_DIR, WARN, WEBUI_APP, WEBUI_NS, WEBUI_URL, argo_app, argo_refresh, git,
                  http_json, load_state, log_change, run, save_state, version_kind)
 from agents.health import _image_tag
+from agents.quality import approved
 
 APPS = (*ARGO_APPS, "secrets")
 STATE = "release"              # ops/state/release.json: {"failed": tag}
@@ -34,7 +35,7 @@ def newest(tags: list[str]) -> str:
 
 
 def versions_at(tag: str) -> dict[str, str]:
-    rc, out = git("show", f"{tag}:versions.json")
+    rc, out = git("show", f"refs/tags/{tag}:versions.json")
     try:
         return json.loads(out) if rc == 0 else {}
     except ValueError:
@@ -42,7 +43,7 @@ def versions_at(tag: str) -> dict[str, str]:
 
 
 def webui_at(tag: str) -> str:
-    rc, out = git("show", f"{tag}:charts/open-webui/values.yaml")
+    rc, out = git("show", f"refs/tags/{tag}:charts/open-webui/values.yaml")
     m = re.search(r"open-webui/open-webui:v?([0-9][\w.\-]*)", out) if rc == 0 else None
     return m.group(1) if m else ""
 
@@ -104,11 +105,23 @@ class ReleaseSync:
         if git("status", "--porcelain", "--untracked-files=no")[1]:
             self.r.add(NAME, "Repo", WARN, "uncommittete Änderungen — nichts geändert")
             return ""
+        rc, sha = git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
+        # ArgoCD resolves the remote tag. A local-only tag or a deleted remote must not qualify.
+        remote_rc, refs = git("ls-remote", "--tags", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
+        remote = {ref: oid for oid, ref in (line.split() for line in refs.splitlines())} if not remote_rc else {}
+        if rc or remote.get(f"refs/tags/{tag}^{{}}", remote.get(f"refs/tags/{tag}")) != sha:
+            self.r.add(NAME, "Quality Gate", FAIL, f"{tag} stimmt nicht mit origin überein")
+            return ""
+        if not approved(sha):
+            self.r.add(NAME, "Quality Gate", FAIL, f"{tag} ({sha[:12]}) nicht freigegeben. Auf dem Dev-Mac den "
+                       "Commit mit ai quality --release prüfen.")
+            return ""
+        self.commit = sha
         return tag
 
     def _apps(self, tag: str, previous: str, webui: str) -> bool:
         """Move all applications to the tag; False if they do not become healthy."""
-        commit = git("rev-parse", f"{tag}^{{commit}}")[1]
+        commit = self.commit
         ok, detail = set_argo_revision(tag)
         if ok and self.agent.wait(lambda: apps_ready(commit, webui), HEALTHY_S, 5):
             self.r.add(NAME, "ArgoCD-Apps", OK, f"{previous} → {tag}, synchron und gesund (Backup: {self.backup.name})")
@@ -165,8 +178,8 @@ class ReleaseSync:
             log_change(NAME, previous, tag, "auto", "fehlgeschlagen",
                        "; ".join(c.message for c in self.r.checks if c.level == FAIL))
             return
-        if git("rev-parse", "HEAD")[1] != git("rev-parse", f"{tag}^{{commit}}")[1]:
-            rc, out = git("-c", "advice.detachedHead=false", "checkout", "--quiet", tag)
+        if git("rev-parse", "HEAD")[1] != self.commit:
+            rc, out = git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", self.commit)
             if rc != 0:
                 return self.r.add(NAME, "Repo", FAIL, f"git checkout {tag} fehlgeschlagen: {out[-150:]}")
             switched = True

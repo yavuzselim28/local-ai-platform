@@ -306,12 +306,16 @@ Details: [ops/README.md](ops/README.md)
 
 ## Quality
 
-- `scripts/test_gateway.py`: 90 tests in ~3 s without models (fake upstream servers for triage, thinking budget,
-  priority, watchdog, OCR, memory); `--live` runs against the running stack.
-- `ops/test_ops.py`: ops agents without cluster, network or models (incl. commit/push/revert in a throwaway repo).
-- `ruff` (rules in `ruff.toml`); a pre-push hook (`scripts/git-hooks/pre-push`) runs tests and lint and blocks the
-  push on failure. Enabled by `setup-mac.sh` (`git config core.hooksPath scripts/git-hooks`).
-- Code comments and docs are in English; the commands' output, help texts and reports are German (the UI language), except `ai-start`, which is English.
+Run `ai quality` for a local Qwen review of the latest commit, `ai quality --full` for a Codex review of
+tracked source files, and `ai quality --status` for the latest report and current HEAD approval.
+`ai quality --release` runs offline checks and required subscription reviews on a clean commit.
+Pushing a new `vX.Y.Z` tag runs the same gate automatically. See the [quality runbook](docs/runbooks/quality.md)
+for login, exclusions, weekly scheduling and the shared approval directory.
+
+- Commit checks read the index. Branch pushes test the exact outgoing commit and request an advisory Qwen review.
+- CI uses `scripts/quality-check.sh` for the offline suites, Ruff, Helm and shell syntax. No model credentials are needed in CI.
+- The release agent verifies the remote tag and checks the corresponding local approval before changing the cluster.
+- Code comments and documentation are in English. CLI help is available in English and German.
 
 ---
 

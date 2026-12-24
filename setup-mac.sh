@@ -8,7 +8,7 @@ eval "$(/opt/homebrew/bin/brew shellenv zsh)"
 
 # CLI Tools
 echo "📦 Installiere CLI Tools..."
-brew install kubectl helm terraform awscli k9s kubectx stern kind git watch
+brew install kubectl helm ruff terraform awscli k9s kubectx stern kind git watch
 
 # GUI Apps
 echo "🖥️ Installiere Apps..."

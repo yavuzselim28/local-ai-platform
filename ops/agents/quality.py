@@ -1,0 +1,228 @@
+"""Local reviews and a commit-specific release gate shared by checkouts on this Mac."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+STORE = Path.home() / "Library/Application Support/local-ai-platform/quality"
+POLICY = 1
+TAG = re.compile(r"refs/tags/v\d+\.\d+\.\d+")
+SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+CRITICAL = ("ops/agents/", "ops/lib.py", "ops/ops.py", "scripts/git-hooks/", "scripts/gateway/auth.py",
+            "scripts/settings.py", "scripts/sops", "scripts/update", "secrets/", "argocd/", "charts/", "k8s/",
+            "terraform/", ".github/", ".codex/", "setup-mac.sh", "versions.json")
+ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError, IndexError)
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT, text=True, timeout=30).rstrip("\n")
+
+
+def resolve(ref):
+    sha = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}")
+    if not SHA.fullmatch(sha):
+        raise ValueError("Commit fehlt")
+    return sha
+
+
+def save(path, data):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as out:
+        json.dump(data, out, ensure_ascii=False, indent=2)
+    os.replace(out.name, path)
+
+
+def valid_review(result):
+    from agents.quality_models import validate
+    return validate(result)["complete"] and not any(f["severity"] in ("critical", "high") for f in result["findings"])
+
+
+def approved(sha):
+    """Only final release records count. A missing, stale or partial record is a denial."""
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
+        return False
+    try:
+        record = json.loads((STORE / "approved" / (sha + ".json")).read_text())
+        required = ["codex", "claude"] if record["critical"] else ["codex"]
+        return (record["sha"] == sha and record["policy"] == POLICY and record["mode"] == "release"
+                and record["checks"] is True and type(record["critical"]) is bool
+                and "error" not in record and "blocked" not in record and "missing" not in record
+                and all(valid_review(record["reviews"][k]) for k in required))
+    except ERRORS:
+        return False
+
+
+def base_for(sha, release):
+    if release:
+        # Never allow an arbitrary unreviewed local tag to shorten the review.
+        for ancestor in git("rev-list", "--first-parent", "--skip=1", "--max-count=500", sha).splitlines():
+            if (STORE / "approved" / (ancestor + ".json")).is_file() and approved(ancestor):
+                return ancestor
+        return None
+    return next(iter(git("rev-list", "--parents", "-1", sha).split()[1:]), None)
+
+
+def changed(base, sha):
+    if not base:
+        return git("ls-tree", "-r", "--name-only", "-z", sha).split("\0")
+    return git("diff", "--no-renames", "--name-only", "-z", base, sha).split("\0")
+
+
+@contextlib.contextmanager
+def snapshot(sha):
+    """Git hooks export their index and repo. Do not let these leak into test repositories."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "checkout"
+        subprocess.run(["git", "clone", "-q", "--local", "--no-checkout", str(ROOT), str(path)],
+                       check=True, timeout=60, env=env)
+        subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "checkout", "-q", "--detach", sha],
+                       check=True, timeout=60, cwd=path, env=env)
+        yield path, env
+
+
+def checks(sha):
+    with snapshot(sha) as (path, env):
+        subprocess.run(["bash", str(ROOT / "scripts/quality-check.sh")], cwd=path, env=env, check=True, timeout=300)
+
+
+def report(record):
+    save(STORE / "reports" / (record["sha"] + "-" + record["mode"] + ".json"), record)
+    save(STORE / "latest.json", record)
+    print(json.dumps(record, ensure_ascii=False, indent=2))
+    if record["mode"] == "release":
+        print("Release freigegeben" if approved(record["sha"]) else "Release gesperrt")
+
+
+def review(sha, mode, provider=None, base=None, reuse=False):
+    from agents.quality_models import ask, material
+    release = mode == "release"
+    if release and reuse and approved(sha):
+        print(f"Freigabe vorhanden: {sha}")
+        return 0
+    if release:
+        (STORE / "approved" / (sha + ".json")).unlink(missing_ok=True)
+    record = dict(sha=sha, mode=mode, policy=POLICY, timestamp=int(time.time()), reviews={}, checks=False)
+    try:
+        if release:
+            checks(sha)
+            record["checks"] = True
+            if not git("ls-tree", sha, "ops/agents/quality.py") or "approved(sha)" not in git(
+                    "show", f"{sha}:ops/agents/release.py"):
+                raise ValueError("Zielversion enthält kein Quality Gate")
+        if not base and mode != "full":
+            base = base_for(sha, release)
+        paths = changed(base, sha)
+        critical = any(p.startswith(CRITICAL) for p in paths)
+        record.update(base=base, critical=critical)
+        providers = (["codex", "claude"] if critical else ["codex"]) if release else [provider or ("codex" if mode == "full" else "local")]
+        content = material(sha, base, paths)
+        for name in providers:
+            try:
+                result = ask(name, content)
+            except ERRORS as exc:
+                if name != "local" and not provider:
+                    record["missing"] = name
+                    try:
+                        record["reviews"]["local"] = ask("local", content)
+                    except ERRORS:
+                        record["local_unavailable"] = True
+                raise RuntimeError(f"{name}: {exc}") from exc
+            record["reviews"][name] = result
+            if not valid_review(result):
+                record["blocked"] = name
+                return 1
+        if release:
+            save(STORE / "approved" / (sha + ".json"), record)
+        return 0
+    except ERRORS as exc:
+        record["error"] = str(exc)[:400]
+        return 2
+    finally:
+        report(record)
+
+
+def push(lines):
+    branches, tags = [], set()
+    for line in lines:
+        _, local, remote, old = line.split()
+        if not local.strip("0"):
+            if TAG.fullmatch(remote):
+                raise ValueError("Release-Tag darf nicht gelöscht werden")
+            continue
+        sha = resolve(local)
+        if TAG.fullmatch(remote):
+            if old.strip("0") and old != local:
+                raise ValueError("Release-Tag darf nicht verschoben werden")
+            tags.add(sha)
+        elif remote.startswith("refs/heads/"):
+            base = old if old.strip("0") else None
+            if not base and remote != "refs/heads/main":
+                try:
+                    base = git("merge-base", "refs/remotes/origin/main", sha)
+                except subprocess.CalledProcessError:
+                    pass
+            branches.append((sha, base))
+    for sha, base in branches:
+        checks(sha)
+        # Advisory only. A model outage must not block emergency GitOps reverts.
+        if review(sha, "push", "local", base):
+            print("Hinweis: lokale Vorprüfung offen – ai quality --status", file=sys.stderr)
+    for sha in sorted(tags):
+        if review(sha, "release", reuse=True):
+            return 1
+    return 0
+
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="ai quality")
+    provider = p.add_mutually_exclusive_group()
+    for name in ("local", "codex", "claude"):
+        provider.add_argument("--" + name, dest="provider", action="store_const", const=name)
+    mode = p.add_mutually_exclusive_group()
+    for name in ("full", "release", "status"):
+        mode.add_argument("--" + name, action="store_true")
+    mode.add_argument("--pre-push", action="store_true", help=argparse.SUPPRESS)
+    return p
+
+
+def main(args=None):
+    a = build_parser().parse_args(args)
+    if a.provider and (a.release or a.status or a.pre_push):
+        raise ValueError("Reviewer nur für Einzelprüfungen auswählbar")
+    sha = resolve("HEAD")
+    if a.status:
+        print(f"HEAD {sha} · {'freigegeben' if approved(sha) else 'keine Freigabe'}")
+        latest = STORE / "latest.json"
+        print(latest.read_text() if latest.is_file() else "Noch keine Prüfung.")
+        return 0
+    if a.release and git("status", "--porcelain", "--untracked-files=no"):
+        raise ValueError("Nicht eingecheckte Änderungen. Freigabe nur für einen sauberen Commit.")
+    STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lockname = "release.lock" if a.release or a.pre_push else "review.lock"
+    with (STORE / lockname).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if a.pre_push:
+            return push(sys.stdin)
+        if a.full:
+            return review(sha, "full", a.provider)
+        return review(sha, "release" if a.release else "diff", a.provider)
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT / "ops"))
+    try:
+        sys.exit(main())
+    except ERRORS as error:
+        print(f"Qualitätsprüfung abgebrochen: {error}", file=sys.stderr)
+        sys.exit(2)

@@ -1,4 +1,11 @@
 {
+  "review committed changes and check release readiness": "Commits prüfen und Release-Freigabe kontrollieren",
+  "use local Qwen (default for changes)": "lokales Qwen für Änderungen (Standard)",
+  "use Codex via ChatGPT": "Codex mit ChatGPT verwenden",
+  "use Claude Code with a subscription": "Claude Code mit Abo verwenden",
+  "review all tracked source files (default Codex)": "alle versionierten Quelldateien prüfen (Standard Codex)",
+  "run required checks for HEAD": "Pflichtprüfungen für HEAD ausführen",
+  "show latest report and HEAD approval": "letzten Bericht und Freigabe für HEAD anzeigen",
   "Start and use": "Starten und nutzen",
   "Memory and stats": "Gedächtnis und Auswertung",
   "Operations": "Betrieb",

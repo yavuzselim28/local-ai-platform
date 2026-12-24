@@ -431,6 +431,18 @@ class TestGitOps(unittest.TestCase):
         self.assertIn("AssertionError: Grund steht hier", err.getvalue())   # full output lands in the log
         self.assertIn("0.13.5", self.values.read_text())
 
+    def test_scheduled_push_does_not_publish_unreviewed_work(self):
+        before = lib.git("rev-parse", "origin/main")[1]
+        self.assertEqual(lib.git("commit", "-qm", "unpublished", "--allow-empty")[0], 0)
+        self.assertFalse(lib.gitops_push(self.values, lambda t: t + "x", "auto")[0])
+        self.assertEqual(lib.git("rev-parse", "origin/main")[1], before)
+
+    def test_staged_target_is_not_published(self):
+        self.values.write_text("manual edit")
+        self.assertEqual(lib.git("add", "values.yaml")[0], 0)
+        self.assertFalse(lib.gitops_push(self.values, lambda t: t + "x", "auto")[0])
+        self.assertEqual(lib.git("show", ":values.yaml")[1], "manual edit")
+
     def test_refuses_dirty_values(self):
         self.values.write_text("image: von Hand geändert\n")
         ok, why = lib.gitops_push(self.values, lambda t: t + "x", "chore: x")
@@ -518,7 +530,8 @@ class TestReleaseChannel(unittest.TestCase):
         (self.repo / "charts/open-webui").mkdir(parents=True)
         self.revision, self.healthy, self.webui, self.log, self.component_fails = "main", True, "0.14.0", [], False
         self.saved = [(lib, "REPO_DIR", lib.REPO_DIR)] + [(release, n, getattr(release, n)) for n in (
-            "argo_revision", "set_argo_revision", "apps_ready", "argo_app", "_image_tag", "log_change")]
+            "argo_revision", "set_argo_revision", "apps_ready", "argo_app", "_image_tag", "log_change", "approved")]
+        release.approved = lambda sha: True
         self.restored, self.backup_ok = [], True
         lib.REPO_DIR = self.repo
         release.argo_revision = lambda: self.revision
@@ -570,6 +583,21 @@ class TestReleaseChannel(unittest.TestCase):
     def test_newest_is_numeric_and_ignores_prereleases(self):
         self.assertEqual(self.release.newest(["v1.9.0", "v1.10.0", "v2.0.0-rc1", "x", "v1.2"]), "v1.10.0")
         self.assertEqual(self.release.newest([]), "")
+
+    def test_missing_approval_blocks_before_any_cluster_change(self):
+        self.tag("v1.0.0")
+        expected = lib.git("rev-parse", "HEAD")[1]
+        seen = []
+        self.release.approved = lambda sha: seen.append(sha) or False
+        self.assertEqual(self.sync().level, FAIL)
+        self.assertEqual(seen, [expected])
+        self.assertEqual((self.revision, self.log, self.restored), ("main", [], []))
+
+    def test_local_only_tag_is_not_a_release(self):
+        self.tag("v1.0.0")
+        self.sh("git", "tag", "v2.0.0")
+        self.assertEqual(self.sync().level, FAIL)
+        self.assertEqual((self.revision, self.log), ("main", []))
 
     def test_moves_to_newest_release(self):
         self.tag("v1.0.0")

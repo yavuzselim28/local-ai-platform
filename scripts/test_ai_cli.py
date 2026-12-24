@@ -48,6 +48,10 @@ class TestRegistryMatchesTools(unittest.TestCase):
         self.assertEqual(reg_opts, real_opts, f"ai {cmd_name}: Optionen weichen ab")
         self.assertEqual(reg_subs, real_subs, f"ai {cmd_name}: Unterbefehle/Optionen weichen ab")
 
+    def test_quality(self):
+        from agents.quality import build_parser
+        self.assert_same("quality", build_parser())
+
     def test_ops(self):
         from ops import build_parser
         self.assert_same("ops", build_parser())
