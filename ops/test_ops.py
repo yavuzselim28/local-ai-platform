@@ -1308,6 +1308,12 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
         self.assertEqual((self.cluster.replicas, self.cluster.pause, self.cluster.pods), (0, "true", {"someone-elses"}))
         self.assertIn("webui.db.failed", why)
 
+    def test_partial_copies_do_not_stay_on_the_volume(self):
+        for part, rc, removed in ((" cp ", 1, True), (" cp ", 124, True), ("python3 -c", 1, True), ("python3 -c", 124, False)):   # timeout: still in use
+            with self.subTest(part, rc=rc):
+                self.assertFalse(self.restore(fail={part: rc})[0])
+                self.assertEqual(any("rm -f" in c and "webui.db.restore" in c for c in self.cluster.calls), removed)
+
     def test_did_the_new_version_start(self):
         def pods(*states):
             items = [{"spec": {"containers": [{"image": f"x/open-webui:{tag}"}]}, "status": {"containerStatuses": [s] if s else []}}
@@ -1458,6 +1464,20 @@ class TestWebuiDb(unittest.TestCase):
         with self.assertRaises((SystemExit, OSError)) as e:
             self.script(self.db.RESTORE_PY, self.sha("webui.db.restore"))
         return str(e.exception)
+
+    def test_restored_file_belongs_to_whom_the_live_one_did(self):
+        """kubectl cp keeps the user id of the Mac; Open WebUI could not write to its database then."""
+        self.prepared().close()
+        (self.data / "webui.db").chmod(0o640)
+        (self.data / "webui.db.restore").chmod(0o444)
+        owners = []
+        self.addCleanup(setattr, os, "chown", os.chown)
+        os.chown = lambda path, uid, gid: owners.append((Path(path).name, uid, gid))
+        st = (self.data / "webui.db").stat()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.script(self.db.RESTORE_PY, self.sha("webui.db.restore"))
+        self.assertEqual(owners, [("webui.db.restore", st.st_uid, st.st_gid)])
+        self.assertEqual((self.data / "webui.db").stat().st_mode & 0o777, 0o640)
 
     def test_failed_last_step_keeps_the_live_database(self):
         self.prepared().close()

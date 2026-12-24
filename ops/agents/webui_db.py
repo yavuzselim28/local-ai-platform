@@ -50,6 +50,10 @@ tables = {{r[0] for r in db.execute("select name from sqlite_master where type =
 db.close()
 if not ok or not tables.issuperset({TABLES!r}):
     sys.exit('copy on the volume is not an intact Open WebUI database')
+# kubectl cp brings the owner from the Mac along: the new file gets owner and rights of the one it replaces
+like = os.stat(live if os.path.exists(live) else os.path.dirname(live))
+os.chown(new, like.st_uid, like.st_gid)
+os.chmod(new, like.st_mode & 0o666 if os.path.exists(live) else 0o644)
 def drop(name):
     for suffix in ('-shm', '-wal', ''):
         if os.path.exists(name + suffix):
@@ -265,6 +269,10 @@ def _swap(path: Path, image: str, undo: _Undo) -> tuple[bool, str]:
             (["kubectl", "-n", WEBUI_NS, "exec", helper, "--", "python3", "-c", RESTORE_PY, sha], 120)):
         rc, out = run(cmd, timeout=timeout)
         if rc != 0:
+            # Partial copies would fill the volume Open WebUI goes on with. kubectl cp may also hang when it is full.
+            if rc != 124 or RESTORE_PY not in cmd:   # the exchange may still be running after a timeout
+                run(["kubectl", "-n", WEBUI_NS, "exec", helper, "--", "sh", "-c", f"rm -f {DATA}/webui.db.restore {DATA}/webui.db.saving*"],
+                    timeout=20)
             return False, out[-200:]
     return out.strip().endswith("restored"), out[-200:]
 
