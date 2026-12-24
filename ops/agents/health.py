@@ -43,7 +43,7 @@ def check_docker_k8s(r: Result) -> bool:
     if rc != 0 or out != "ok":
         r.add("Kubernetes", "API", FAIL, "API-Server nicht bereit")
         return False
-    r.add("Kubernetes", "API", OK, "bereit")
+    r.add("Kubernetes", "API", OK, f"bereit (Cluster {ENVIRONMENT.name})")
     return True
 
 

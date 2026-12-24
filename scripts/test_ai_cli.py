@@ -281,14 +281,14 @@ class TestEnvironment(unittest.TestCase):
 
     def test_default_is_the_everyday_cluster_by_name(self):
         env = self.load(None)
-        self.assertEqual((env.kubectl, env.webui_port, env.host), (["--context", "docker-desktop"], 3000, True))
+        self.assertEqual((env.name, env.kubectl, env.webui_port, env.host), ("dev", ["--context", "docker-desktop"], 3000, True))
 
     def test_second_cluster(self):
         env = self.load('{"name": "x", "context": "kind-x", "kubeconfig": "/k", "updates": "release", "host": false}')
         self.assertEqual(env.kubectl, ["--kubeconfig", "/k", "--context", "kind-x"])
 
     def test_broken_file_never_falls_back(self):
-        for text in ("{", '{"contxt": "kind-x"}', '{"context": "kind-x"}', '{"updates": "newest"}'):
+        for text in ("{", '{"contxt": "kind-x"}', '{"context": "kind-x"}', '{"name": "dev", "context": "kind-x"}', '{"updates": "newest"}'):
             with self.subTest(text=text), self.assertRaises(SystemExit):
                 self.load(text)
 

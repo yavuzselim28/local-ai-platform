@@ -57,7 +57,7 @@ Limits: Homebrew and Docker Desktop are not updated in this channel (no fixed ve
 the rollback does not restore the Open WebUI database.
 
 ## Several clusters
-A checkout manages exactly one cluster: `docker-desktop` with Open WebUI on port 3000, or the one named in its
+A checkout manages exactly one cluster: `dev` (context `docker-desktop`) with Open WebUI on port 3000, or the one named in its
 `environment.json` (not in git; fields in `scripts/settings.py`). The agents, `argocd/bootstrap.sh` and
 `scripts/sops-setup.sh` always pass that cluster to kubectl, whatever context is active; a broken file stops them. With
 `"host": false` the run leaves Homebrew, Docker Desktop, mlx-lm and MemPalace alone, because they belong to the Mac, not

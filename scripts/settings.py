@@ -2,7 +2,7 @@
 
 Per user, saved with "ai config …" in ~/.config/ai/config.json: updates.
 Per checkout, in environment.json next to README.md (not in git): which cluster this checkout manages. Without the
-file it is the everyday one (docker-desktop, port 3000). Example for a second cluster (kind, terraform/bootstrap):
+file it is "dev", the everyday one (docker-desktop, port 3000). Example for a second cluster (kind, terraform/bootstrap):
 
   {"name": "prod", "context": "kind-prod", "kubeconfig": "/path/to/terraform/bootstrap/kubeconfig",
    "webui_port": 3001, "webui_service": "NodePort", "ingress": "kind", "host": false, "updates": "release"}
@@ -26,7 +26,7 @@ ENVIRONMENT_FILE = Path(__file__).resolve().parent.parent / "environment.json"
 
 @dataclass(frozen=True)
 class Environment:
-    name: str = ""                        # "" = the everyday one; otherwise also the backup folder ~/Backups/<name>
+    name: str = "dev"                     # shown in reports; others than dev get the backup folder ~/Backups/<name>
     context: str = "docker-desktop"       # kubectl context: always passed, never "whatever is active right now"
     kubeconfig: str = ""                  # "" = kubectl's default
     webui_port: int = 3000                # Open WebUI on this Mac
@@ -49,8 +49,8 @@ def load_environment(path: Path = ENVIRONMENT_FILE) -> Environment:
         env = Environment(**json.loads(path.read_text()))
     except (ValueError, TypeError) as e:
         raise SystemExit(f"{path}: {e}") from None
-    if env.updates not in ("", *CHANNELS) or (env.context != Environment.context and not env.name):
-        raise SystemExit(f"{path}: updates must be one of {', '.join(CHANNELS)}; another context needs a name")
+    if env.updates not in ("", *CHANNELS) or (env.context != Environment.context and env.name in ("", Environment.name)):
+        raise SystemExit(f"{path}: updates must be one of {', '.join(CHANNELS)}; another context needs its own name")
     return env
 
 

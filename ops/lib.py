@@ -24,7 +24,7 @@ sys.path.insert(0, str(REPO_DIR / "scripts"))
 from settings import ENVIRONMENT  # noqa: E402
 
 WEBUI_URL = f"http://localhost:{ENVIRONMENT.webui_port}"
-BACKUP_DIR = Path.home() / "Backups" / ENVIRONMENT.name   # own folder per environment: each keeps its last 5
+BACKUP_DIR = Path.home() / "Backups" / ("" if ENVIRONMENT.name == "dev" else ENVIRONMENT.name)   # each keeps its last 5
 
 # memory of the local AI (memory/install.sh)
 MEMPALACE_PY = Path.home() / ".local/pipx/venvs/mempalace/bin/python"
