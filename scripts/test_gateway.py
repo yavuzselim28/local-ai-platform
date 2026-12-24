@@ -1414,6 +1414,8 @@ class TestLive(unittest.TestCase):
         conn.putrequest("POST", "/v1/chat/completions")
         conn.putheader("Content-Type", "application/json")
         conn.putheader("Content-Length", str(config.MAX_BODY_BYTES + 1))
+        for name, value in config.auth_headers().items():   # without the key the answer would be 401
+            conn.putheader(name, value)
         conn.endheaders()
         self.assertEqual(conn.getresponse().status, 413)
         conn.close()
