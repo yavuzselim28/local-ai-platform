@@ -20,7 +20,7 @@ class QualityTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.store = Path(tmp.name)
         for obj, key, value in [(gate, "STORE", self.store), (gate, "checks", None),
-                                (gate, "report", None), (gate, "git", "approved(sha)"),
+                                (gate, "report", None), (gate, "git", ""), (gate, "gate_works", True),
                                 (gate, "base_for", None), (models, "material", "diff"), (models, "ask", OK)]:
             p = patch.object(obj, key, return_value=value) if key != "STORE" else patch.object(obj, key, value)
             p.start()
@@ -34,6 +34,36 @@ class QualityTests(unittest.TestCase):
         models.ask.return_value = BAD
         self.assertEqual(gate.review(SHA, "release"), 1)
         self.assertFalse(gate.approved(SHA))
+
+    def test_every_critical_path_needs_claude(self):
+        for path in ("scripts/cluster.sh", "scripts/free_ports.py", "scripts/start.sh", "scripts/ai-start.sh", "scripts/ai-qwen.sh",
+                     "scripts/ai-qwen-vllm.sh", "scripts/quality-check.sh", "scripts/quality-ruff.sh", "scripts/launchd.sh",
+                     "ops/install-quality.sh"):
+            with self.subTest(path), patch.object(gate, "changed", return_value=[path]):   # changed(): also deleted, renamed
+                models.ask.side_effect = [OK, RuntimeError("no Claude"), OK]
+                self.assertEqual(gate.review(SHA, "release"), 2)
+                self.assertFalse(gate.approved(SHA))
+        for path in ("ops/agents/quality.py", "scripts/quality-check.sh", "scripts/ai-qwen.sh", "ops/install-quality.sh"):
+            self.assertTrue((gate.ROOT / path).is_file(), path)          # renamed here? then CRITICAL needs the new name
+
+    def test_target_without_working_gate_is_refused(self):
+        gate.gate_works.return_value = False
+        self.assertEqual(gate.review(SHA, "release"), 2)
+        models.ask.assert_not_called()
+        self.assertFalse(gate.approved(SHA))
+
+    def test_older_policy_no_longer_counts(self):
+        self.assertEqual(gate.review(SHA, "release"), 0)
+        with patch.object(gate, "POLICY", gate.POLICY + 1):
+            self.assertFalse(gate.approved(SHA))
+
+    def test_open_push_review_can_be_continued(self):
+        self.assertIsNone(gate.open_push(SHA))
+        path = self.store / "reports" / f"{SHA}-push.json"
+        gate.save(path, {"base": "b" * 40, "reviews": {"local": dict(OK, complete=False)}})
+        self.assertEqual(gate.open_push(SHA), "b" * 40)
+        gate.save(path, {"base": "b" * 40, "reviews": {"local": OK}})
+        self.assertIsNone(gate.open_push(SHA))
 
     def test_required_second_review(self):
         with patch.object(gate, "changed", return_value=["ops/agents/release.py"]):
@@ -125,6 +155,166 @@ class SnapshotTests(unittest.TestCase):
                 self.assertNotIn("after", models.material(sha, None, [f.name]))
 
 
+    def commit(self, files):
+        """A throwaway repo with these files, then changed or missing in the working tree."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        p = patch.object(gate, "ROOT", root)
+        p.start()
+        self.addCleanup(p.stop)
+        gate.git("init", "-q")
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+        gate.git("add", "-A")
+        gate.git("-c", "user.name=test", "-c", "user.email=test@example.org", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "x")
+        return root, gate.resolve("HEAD")
+
+    def test_checks_of_the_commit_decide(self):
+        script = "scripts/quality-check.sh"
+        for committed, local, passes in (("exit 0", "exit 1", True), ("exit 1", "exit 0", False), (None, "exit 0", False)):
+            with self.subTest(committed=committed):
+                root, sha = self.commit({"x": "x"} | ({script: committed} if committed else {}))
+                (root / "scripts").mkdir(exist_ok=True)
+                (root / script).write_text(local)
+                if passes:
+                    gate.checks(sha)
+                else:
+                    with self.assertRaises(subprocess.CalledProcessError), patch("sys.stderr"):
+                        gate.checks(sha)
+
+    def test_gate_is_tried_out(self):
+        """A comment that contains approved(sha) is no gate; the real release agent passes."""
+        real = Path(gate.__file__).resolve().parents[2]
+        files = {str(p.relative_to(real)): p.read_text() for d in ("ops", "scripts") for p in (real / d).rglob("*.py")
+                 if not p.name.startswith("test_") and "state" not in p.parts}
+        name = "ops/agents/release.py"
+        self.assertIn("if not approved(sha):", files[name])
+        disabled = files | {name: files[name].replace("if not approved(sha):", "if False:   # approved(sha)")}
+        never = files | {name: files[name].replace("if not approved(sha):", "if True:   # approved(sha)")}
+        for content, works in ((files, True), (disabled, False), (never, False)):
+            _, sha = self.commit(content)
+            with patch("sys.stderr"):
+                self.assertEqual(gate.gate_works(sha), works)
+
+
+class LocalReviewTests(unittest.TestCase):
+    """Local review in parts: nothing that is done gets lost, nothing incomplete looks complete."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = Path(tmp.name) / "parts"
+        self.content = "\n".join(f"FILE f{i}.py\n@@ -1 +1 @@\n" + f"+line {i}\n" * 700 for i in range(1, 10))
+
+    def ask(self, answer, **kw):
+        self.log, self.prompts = [], []
+
+        def local(prompt, timeout, info=None):
+            self.prompts.append(prompt)
+            result = answer(prompt, len(self.prompts))
+            if isinstance(result, Exception):
+                raise result
+            return result
+        with patch.object(models, "local", side_effect=local):
+            return models.ask("local", self.content, cache=self.cache, parts=self.log, **kw)
+
+    def test_nine_parts_with_every_kind_of_failure(self):
+        def answer(prompt, n):
+            if "FILE f2.py" in prompt and len(prompt) > 6500 and "Fortsetzung" not in prompt:
+                return models.Truncated("Antwort abgeschnitten")
+            if "f3.py" in prompt:
+                return ValueError("Antwort ohne Inhalt")
+            if "f9.py" in prompt:
+                return TimeoutError()
+            return BAD if "f1.py" in prompt else OK
+        result = self.ask(answer)
+        self.assertEqual((result["complete"], result["findings"]), (False, BAD["findings"]))
+        self.assertFalse(gate.valid_review(result))
+        status = {}
+        for entry in self.log:
+            status.setdefault(entry["part"].split(".py")[0], []).append(entry["status"])
+        self.assertEqual(status["f2"][0], "Antwort abgeschnitten")
+        self.assertEqual(set(status["f2"][1:]), {"geprüft"})
+        self.assertGreaterEqual(len(status["f2"]), 3)
+        self.assertEqual((status["f3"], status["f9"]), (["Antwort ohne Inhalt"], ["Zeitlimit erreicht"]))
+        self.assertNotIn("+line", json.dumps(self.log))                  # no source text in the report
+        again = self.ask(lambda prompt, n: OK)                           # only what is open is asked again
+        self.assertTrue(again["complete"])
+        self.assertEqual(again["findings"], BAD["findings"])
+        self.assertTrue(all(any(f in p for f in ("f2.py", "f3.py", "f9.py")) for p in self.prompts))
+
+    def test_time_limit_and_missing_gateway(self):
+        self.assertFalse(self.ask(lambda prompt, n: OK, seconds=0)["complete"])
+        self.assertEqual((self.prompts, len(self.log)), ([], 9))
+        self.assertFalse(self.ask(lambda prompt, n: ConnectionRefusedError())["complete"])
+        self.assertEqual((len(self.prompts), {e["status"] for e in self.log}), (1, {"Gateway nicht erreichbar"}))
+
+    def test_a_part_that_never_fits_ends(self):
+        result = self.ask(lambda prompt, n: models.Truncated("Antwort abgeschnitten"))
+        self.assertFalse(result["complete"])
+        self.assertLess(len(self.prompts), 100)
+
+    def test_split_keeps_everything_and_names_the_file(self):
+        text = "FILE big.py\n" + "".join(f"@@ -{i} +{i} @@\n" + f"+{i}\n" * 900 for i in range(5)) + "+" + "y" * 25000 + "\n"
+        parts = models.split("kurz: ausgenommen\n" + text + "FILE small.py\n+z\n", 5000)
+        self.assertTrue(all("big.py" in t.split("\n", 1)[0] for w, t in parts if w.startswith("big.py")))
+        body = "".join(t if "Fortsetzung" not in t.split("\n", 1)[0] else t.split("\n", 1)[1] for _, t in parts)
+        self.assertEqual(body, "kurz: ausgenommen\n" + text + "FILE small.py\n+z\n")
+
+    def test_answers_of_the_gateway(self):
+        def reply(**choice):
+            return json.dumps({"choices": [choice] if choice else [], "usage": {"completion_tokens": 7}}).encode()
+        good = {"content": "```json\n" + json.dumps(OK) + "\n```"}
+        for raw, expected in ((reply(message=good, finish_reason="stop"), OK), (reply(message=good, finish_reason="length"), models.Truncated),
+                              (reply(), ValueError), (reply(message={"content": "Hallo"}, finish_reason="stop"), ValueError)):
+            with self.subTest(raw), patch.object(models.http.client, "HTTPConnection") as con:
+                con.return_value.getresponse.return_value.status = 200
+                con.return_value.getresponse.return_value.read.return_value = raw
+                info = {}
+                if isinstance(expected, dict):
+                    self.assertEqual(models.local("x", 5, info), expected)
+                    self.assertEqual(info, {"finish": "stop", "tokens": 7})
+                else:
+                    with self.assertRaises(ValueError) as e:
+                        models.local("x", 5, info)
+                    self.assertIs(type(e.exception), expected)
+
+
+class InstallTests(unittest.TestCase):
+    """scripts/launchd.sh with a fake launchctl: a job counts as installed only if launchd knows it."""
+    def install(self, home, bootstrap):
+        bin_ = home / "bin"
+        bin_.mkdir(exist_ok=True)
+        (bin_ / "launchctl").write_text(f"""#!/bin/bash
+case "$1" in
+  bootout) rm -f "$HOME/loaded";;
+  bootstrap) n=$(cat "$HOME/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/n"; {bootstrap};;
+  print) [ -f "$HOME/loaded" ];;
+esac
+""")
+        (bin_ / "sleep").write_text("#!/bin/bash\n")
+        for f in bin_.iterdir():
+            f.chmod(0o755)
+        root = Path(gate.__file__).resolve().parents[2]
+        (home / "n").unlink(missing_ok=True)
+        return subprocess.run(["bash", "-c", f'. "{root}/scripts/launchd.sh"; launchd_install quality-weekly "{root}/ops/launchd/quality-weekly.plist.tmpl"'],
+                              env={**os.environ, "HOME": str(home), "PATH": f"{bin_}:{os.environ['PATH']}"}, capture_output=True, text=True)
+
+    def test_error_5_is_retried_and_a_failure_keeps_the_old_job(self):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            self.assertEqual(self.install(home, '[ "$n" -ge 2 ] && touch "$HOME/loaded" || exit 5').returncode, 0)
+            plist = home / "Library/LaunchAgents/local-ai-platform.quality-weekly.plist"
+            plist.write_text(plist.read_text() + "<!-- OLDJOB -->\n")
+            p = self.install(home, 'grep -q OLDJOB "$3" && touch "$HOME/loaded" || exit 5')
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("previous version is active again", p.stderr)
+            self.assertTrue((home / "loaded").exists())
+            self.assertIn("OLDJOB", plist.read_text())
+            self.assertNotEqual(self.install(home, "exit 0").returncode, 0)      # "successful", but the job is not there
+
+
 class ModelTests(unittest.TestCase):
     def test_chatgpt_auth_and_schema(self):
         def fake(cmd, **kwargs):
@@ -153,7 +343,9 @@ class ModelTests(unittest.TestCase):
         with patch.object(subprocess, "run", side_effect=fake):
             self.assertEqual(models.ask("claude", "review"), OK)
 
-    def test_large_local_review_keeps_earlier_findings(self):
-        with patch.object(models, "local", side_effect=[BAD, OK]) as local:
-            self.assertEqual(models.ask("local", "x" * 28000)["findings"], BAD["findings"])
-            self.assertEqual(local.call_count, 2)
+    def test_role_of_the_reviewed_commit(self):
+        role = 'description = "Rolle aus dem Commit"\ndeveloper_instructions = "Check error handling, special"\n'
+        with patch.object(models, "subscription", return_value=OK) as run:
+            models.ask("codex", "review", role=role)
+            self.assertIn("Rolle aus dem Commit", run.call_args.args[1])
+            self.assertIn("special", run.call_args.args[1])

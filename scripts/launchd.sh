@@ -19,8 +19,18 @@ launchd_remove() {   # NAME — both the current and the old label; fine if neit
   done
 }
 
-launchd_install() {   # NAME TEMPLATE [HH:MM] — the time replaces the one in the template
-  local dest="$LAUNCHD_DIR/$LAUNCHD_PREFIX.$1.plist" tmp
+launchd_load() {   # PLIST LABEL — bootout returns before the old job is gone, bootstrap then fails with error 5: retry
+  local _
+  for _ in 1 2 3 4 5 6 7 8; do
+    launchctl bootstrap "gui/$(id -u)" "$1" 2>/dev/null
+    launchctl print "gui/$(id -u)/$2" >/dev/null 2>&1 && return 0   # what counts is the registered job, not the exit code
+    sleep 1
+  done
+  return 1
+}
+
+launchd_install() {   # NAME TEMPLATE [HH:MM] — the time replaces the one in the template; keeps the old job if the new one fails
+  local dest="$LAUNCHD_DIR/$LAUNCHD_PREFIX.$1.plist" label="$LAUNCHD_PREFIX.$1" tmp old=""
   mkdir -p "$LAUNCHD_DIR" "$HOME/Library/Logs"
   tmp="$(mktemp)"
   launchd_render "$2" "$1" > "$tmp"
@@ -29,7 +39,14 @@ launchd_install() {   # NAME TEMPLATE [HH:MM] — the time replaces the one in t
     plutil -replace StartCalendarInterval.Minute -integer "$((10#${3##*:}))" "$tmp"
   fi
   plutil -lint -s "$tmp" || { rm -f "$tmp"; echo "✗ $1: invalid plist" >&2; return 1; }   # before touching the old one
+  if [ -f "$dest" ]; then old="$(mktemp)"; cp "$dest" "$old"; fi
   launchd_remove "$1"
   mv "$tmp" "$dest"; chmod 644 "$dest"
-  launchctl bootstrap "gui/$(id -u)" "$dest"
+  if launchd_load "$dest" "$label"; then rm -f "$old"; return 0; fi
+  echo "✗ $1: launchd did not load the job" >&2
+  if [ -n "$old" ]; then
+    mv "$old" "$dest"; chmod 644 "$dest"
+    launchd_load "$dest" "$label" && echo "  the previous version is active again" >&2
+  fi
+  return 1
 }

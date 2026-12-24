@@ -22,10 +22,13 @@ strict spending cap. The CLI cannot enforce account billing settings. Subscripti
 - Scheduled GitOps updates wait for unpublished local main commits to be pushed manually.
 - The pre-commit hook checks staged whitespace, Python with Ruff, and Bash syntax.
 - The pre-push hook checks a temporary checkout of the outgoing branch tip using `scripts/quality-check.sh`.
-  It asks local Qwen about the outgoing diff. Gateway errors and findings are advisory on Dev so emergency
+  The script and the reviewer role come from that commit, not from the working tree.
+  It asks local Qwen about the outgoing diff, in parts of about 10,000 characters and for at most 90 seconds. The report lists
+  every part with its status; parts that are done are kept. `ai quality --local` continues with the open ones, without that limit.
+  An incomplete review is never shown as passed. Gateway errors and findings are advisory on Dev so emergency
   GitOps reversions remain possible. Failed offline tests block a push.
 - `ai quality` and `ai quality --local` review HEAD against its first parent. Choose `--claude` or `--codex` for a
-  subscription review. These commands do not inspect uncommitted changes.
+  subscription review. After a push with an open local review, the first two continue that one. These commands do not inspect uncommitted changes.
 - `ai quality --full` reviews committed source with Codex. Combine with `--local` or `--claude` to change provider.
   `ops/install-quality.sh` schedules this on Sundays at 14:00 local time. Remove with `ops/install-quality.sh --remove`.
   Check the job with `launchctl print "gui/$(id -u)/local-ai-platform.quality-weekly"`.
@@ -41,6 +44,9 @@ strict spending cap. The CLI cannot enforce account billing settings. Subscripti
    ancestor within 500 commits. Codex is required. Claude is also required for critical paths in
    `ops/agents/quality.py`, including deployments, credentials, ops agents, CI, hooks and version pins.
    The first release therefore normally requires both. Reviewers run sequentially and stop on a blocking result.
+   Before that, the release agent of the commit is tried out: it has to refuse a release without approval.
+   `POLICY` in `ops/agents/quality.py` is part of every approval. After raising it, update the Prod checkout as well, its agent
+   compares the number.
 3. Fix high or critical findings, commit and repeat. Missing tools, failed tests, timeouts, malformed JSON and
    incomplete reviews block release. Local fallback output never grants approval. Medium and low findings are advisory.
 4. Push a new immutable `vX.Y.Z` tag pointing at the reviewed commit. The hook reuses an existing approval or

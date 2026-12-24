@@ -15,12 +15,43 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 STORE = Path.home() / "Library/Application Support/local-ai-platform/quality"
-POLICY = 1
+POLICY = 2          # part of every approval: raise it when the rules get stricter, then older approvals no longer count
 TAG = re.compile(r"refs/tags/v\d+\.\d+\.\d+")
 SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 CRITICAL = ("ops/agents/", "ops/lib.py", "ops/ops.py", "scripts/git-hooks/", "scripts/gateway/auth.py",
             "scripts/settings.py", "scripts/sops", "scripts/update", "secrets/", "argocd/", "charts/", "k8s/",
-            "terraform/", ".github/", ".codex/", "setup-mac.sh", "versions.json")
+            "terraform/", ".github/", ".codex/", "setup-mac.sh", "versions.json",
+            # choose the cluster, stop processes, decide what is checked
+            "scripts/cluster.sh", "scripts/free_ports.py", "scripts/start.sh", "scripts/ai-start.sh", "scripts/ai-qwen",
+            "scripts/launchd.sh", "scripts/quality-", "ops/install-", "ops/launchd/")
+ROLE = ".codex/agents/quality-reviewer.toml"
+PUSH_REVIEW_S, LOCAL_REVIEW_S = 90, 1800     # the push waits for the local review only this long; by hand it may take its time
+# Runs in the target commit: its release agent has to refuse a release without approval, and to accept it with one
+GATE_PROBE = """import sys, unittest.mock as m
+sys.path.insert(0, 'ops')
+from agents import release
+sha, tag, calls = 'a' * 40, 'v9.9.9', []
+def git(*a, **k):
+    return {'tag': (0, tag), 'rev-parse': (0, sha), 'ls-remote': (0, sha + '\\trefs/tags/' + tag),
+            'show': (0, '{"open-webui": "1.0.0"}' if 'versions.json' in a[-1] else 'image: open-webui/open-webui:1.0.0')}.get(a[0], (0, ''))
+def run(approved):
+    calls.clear()
+    agent = m.MagicMock(dry_run=False)
+    agent.r.checks = []
+    agent.wait.return_value = True
+    agent.webui_rollout.return_value = '1'
+    agent.pinned_components.side_effect = lambda *a: calls.append('components')
+    agent.backup_webui_db.side_effect = lambda *a: calls.append('backup') or m.MagicMock()
+    fakes = dict(git=git, approved=lambda s: approved and s == sha, load_state=lambda n: {}, save_state=lambda *a: None,
+                 log_change=lambda *a, **k: None, run=lambda *a, **k: (0, ''), argo_revision=lambda: 'old',
+                 argo_app=lambda n: {'revision': 'b' * 40}, _image_tag=lambda *a: '1.0.0', apps_ready=lambda *a: True,
+                 set_argo_revision=lambda r: calls.append(r) or (True, ''), http_json=lambda *a, **k: {})
+    with m.patch.multiple(release, **fakes):
+        release.ReleaseSync(agent).run()
+    return list(calls)
+refused, accepted = run(False), run(True)
+sys.exit(f'without approval: {refused}, with approval: {accepted}' if refused or sha not in accepted else 0)
+"""
 ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError, IndexError)
 
 
@@ -92,8 +123,18 @@ def snapshot(sha):
 
 
 def checks(sha):
+    """The check script of the commit itself: one changed only in the working tree must not decide. It is a critical path."""
     with snapshot(sha) as (path, env):
-        subprocess.run(["bash", str(ROOT / "scripts/quality-check.sh")], cwd=path, env=env, check=True, timeout=300)
+        subprocess.run(["bash", "scripts/quality-check.sh"], cwd=path, env=env, check=True, timeout=300)
+
+
+def gate_works(sha):
+    """Does the release agent of this commit ask for the approval? Tried out, not searched for in the text."""
+    with snapshot(sha) as (path, env):
+        p = subprocess.run([sys.executable, "-c", GATE_PROBE], cwd=path, env=env, capture_output=True, text=True, timeout=60)
+    if p.returncode:
+        print(p.stderr[-600:], file=sys.stderr)
+    return p.returncode == 0
 
 
 def report(record):
@@ -104,7 +145,7 @@ def report(record):
         print("Release freigegeben" if approved(record["sha"]) else "Release gesperrt")
 
 
-def review(sha, mode, provider=None, base=None, reuse=False):
+def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIEW_S):
     from agents.quality_models import ask, material
     release = mode == "release"
     if release and reuse and approved(sha):
@@ -117,9 +158,8 @@ def review(sha, mode, provider=None, base=None, reuse=False):
         if release:
             checks(sha)
             record["checks"] = True
-            if not git("ls-tree", sha, "ops/agents/quality.py") or "approved(sha)" not in git(
-                    "show", f"{sha}:ops/agents/release.py"):
-                raise ValueError("Zielversion enthält kein Quality Gate")
+            if not gate_works(sha):
+                raise ValueError("Der Release-Agent der Zielversion verlangt keine Freigabe")
         if not base and mode != "full":
             base = base_for(sha, release)
         paths = changed(base, sha)
@@ -127,14 +167,15 @@ def review(sha, mode, provider=None, base=None, reuse=False):
         record.update(base=base, critical=critical)
         providers = (["codex", "claude"] if critical else ["codex"]) if release else [provider or ("codex" if mode == "full" else "local")]
         content = material(sha, base, paths)
+        options = dict(role=git("show", f"{sha}:{ROLE}"), seconds=seconds, cache=STORE / "parts", parts=record.setdefault("parts", []))
         for name in providers:
             try:
-                result = ask(name, content)
+                result = ask(name, content, **options)
             except ERRORS as exc:
                 if name != "local" and not provider:
                     record["missing"] = name
                     try:
-                        record["reviews"]["local"] = ask("local", content)
+                        record["reviews"]["local"] = ask("local", content, **options)
                     except ERRORS:
                         record["local_unavailable"] = True
                 raise RuntimeError(f"{name}: {exc}") from exc
@@ -176,12 +217,22 @@ def push(lines):
     for sha, base in branches:
         checks(sha)
         # Advisory only. A model outage must not block emergency GitOps reverts.
-        if review(sha, "push", "local", base):
-            print("Hinweis: lokale Vorprüfung offen – ai quality --status", file=sys.stderr)
+        if review(sha, "push", "local", base, seconds=PUSH_REVIEW_S):
+            print("Hinweis: lokale Vorprüfung offen oder mit Befunden – Ergebnis: ai quality --status, offene Teile "
+                  "fortsetzen: ai quality --local", file=sys.stderr)
     for sha in sorted(tags):
         if review(sha, "release", reuse=True):
             return 1
     return 0
+
+
+def open_push(sha):
+    """Base of a push review of this commit that did not get through, None if there is none."""
+    try:
+        record = json.loads((STORE / "reports" / f"{sha}-push.json").read_text())
+        return None if record["reviews"].get("local", {}).get("complete") else record.get("base")
+    except ERRORS:
+        return None
 
 
 def build_parser():
@@ -216,6 +267,8 @@ def main(args=None):
             return push(sys.stdin)
         if a.full:
             return review(sha, "full", a.provider)
+        if not a.release and a.provider in (None, "local") and (base := open_push(sha)):
+            return review(sha, "push", "local", base)      # parts that are done come from the cache
         return review(sha, "release" if a.release else "diff", a.provider)
 
 
