@@ -61,7 +61,8 @@ A checkout manages exactly one cluster: `dev` (context `docker-desktop`) with Op
 `environment.json` (not in git; fields in `scripts/settings.py`). The agents, `argocd/bootstrap.sh` and
 `scripts/sops-setup.sh` always pass that cluster to kubectl, whatever context is active; a broken file stops them. With
 `"host": false` the run leaves Homebrew, Docker Desktop, mlx-lm and MemPalace alone, because they belong to the Mac, not
-to the cluster. So a second cluster can follow releases (`"updates": "release"`) next to the everyday one on `latest`.
+to the cluster. Browser addresses: http://dev.localhost:3000 and
+http://prod.localhost:3001 (`*.localhost` always is this Mac; separate names keep the logins apart). So a second cluster can follow releases (`"updates": "release"`) next to the everyday one on `latest`.
 
 ## Missed runs
 launchd starts the run on schedule (daily 9:30) **and at every login**, each with `--auto`: a run only happens if none has

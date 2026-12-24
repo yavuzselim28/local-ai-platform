@@ -5,6 +5,11 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   replicas: 1
+  # Stop the old pod before the new one starts: both would use the same SQLite database, and the new version may be
+  # migrating it. Costs about a minute without Open WebUI per update.
+  strategy:
+    type: Recreate
+  progressDeadlineSeconds: 600
   selector:
     matchLabels:
       app: {{ .Release.Name }}
@@ -18,6 +23,15 @@ spec:
           image: {{ .Values.openWebui.image }}
           ports:
             - containerPort: {{ .Values.openWebui.port }}
+          # "Ready" (and Healthy in ArgoCD) only once it answers. The first start downloads models and migrates the
+          # database, so it may take up to 10 minutes; no liveness probe, a restart would interrupt a migration.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: {{ .Values.openWebui.port }}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
           env:
             {{- with .Values.openWebui.gatewayKeySecret }}
             # Gateway API key from an existing secret (never in git). Defined first, so values below can use
