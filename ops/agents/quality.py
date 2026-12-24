@@ -93,13 +93,12 @@ def save(path, data):
 def progress(text):
     """Who is at work right now: in the terminal and, for runs started elsewhere, in a file to follow with tail -F."""
     line = f"{time.strftime('%H:%M:%S')} {text}"
-    print(line, file=sys.stderr, flush=True)
-    try:
+    with contextlib.suppress(OSError):          # only a display, never a reason to stop
+        print(line, file=sys.stderr, flush=True)
+    with contextlib.suppress(OSError):
         path = STORE / "progress.log"
         with path.open("a" if path.is_file() and path.stat().st_size < 100_000 else "w") as out:
             out.write(line + "\n")
-    except OSError:
-        pass                # only a display, never a reason to stop
 
 
 def blocking(result):
@@ -247,6 +246,7 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
         # accept() reads the report: after an aborted run the old one must not bring the approval back
         (STORE / "reports" / (sha + "-release.json")).unlink(missing_ok=True)
     record = dict(sha=sha, mode=mode, policy=POLICY, timestamp=int(time.time()), reviews={}, checks=False)
+    end = "Abgebrochen"         # also after Ctrl+C
     progress(f"── {'Release-Prüfung' if release else 'Prüfung'} {sha[:7]}")
     try:
         if release:
@@ -277,16 +277,18 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
                 if not release or not result["complete"]:
                     break               # a release review goes on: all findings at once, each can be fixed or accepted
         if "blocked" in record:
+            end = f"Fertig: gesperrt durch {record['blocked']}"
             return 1
         if release:
             save(STORE / "approved" / (sha + ".json"), record)
+        end = "Fertig: nichts Kritisches"
         return 0
     except ERRORS as exc:
         record["error"] = str(exc)[:400]
+        end = f"Abgebrochen: {record['error']}"
         return 2
     finally:
-        progress(f"Abgebrochen: {record['error']}" if "error" in record else
-                 f"Fertig: gesperrt durch {record['blocked']}" if "blocked" in record else "Fertig: nichts Kritisches")
+        progress(end)
         report(record)
 
 

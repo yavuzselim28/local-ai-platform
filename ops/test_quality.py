@@ -1,4 +1,5 @@
 """Offline gate tests. No model calls, no production paths or cluster operations."""
+import contextlib
 import json
 import os
 import re
@@ -216,13 +217,23 @@ class QualityTests(unittest.TestCase):
             models.ask.return_value = BAD
             self.assertEqual(gate.review(SHA, "release"), 1)
             self.assertTrue(path.read_text().startswith(text) and "gesperrt durch codex" in path.read_text())
+            for error, said in ((KeyboardInterrupt, "Abgebrochen\n"), (RuntimeError("limit"), "limit\n")):
+                models.ask.side_effect = error
+                with contextlib.suppress(KeyboardInterrupt):
+                    gate.review(SHA, "release")
+                self.assertTrue(path.read_text().endswith(said) and "Abgebrochen" in path.read_text().splitlines()[-1])
+                self.assertFalse(gate.approved(SHA))
+            models.ask.side_effect = None
             path.write_text("x" * 100_000)
             PROGRESS("new")
             self.assertLess(path.stat().st_size, 100)
             path.unlink()
             path.mkdir()                                        # cannot be written
             models.ask.return_value = OK
+            gate.sys.stderr.write.side_effect = BrokenPipeError
+            gate.report.reset_mock()
             self.assertEqual(gate.review(SHA, "release"), 0)
+            gate.report.assert_called_once()
 
     def test_branch_push_waits_for_nobody(self):
         """The way back of an ops agent is a push. Only a tag has to wait for the lock of the release review."""
@@ -452,15 +463,18 @@ class LocalReviewTests(unittest.TestCase):
         self.assertEqual(sum(s.count("+big\n") for s in sent), 12000)
 
     def test_progress_names_who_is_at_work(self):
+        clock = patch.object(models.time, "monotonic", side_effect=range(0, 1000, 7))
+        clock.start()
+        self.addCleanup(clock.stop)
         said, content = [], "".join(f"FILE f{n}\n" + "+x\n" * 40000 for n in range(2))
         with patch.object(models, "subscription", side_effect=[OK, ValueError("limit"), BAD]):
             with self.assertRaises(ValueError):
                 models.ask("codex", content, cache=self.cache, say=said.append)
-            self.assertEqual(said, ["Codex prüft Teil 1 von 2 …", "Codex prüft Teil 1 von 2: fertig nach 0 s, 0 Befunde", "Codex prüft Teil 2 von 2 …"])
+            self.assertEqual(said, ["Codex prüft Teil 1 von 2 …", "Codex prüft Teil 1 von 2: fertig nach 7 s, 0 Befunde", "Codex prüft Teil 2 von 2 …"])
             said.clear()
             models.ask("codex", content, cache=self.cache, say=said.append)
         self.assertEqual(said, ["Codex prüft Teil 1 von 2: schon geprüft, 0 Befunde", "Codex prüft Teil 2 von 2 …",
-                                "Codex prüft Teil 2 von 2: fertig nach 0 s, 1 Befunde"])
+                                "Codex prüft Teil 2 von 2: fertig nach 7 s, 1 Befunde"])
 
     def test_nothing_to_review_is_no_review(self):
         with patch.object(models, "subscription", return_value=OK) as run:
