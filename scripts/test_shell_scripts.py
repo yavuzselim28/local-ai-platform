@@ -406,23 +406,24 @@ class TestSopsSetup(unittest.TestCase):
                 self.assertNotEqual(p.returncode, 0)
                 self.assertEqual(writes, [], p.stderr)
 
-    def from_clipboard(self, present=True, cluster_key="", exec_="echo ok", write="exit 0"):
-        """→ (process, what was written in which way). write: shell code that decides about writing attempt $n."""
+    def from_clipboard(self, present=True, cluster_key="", exec_="echo ok", write="keep"):
+        """→ (process, what was written in which way). write: shell code that decides about writing attempt $n;
+        "keep" writes the secret, like a cluster that did it."""
         self.setUp()
         self.with_remote()
         self.calls.write_text("")
         stored = self.root / "stored"
         stored.touch()
+        Path(f"{self.calls}.secret").write_text("old")          # what the cluster has
         for name, body in (
                 ("sops", ""), ("pbcopy", "cat >/dev/null"),
                 ("pbpaste", 'if [ -e "$CALLS.read" ]; then echo swapped; else touch "$CALLS.read"; echo "BEGIN PGP PRIVATE KEY BLOCK good"; fi'),
                 ("gpg", 'case "$*" in *--list-keys*) echo fpr:::::::::GOOD;; *--show-keys*) k=$(cat); case "$k" in *good*) echo fpr:::::::::GOOD;;'
                         f' old) [ -z "{cluster_key}" ] || echo fpr:::::::::{cluster_key};; esac;; esac; exit 0'),
-                # "old" is what the cluster has; b2xk is its base64
-                ("kubectl", f'case "$*" in *"-o name"*) {"echo secret/sops-gpg" if present else "exit 0"};; *"get secret"*) printf b2xk;; *" exec "*) {exec_};;'
+                ("kubectl", f'case "$*" in *"-o name"*) {"echo secret/sops-gpg" if present else "exit 0"};; *"get secret"*) base64 < "$CALLS.secret" | tr -d "\\n";; *" exec "*) {exec_};;'
                             ' *"create secret"*|*"label --local"*) cat;; *" label "*) exit 0;;'
                             f' *"apply -f -"*|*"create -f -"*) k=$(cat); echo x >> "$CALLS.n"; n=$(grep -c x "$CALLS.n"); case "$*" in *apply*) h=apply;; *) h=create;; esac;'
-                            f' echo "$h $k" >> {stored}; {write};; esac')):
+                            f' echo "$h $k" >> {stored}; keep() {{ if [ "$k" = old ]; then printf old; else echo "$k"; fi > "$CALLS.secret"; }}; {write};; esac')):
             (self.bin / name).write_text(STUB + body + "\n")
             (self.bin / name).chmod(0o755)
         p, _ = self.script("sops-setup.sh")
@@ -435,8 +436,11 @@ class TestSopsSetup(unittest.TestCase):
                 ({}, True, [f"apply {new}"], ""),
                 ({"present": False}, True, [f"create {new}"], ""),                       # never over one that appeared meanwhile
                 ({"exec_": "exit 1"}, False, [f"apply {new}", f"apply {old}"], "ist zurück"),
-                ({"write": "exit $((n == 1))"}, False, [f"apply {new}", f"apply {old}"], "ist zurück"),
-                ({"exec_": "exit 1", "write": "exit $((n == 2))"}, False, [f"apply {new}", f"apply {old}"], "NICHT zurückspielen"),
+                ({"write": "exit 1"}, False, [f"apply {new}"], "unverändert"),
+                ({"write": "keep; exit $((n == 1))"}, False, [f"apply {new}", f"apply {old}"], "ist zurück"),      # written, answer lost
+                ({"write": 'printf repaired > "$CALLS.secret"; exit 1'}, False, [f"apply {new}"], "jemand anderes"),
+                ({"exec_": "exit 1", "write": "[ $n = 2 ] || keep"}, False, [f"apply {new}", f"apply {old}"], "NICHT zurückspielen"),
+                ({"exec_": "exit 1", "write": "[ $n = 2 ] && exit 1; keep"}, False, [f"apply {new}", f"apply {old}"], "NICHT zurückspielen"),
                 ({"cluster_key": "OTHER"}, False, [], "anderer gültiger Schlüssel")):
             with self.subTest(args):
                 p, stored = self.from_clipboard(**args)

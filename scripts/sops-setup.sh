@@ -19,6 +19,7 @@ KUBE=()   # the cluster of this checkout, whatever context is active (scripts/se
 while IFS= read -r arg; do KUBE+=("$arg"); done < <(python3 scripts/settings.py kubectl)
 [ ${#KUBE[@]} -gt 0 ] || { echo "✗ No cluster configured (environment.json)" >&2; exit 1; }
 kubectl() { command kubectl "${KUBE[@]}" "$@"; }
+in_secret() { kubectl -n argocd get secret sops-gpg -o jsonpath='{.data.private\.asc}'; }
 key_fpr() { gpg --batch --show-keys --with-colons 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }   # of a key on stdin
 FPR=$(gpg --list-keys --with-colons "$NAME" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}' || true)   # none yet: gpg fails, that is fine here
 # "No secret" must be an answer of the cluster. An error is not one: a new key would replace the only one that decrypts.
@@ -26,7 +27,7 @@ IN_CLUSTER=$(kubectl -n argocd get secret sops-gpg --ignore-not-found -o name) |
   { echo "✗ Secret argocd/sops-gpg nicht abfragbar — nichts geändert" >&2; exit 1; }
 CLUSTER_FPR="" DATA="" REPLACED=""
 if [ -n "$IN_CLUSTER" ]; then
-  DATA=$(kubectl -n argocd get secret sops-gpg -o jsonpath='{.data.private\.asc}') ||
+  DATA=$(in_secret) ||
     { echo "✗ Secret argocd/sops-gpg nicht lesbar — nichts geändert" >&2; exit 1; }
   CLUSTER_FPR=$(printf '%s' "$DATA" | base64 -d 2>/dev/null | key_fpr || true)      # empty: damaged
 fi
@@ -37,9 +38,14 @@ store() {   # create|apply, private key on stdin → secret argocd/sops-gpg in o
 }
 restart() { kubectl -n argocd rollout restart deploy/argocd-repo-server >/dev/null && kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=180s >/dev/null; }
 put_back() {   # what was there before may still have worked; said only if it is really there again
+  local now
   [ -n "$REPLACED" ] && [ -n "$DATA" ] || return 0
+  now=$(in_secret) || { echo "  Secret nicht lesbar, der vorige Inhalt ist NICHT zurückgespielt" >&2; return 0; }
+  [ "$now" != "$DATA" ] || { echo "  Das Secret ist unverändert" >&2; return 0; }
+  [ "$now" = "$(printf '%s\n' "$CLIP" | base64 | tr -d '\n')" ] ||
+    { echo "  Das Secret hat inzwischen jemand anderes geändert, es bleibt so" >&2; return 0; }
   if printf '%s' "$DATA" | base64 -d | store apply &&
-     [ "$(kubectl -n argocd get secret sops-gpg -o jsonpath='{.data.private\.asc}')" = "$DATA" ] && restart; then
+     [ "$(in_secret)" = "$DATA" ] && restart; then
     echo "  Der vorige Inhalt des Secrets ist zurück" >&2
   else echo "  Der vorige Inhalt des Secrets ließ sich NICHT zurückspielen" >&2; fi
 }

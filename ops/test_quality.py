@@ -217,7 +217,7 @@ class SnapshotTests(unittest.TestCase):
     def test_secrets_never_reach_a_reviewer(self):
         """The real function on a real repository, also if a file becomes a folder or the other way round."""
         hidden = ["secrets/gateway-key.enc.yaml", "x/.env", "x/private.pem", "terraform/kubeconfig", "terraform/x.tfstate.backup", "swap/.env.local"]
-        root, first = self.commit({"swap": "plain", "code.py": "visible1"})
+        root, first = self.commit({"swap": "file itself", "code.py": "visible1"})
         (root / "swap").unlink()
         for name in hidden:
             (root / name).parent.mkdir(exist_ok=True)
@@ -231,6 +231,7 @@ class SnapshotTests(unittest.TestCase):
                 text = models.material(sha, base, gate.changed(base, sha))
                 self.assertNotIn("TOPSECRET", text)
                 self.assertIn("visible", text)
+                self.assertEqual("file itself" in text, base is not None)      # the swapped file is still reviewed
 
     def test_gate_is_tried_out(self):
         """A comment that contains approved(sha) is no gate; the real release agent passes."""
