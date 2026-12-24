@@ -23,6 +23,10 @@ spec:
           image: {{ .Values.openWebui.image }}
           ports:
             - containerPort: {{ .Values.openWebui.port }}
+          {{- with .Values.openWebui.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           # "Ready" (and Healthy in ArgoCD) only once it answers. The first start downloads models and migrates the
           # database, so it may take up to 10 minutes; no liveness probe, a restart would interrupt a migration.
           readinessProbe:

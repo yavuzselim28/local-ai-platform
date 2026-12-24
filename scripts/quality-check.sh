@@ -2,8 +2,7 @@
 # Run in the snapshot selected by the pre-push hook, or directly in CI.
 set -euo pipefail
 python_bin="$(command -v python3.13 || command -v python3)"
-"$python_bin" scripts/test_gateway.py
-"$python_bin" scripts/test_ai_cli.py
+for t in scripts/test_*.py; do echo "== $t"; "$python_bin" "$t"; done   # by name, so a new file cannot be forgotten
 (cd ops && "$python_bin" -m unittest discover -p 'test_*.py')
 bash scripts/quality-ruff.sh check --no-cache ops scripts
 helm lint charts/open-webui
