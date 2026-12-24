@@ -10,12 +10,15 @@ spec:
   project: default
   source:
     repoURL: @REPO_URL@
-    targetRevision: main
+    targetRevision: @REVISION@
     path: argocd/apps
     helm:
       parameters:
         - name: repoURL
           value: @REPO_URL@
+        - name: revision
+          value: @REVISION@
+          forceString: true
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd
