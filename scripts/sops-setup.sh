@@ -4,7 +4,7 @@
 #      must decrypt unattended). That private key is NOT kept in the Mac's keyring — only in the cluster and in the
 #      password manager. If the secret is missing, copy the key from the password manager first (it is read from
 #      the clipboard, checked against the fingerprint and the clipboard is cleared).
-#      No key at all yet (new box): a new one is made in a throwaway keyring and put on the clipboard for the
+#      No key at all yet (fresh setup): a new one is made in a throwaway keyring and put on the clipboard for the
 #      password manager; its public part goes into the keyring — add the fingerprint to .sops.yaml.
 #   2. Repo server with KSOPS + the key (argocd/repo-server-sops.yaml, server-side apply as "sops-setup").
 # Editing secrets on the Mac uses your personal key with passphrase (.sops.yaml lists both).
@@ -25,7 +25,7 @@ store() {   # private key on stdin → secret argocd/sops-gpg
   kubectl -n argocd label secret sops-gpg app.kubernetes.io/part-of=argocd --overwrite >/dev/null
 }
 
-if [ -z "$FPR" ] && [ -z "$CLUSTER_FPR" ]; then          # new box: make the key, never in the real keyring
+if [ -z "$FPR" ] && [ -z "$CLUSTER_FPR" ]; then          # fresh setup: make the key, never in the real keyring
   T=$(mktemp -d); chmod 700 "$T"; trap 'gpgconf --homedir "$T" --kill gpg-agent 2>/dev/null; rm -rf "$T"' EXIT
   GNUPGHOME=$T gpg --batch --passphrase '' --quick-gen-key "$NAME" default default never 2>/dev/null
   GNUPGHOME=$T gpg --batch --armor --export "$NAME" | gpg --batch --import 2>/dev/null
