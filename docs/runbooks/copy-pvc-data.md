@@ -32,8 +32,8 @@ kubectl get pods -n <namespace>                                            # con
 
 ### 3. Create the copy Pod
 It copies only into an **empty** destination and changes nothing in the source. If the app already started once with the new
-PVC, or a copy was interrupted, the destination is not empty. Then delete and create that PVC again. Check first that it really
-is the new one and holds nothing you need: its data is gone after that.
+PVC, or a copy was interrupted, the destination is not empty: then create **another** new PVC, copy into that one and let the app use
+it. Do not delete a PVC to make room: with the reclaim policy `Delete` its data is gone for good.
 ```bash
 cat > /tmp/copy-pod.yaml << 'YAML'
 apiVersion: v1
@@ -49,15 +49,18 @@ spec:
         - sh
         - -ec
         - |
-          [ -z "$(ls -A /new | grep -vx lost+found)" ] || { echo "destination is not empty, nothing changed"; exit 1; }
+          present=$(ls -A /new)                      # fails if it cannot be read
+          [ -z "$present" ] || { [ "$present" = lost+found ] && [ -d /new/lost+found ]; } ||
+            { echo "destination is not empty, nothing changed"; exit 1; }
           cp -a /old/. /new/
           python3 - <<'PY'
           import os, sqlite3
           def stop(error): raise error
           for folder, _, names in os.walk("/new", onerror=stop):
               for name in names:
-                  if name.endswith((".db", ".sqlite3")):
-                      result = sqlite3.connect(os.path.join(folder, name)).execute("pragma integrity_check").fetchone()[0]
+                  path = os.path.join(folder, name)
+                  if name.endswith((".db", ".sqlite3")) and not os.path.islink(path):
+                      result = sqlite3.connect(path).execute("pragma integrity_check").fetchone()[0]
                       if result != "ok": raise SystemExit(f"{name}: {result}")
           PY
           sync
@@ -85,7 +88,7 @@ kubectl apply -f /tmp/copy-pod.yaml
 ```bash
 kubectl logs -n <namespace> pvc-copy -f
 ```
-Wait for `DONE` at the end. Without it the copy is not complete: do not start any consumer, begin again with step 3.
+Wait for `DONE` at the end. Without it the copy is not complete: do not start any consumer, delete the Pod (step 5) and begin again with step 3.
 
 ### 5. Cleanup
 ```bash

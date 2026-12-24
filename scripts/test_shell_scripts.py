@@ -452,29 +452,31 @@ class TestCopyRunbook(unittest.TestCase):
                 c.commit()
         for name in ("..hidden", ".env", "sub/x y"):
             (old / name).write_text(name)
-        (old / "link").symlink_to("/nowhere")
+        (old / "link.db").symlink_to(Path(tmp.name) / "nowhere.db")
         if damaged:
             (old / "sub/a\nb.sqlite3").write_bytes(b"damaged" * 1000)
         for name in present:
-            (new / name).write_text("present")
+            (new / name).mkdir() if name.endswith("/") else (new / name).write_text("present")
         text = (REPO / "docs/runbooks/copy-pvc-data.md").read_text()
         block = text[text.index("        - |\n") + len("        - |\n"):text.index("      volumeMounts:")]
         script = "\n".join(line[10:] for line in block.splitlines()).replace("/old/", f"{old}/").replace("/new", str(new))
         p = subprocess.run(["sh", "-ec", script], capture_output=True, text=True, timeout=30)
         self.assertEqual("DONE" in p.stdout, p.returncode == 0, p.stderr)
-        names = lambda folder: sorted(str(f.relative_to(folder)) for f in folder.rglob("*"))  # noqa: E731
+        self.assertFalse((Path(tmp.name) / "nowhere.db").exists())
+        names = lambda folder: {str(f.relative_to(folder)): os.readlink(f) if f.is_symlink() else f.read_bytes() if f.is_file() else None  # noqa: E731
+                                for f in folder.rglob("*")}
         return p.returncode == 0, names(old), names(new)
 
     def test_complete_copy(self):
         done, old, new = self.copy()
         self.assertTrue(done)
         self.assertEqual((len(old), new), (7, old))
-        self.assertTrue(self.copy(present=["lost+found"])[0])
+        self.assertTrue(self.copy(present=["lost+found/"])[0])
 
     def test_destination_in_use_is_not_touched(self):
-        for name in ("webui.db", "..x", ".env"):
+        for name in ("webui.db", "..x", ".env", "lost+found"):
             done, _, new = self.copy(present=[name])
-            self.assertEqual((done, new), (False, [name]))
+            self.assertEqual((done, new), (False, {name: b"present"}))
 
     def test_damaged_database_is_not_done(self):
         self.assertFalse(self.copy(damaged=True)[0])

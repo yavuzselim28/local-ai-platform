@@ -64,7 +64,7 @@ def release_notes(repo: str, prefix: str, current: str, latest: str) -> str:
                             for v, rel in sorted(picked, key=lambda x: x[0])), MAX_NOTES_CHARS)
     seen = [v for rel in releases if rel["tag"].startswith(prefix) and (v := parse_version(rel["tag"]))]
     there = {v for v, _ in picked}
-    last = {major: max([v[1] for v in there if v[0] == major], default=0) for major in range(cur[0], lat[0] + 1)}
+    last = {major: max([v[1] for v in seen if v[0] == major and cur < v <= lat], default=0) for major in range(cur[0], lat[0] + 1)}
     steps = [(major, n) for major in last      # every minor version on the way, of every major version
              for n in range(cur[1] + 1 if major == cur[0] else 0, last[major] + 1)]
     # target missing, notes empty, a version on the way missing, or the list does not reach back far enough

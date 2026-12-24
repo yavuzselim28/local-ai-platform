@@ -478,6 +478,7 @@ class TestScoutDecision(unittest.TestCase):
         self.assertNotIn(scout.CUT, notes(("3.1.0", "e"), ("3.0.0", "d"), ("2.0.0", "c"), ("1.1.0", "b"), ("1.0.0", "x")))
         for name, releases in (("target missing", ok[1:]), ("target empty", (("1.2.0", ""), *ok[1:])), ("list too short", ok[:2]),
                                ("major: step of the target missing", (("3.1.0", "c"), ("2.0.0", "b"), ("1.0.0", "x"))),
+                               ("major: only a patch of the step before", (("2.0.0", "c"), ("1.1.1", "x"), ("1.0.0", "x"))),
                                ("major: whole version missing", (("3.0.0", "c"), ("1.0.0", "x"))),
                                ("major: step before missing", (("2.0.0", "c"), ("1.2.0", "x"), ("1.0.0", "x"))),
                                ("step missing", (ok[0], ok[2])), ("step empty", (ok[0], ("1.1.0", " "), ok[2])),
