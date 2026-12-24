@@ -25,6 +25,7 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from i18n import LANGS, N_, _, config_file, lang, set_lang  # noqa: E402
+from settings import CHANNELS, set_updates, updates  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 SECRETS_DIR = REPO / "secrets"
@@ -125,6 +126,18 @@ def config_lang(args: list[str]) -> int:
     return 0
 
 
+def config_updates(args: list[str]) -> int:
+    if not args:
+        print(_("updates: {channel}").format(channel=updates()))
+        return 0
+    if args[0] not in CHANNELS:
+        print(_("ai config updates: supported are {channels}").format(channels=", ".join(CHANNELS)), file=sys.stderr)
+        return 2
+    set_updates(args[0])
+    print(_("updates set to {channel} — saved in {file}").format(channel=args[0], file=config_file()))
+    return 0
+
+
 # ── Registry ────────────────────────────────────────────────────
 def _ops_subs() -> tuple[Sub, ...]:
     """ops subcommands from ops/cli_spec.py — shared with ops.py itself, so they can never differ."""
@@ -193,7 +206,12 @@ REGISTRY: tuple[Command, ...] = (
     Command("chat-local", ADVANCED, N_("Open WebUI also at http://chat.local"), _sh("scripts/start.sh")),
     Command("config", SETTINGS, N_("settings"),
             subs=(Sub("lang", N_("language of the help: en (default) or de"), args="[en|de]", run=config_lang,
-                      details=N_("Saved in ~/.config/ai/config.json. AI_LANG=de overrides it for one call.")),),
+                      details=N_("Saved in ~/.config/ai/config.json. AI_LANG=de overrides it for one call.")),
+                  Sub("updates", N_("versions the daily patch run installs: latest (default) or release"),
+                      args="[latest|release]", run=config_updates,
+                      details=N_("latest: newest upstream versions. release: only the newest release tag of this repo "
+                                 "with the versions from its versions.json.\nAI_UPDATES=release overrides it for one "
+                                 "call, e.g. AI_UPDATES=release ai ops patch --dry-run"))),
             examples=(("ai config lang de", N_("German help")), ("ai config lang", N_("show the current language"))),
             sub_required=True),
 )
@@ -396,6 +414,8 @@ def complete(words: list[str]) -> list[str]:
         out += [f"{n}:" + _("secret") for n in secret_names()]
     if cmd.name == "config" and sub.name == "lang" and len(ctx) == 2:
         out += ["en:English", "de:Deutsch"]
+    if cmd.name == "config" and sub.name == "updates" and len(ctx) == 2:
+        out += list(CHANNELS)
     return out
 
 

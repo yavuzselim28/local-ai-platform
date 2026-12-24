@@ -1,0 +1,164 @@
+"""Release channel (ai config updates release): run exactly what a release of this repo was tested with.
+
+The newest tag vX.Y.Z is the target; its versions.json names the component versions. Steps:
+  1. ArgoCD: DB backup, then all applications follow the tag → wait until synced, healthy and on the right version
+  2. ArgoCD itself, ingress-nginx, mlx-lm, MemPalace: the versions from versions.json, each with its own rollback
+  3. only if nothing failed: check out the tag here, so scripts and gateway match (active after the next ai start)
+If a step fails, ArgoCD goes back to the previous revision, and scheduled runs leave this release alone until a
+newer one appears ("ops patch" by hand tries again). A tag that was moved after it was fetched is refused.
+
+Not covered: Homebrew packages and Docker Desktop have no fixed versions and are left alone; "ops versions" shows
+differences. The rollback does not restore the Open WebUI database (backup in ~/Backups)."""
+from __future__ import annotations
+
+import json
+import re
+
+from lib import (ARGO_APPS, FAIL, INFO, OK, REPO_DIR, WARN, WEBUI_APP, WEBUI_NS, argo_app, argo_refresh, git,
+                 http_json, load_state, log_change, run, save_state, version_kind)
+from agents.health import _image_tag
+
+APPS = (*ARGO_APPS, "secrets")
+STATE = "release"              # ops/state/release.json: {"failed": tag}
+TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
+NAME = "Release"
+
+
+def newest(tags: list[str]) -> str:
+    """Highest vX.Y.Z (numerically: v1.10.0 > v1.9.0); anything else, e.g. v2.0.0-rc1, is not a release."""
+    found = [(tuple(map(int, m.groups())), t) for t in tags if (m := TAG.fullmatch(t))]
+    return max(found)[1] if found else ""
+
+
+def versions_at(tag: str) -> dict[str, str]:
+    rc, out = git("show", f"{tag}:versions.json")
+    try:
+        return json.loads(out) if rc == 0 else {}
+    except ValueError:
+        return {}
+
+
+def webui_at(tag: str) -> str:
+    rc, out = git("show", f"{tag}:charts/open-webui/values.yaml")
+    m = re.search(r"open-webui/open-webui:v?([0-9][\w.\-]*)", out) if rc == 0 else None
+    return m.group(1) if m else ""
+
+
+def argo_revision() -> str:
+    """Branch or tag the root application follows."""
+    rc, out = run(["kubectl", "get", "application", "-n", "argocd", "root", "-o",
+                   "jsonpath={.spec.source.targetRevision}"], timeout=15, stderr=False)
+    return out if rc == 0 else ""
+
+
+def set_argo_revision(revision: str) -> tuple[bool, str]:
+    rc, out = run([str(REPO_DIR / "argocd/bootstrap.sh"), "--revision", revision], timeout=60)
+    if rc == 0:
+        argo_refresh("root")
+    return rc == 0, out[-200:]
+
+
+def apps_ready(commit: str, webui: str) -> bool:
+    for name in APPS:
+        a = argo_app(name)
+        if (a.get("revision"), a.get("sync"), a.get("health")) != (commit, "Synced", "Healthy"):
+            return False
+    return (http_json("http://localhost:3000/api/version", timeout=5) or {}).get("version") == webui
+
+
+class ReleaseSync:
+    """Works on a PatchAgent: its result, dry-run flag and component methods."""
+
+    def __init__(self, agent, retry_failed: bool = True):
+        self.agent, self.r, self.dry_run, self.retry_failed = agent, agent.r, agent.dry_run, retry_failed
+
+    def _failed(self) -> bool:
+        return any(c.level == FAIL for c in self.r.checks)
+
+    def target(self) -> str:
+        """Tag to run, "" if there is nothing usable (reason is in the report)."""
+        rc, out = git("fetch", "--quiet", "--tags", "origin")
+        if rc != 0:   # offline, or a known tag now points elsewhere: git refuses to replace it
+            self.r.add(NAME, "Abruf", WARN, f"git fetch fehlgeschlagen: {out[-150:]}")
+            return ""
+        tag = newest(git("tag", "--list")[1].split())
+        if not tag:
+            self.r.add(NAME, "Version", INFO, "noch kein Release (Tag vX.Y.Z) vorhanden")
+            return ""
+        pins = versions_at(tag)
+        if not pins:
+            self.r.add(NAME, "Version", WARN, f"{tag} enthält keine versions.json — nichts geändert")
+            return ""
+        if pins.get("open-webui") != webui_at(tag):
+            self.r.add(NAME, "Version", FAIL, f"{tag} ist widersprüchlich: Open WebUI {pins.get('open-webui')} in "
+                       f"versions.json, {webui_at(tag)} im Chart — nichts geändert")
+            return ""
+        if load_state(STATE).get("failed") == tag and not self.retry_failed:
+            self.r.add(NAME, "Version", WARN, f"{tag} ist beim letzten Versuch gescheitert — wartet auf ein neueres "
+                       "Release (von Hand erneut: ops patch)")
+            return ""
+        if git("status", "--porcelain", "--untracked-files=no")[1]:
+            self.r.add(NAME, "Repo", WARN, "uncommittete Änderungen — nichts geändert")
+            return ""
+        return tag
+
+    def _apps(self, tag: str, previous: str, webui: str) -> bool:
+        """All applications on the tag, otherwise back to the previous revision."""
+        commit = git("rev-parse", f"{tag}^{{commit}}")[1]
+        backup = self.agent.backup_webui_db()
+        if not backup:
+            self.r.add(NAME, "Backup", FAIL, "DB-Backup fehlgeschlagen — nichts geändert")
+            return False
+        ok, detail = set_argo_revision(tag)
+        if ok and self.agent.wait(lambda: apps_ready(commit, webui), 600, 10):
+            self.r.add(NAME, "ArgoCD-Apps", OK, f"{previous} → {tag}, synchron und gesund (Backup: {backup.name})")
+            return True
+        self.r.add(NAME, "ArgoCD-Apps", FAIL, f"{tag} nicht gesund {detail if not ok else ''}".strip()
+                   + f". DB-Backup: {backup}")
+        return False
+
+    def _apps_back(self, previous: str) -> None:
+        def back() -> bool:
+            apps = [argo_app(n) for n in APPS]
+            return all(a.get("sync") == "Synced" and a.get("health") == "Healthy" for a in apps) \
+                and len({a.get("revision") for a in apps}) == 1 and argo_revision() == previous
+        ok, detail = set_argo_revision(previous)
+        ok = ok and self.agent.wait(back, 600, 10)
+        self.r.add(NAME, "Rollback", WARN if ok else FAIL, f"ArgoCD zurück auf {previous}" if ok else
+                   f"ArgoCD-Rollback auf {previous} NICHT bestätigt — bitte prüfen. {detail}")
+
+    def run(self) -> None:
+        tag = self.target()
+        if not tag:
+            return
+        if not self.agent.k8s_ready():
+            return self.r.add("Kubernetes", "API", INFO, "nicht bereit — Release-Abgleich übersprungen")
+        pins, previous = versions_at(tag), argo_revision()
+        if not previous:
+            return self.r.add(NAME, "ArgoCD-Apps", FAIL, "root-Application fehlt (argocd/bootstrap.sh)")
+        current = _image_tag(WEBUI_NS, WEBUI_APP)
+        if version_kind(pins["open-webui"], current):   # its database may already be migrated: never go back
+            return self.r.add(NAME, "Version", WARN, f"Open WebUI {current or '?'} ist neuer als in {tag} "
+                              f"({pins['open-webui']}) — wartet auf ein neueres Release")
+        moved = previous != tag
+        if moved:
+            self.agent.act(f"ArgoCD-Apps {previous} → {tag} (DB-Backup, Prüfung, bei Fehler zurück)")
+        switched = moved and not self.dry_run
+        if not switched or self._apps(tag, previous, pins["open-webui"]):
+            self.agent.pinned_components(pins)
+        if self.dry_run:
+            return
+        if self._failed():
+            if switched:
+                self._apps_back(previous)
+            save_state(STATE, {"failed": tag})
+            log_change(NAME, previous, tag, "auto", "fehlgeschlagen",
+                       "; ".join(c.message for c in self.r.checks if c.level == FAIL))
+            return
+        if git("rev-parse", "HEAD")[1] != git("rev-parse", f"{tag}^{{commit}}")[1]:
+            rc, out = git("-c", "advice.detachedHead=false", "checkout", "--quiet", tag)
+            if rc != 0:
+                return self.r.add(NAME, "Repo", FAIL, f"git checkout {tag} fehlgeschlagen: {out[-150:]}")
+            log_change(NAME, previous, tag, "auto", "ok", "Skripte und Gateway: aktiv nach dem nächsten ai start")
+        save_state(STATE, {})
+        self.r.add(NAME, "Version", OK, f"auf {tag}")

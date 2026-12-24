@@ -121,12 +121,42 @@ def rollout_ok(ns: str, kinds=("deployment", "statefulset"), timeout: int = 300)
 
 
 class PatchAgent:
-    def __init__(self, mode: str, dry_run: bool = False):
-        self.mode, self.dry_run = mode, dry_run
+    def __init__(self, mode: str, dry_run: bool = False, channel: str = "latest", retry_failed: bool = True):
+        self.mode, self.dry_run, self.channel, self.retry_failed = mode, dry_run, channel, retry_failed
+        self.pins: dict[str, str] | None = None   # release channel: fixed versions from versions.json
         self.r = Result(agent=f"patch ({mode}{', Probelauf' if dry_run else ''})")
 
     def act(self, text: str) -> None:
         self.r.actions.append(("[Probelauf] würde: " if self.dry_run else "") + text)
+
+    # used by agents/release.py
+    wait = staticmethod(lambda check, timeout, interval: wait_until(check, timeout, interval))
+    k8s_ready = staticmethod(lambda: k8s_ready())
+
+    def pinned_components(self, pins: dict[str, str]) -> None:
+        """Release channel: exactly these versions, no scout and no queue — the release was tested as a whole."""
+        self.pins = pins
+        for name in K8S:
+            current, target = _image_tag(K8S[name]["ns"], K8S[name]["deploy"]), pins.get(name.lower(), "")
+            if not current or not target:
+                self.r.add(name, "Version", WARN, "Version nicht ermittelbar")
+            elif current == target:
+                self.r.add(name, "Version", OK, f"wie im Release ({current})")
+            elif not version_kind(current, target):
+                self.r.add(name, "Version", INFO, f"{current} ist neuer als im Release ({target}) — kein Downgrade")
+            else:
+                self.act(f"{name} {current} → {target} (Release; Rollback auf {current} bei Fehler)")
+                if not self.dry_run:
+                    self._k8s_apply(name, current, target, "auto")
+        self.mlxlm()
+        self.mempalace()
+
+    def _wanted(self, package: str) -> str:
+        """Version to install for a PyPI package: from the release, otherwise the newest one."""
+        if self.pins is not None:
+            return self.pins.get(package, "")
+        pypi = http_json(f"https://pypi.org/pypi/{package}/json")
+        return pypi["info"]["version"] if pypi else ""
 
     # ── Brew ──────────────────────────────────────────────────
     def brew(self) -> None:
@@ -253,8 +283,7 @@ class PatchAgent:
     # ── mlx-lm ────────────────────────────────────────────────
     def mlxlm(self) -> None:
         rc, current = run([str(PIPX_PY), "-c", "import mlx_lm; print(mlx_lm.__version__)"], timeout=60)
-        pypi = http_json("https://pypi.org/pypi/mlx-lm/json")
-        latest = pypi["info"]["version"] if pypi else ""
+        latest = self._wanted("mlx-lm")
         if rc != 0 or not latest:
             return self.r.add("mlx-lm", "Version", WARN, "Version nicht ermittelbar")
         if not version_kind(current, latest):
@@ -330,8 +359,7 @@ class PatchAgent:
         if not MEMPALACE_PY.exists():
             return self.r.add("MemPalace", "Installation", INFO, "nicht installiert (memory/install.sh)")
         rc, current = run([str(MEMPALACE_PY), "-c", "import mempalace; print(mempalace.__version__)"], timeout=60)
-        pypi = http_json("https://pypi.org/pypi/mempalace/json")
-        latest = pypi["info"]["version"] if pypi else ""
+        latest = self._wanted("mempalace")
         update = rc == 0 and latest and version_kind(current, latest)
         self.act("MemPalace sichern (Dienst kurz gestoppt)" + (f", dann {current} → {latest} mit Test, sonst Rollback"
                                                               if update else ""))
@@ -512,6 +540,10 @@ class PatchAgent:
             self.r.add("Secrets", COMPONENT, FAIL, f"Rotations-Agent abgestürzt: {type(e).__name__}: {e}")
 
     def run(self) -> Result:
+        if self.channel == "release":
+            from agents.release import ReleaseSync
+            ReleaseSync(self, self.retry_failed).run()
+            return self.r
         self.brew()
         self.docker_desktop()
         if not k8s_ready():   # Docker Desktop not running: try again on the next run

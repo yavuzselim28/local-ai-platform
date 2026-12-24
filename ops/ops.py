@@ -42,6 +42,7 @@ from agents.scout import run_scout            # noqa: E402
 from cli_spec import COMMANDS, GROUPS         # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 from i18n import _, lang                     # noqa: E402
+from settings import updates as update_channel  # noqa: E402
 
 
 # --auto: a run is due if none happened since the most recent scheduled time (launchd plist). A run up to
@@ -166,8 +167,9 @@ def main() -> int:
 
     with Lock():
         if a.command == "patch":
-            results = [PatchAgent(mode, dry_run=a.dry_run).run(),
-                       run_health(with_updates=True)]   # state after the updates
+            channel = update_channel()
+            results = [PatchAgent(mode, dry_run=a.dry_run, channel=channel, retry_failed=not a.auto).run(),
+                       run_health(with_updates=channel == "latest")]   # state after the updates
             name = "patch" + ("-dryrun" if a.dry_run else "")
         elif a.command == "rotate":
             results = [run_rotation(force=True, dry_run=a.dry_run)]

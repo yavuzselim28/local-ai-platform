@@ -40,6 +40,22 @@ python3 ops/test_ops.py                       # tests
 Options: `--no-ai` (no model), `--quiet` (no notification). Exit code 0 ok, 1 warning, 2 error, 3 crashed (a crash
 report is still written as `latest.md` + notification). The command output and reports are in German.
 
+## Update channels
+`ai config updates latest` (default): the daily run installs the newest upstream versions, as described above.
+
+`ai config updates release`: reproducible releases. The run follows the newest tag `vX.Y.Z` of this repo and installs the
+versions from its `versions.json` (`agents/release.py`): DB backup → all ArgoCD applications on the tag → health and
+version check → ArgoCD, ingress-nginx, mlx-lm, MemPalace → check out the tag. If a step fails, the applications go back to
+the previous revision and scheduled runs skip that release. Tags that were moved after being fetched are refused.
+Preview: `AI_UPDATES=release ai ops patch --dry-run`. Back to normal: `ai config updates latest`, `git checkout main`,
+`argocd/bootstrap.sh`.
+
+Making a release: `ai ops versions --write`, commit, push, then `git tag -a v1.2.0 -m v1.2.0 && git push origin v1.2.0`.
+
+Limits: Homebrew and Docker Desktop are not updated in this channel (no fixed versions), mlx-vlm is only compared by
+`ai ops versions`, mlx-lm waits until the AI stack is off, the gateway key is not rotated (it comes from the release), and
+the rollback does not restore the Open WebUI database.
+
 ## Missed runs
 launchd starts the run on schedule (daily 9:30) **and at every login**, each with `--auto`: a run only happens if none has
 happened since the most recent scheduled time (read from the plist), counting runs up to 1 h before it. This catches

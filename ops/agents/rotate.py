@@ -35,6 +35,9 @@ from typing import Callable, Protocol
 from lib import (ENV, FAIL, INFO, OK, REPO_DIR, WARN, Result, argo_refresh, gitops_push, gitops_revert,
                  load_state, log_change, run, save_state)
 
+sys.path.insert(0, str(REPO_DIR / "scripts"))
+from settings import updates  # noqa: E402
+
 COMPONENT = "Gateway-Schlüssel"
 ROTATE_AFTER_DAYS = int(os.environ.get("OPS_ROTATE_AFTER_DAYS", "90"))
 SECRET_FILE = REPO_DIR / "secrets" / "gateway-key.enc.yaml"
@@ -368,6 +371,8 @@ class Rotator:
         if not old:
             self.r.add("Secrets", COMPONENT, INFO, "Gateway ohne Schlüssel — nichts zu rotieren")
             return False
+        if updates() == "release":   # the checkout sits on a tag, a rotated key could not be committed
+            return self._skip(f"im Release-Modus kommt der Schlüssel aus dem Release ({reason})")
         why, webui = readiness(d, old)
         if why or webui is None:
             return self._skip(f"{why} ({reason})")

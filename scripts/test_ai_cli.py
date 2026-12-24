@@ -246,6 +246,29 @@ class TestI18n(unittest.TestCase):
         self.assertIn("Aufruf: ops", build_parser().format_help())
 
 
+class TestUpdateChannel(unittest.TestCase):
+    def test_default_saved_and_override(self):
+        import tempfile
+        import settings
+        saved = {k: os.environ.pop(k, None) for k in ("XDG_CONFIG_HOME", "AI_UPDATES")}
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                os.environ["XDG_CONFIG_HOME"] = d
+                self.assertEqual(settings.updates(), "latest")
+                i18n.set_lang("de")
+                settings.set_updates("release")
+                self.assertEqual(settings.updates(), "release")
+                self.assertEqual(i18n._config(), {"lang": "de", "updates": "release"})
+                os.environ["AI_UPDATES"] = "latest"
+                self.assertEqual(settings.updates(), "latest")
+                self.assertRaises(ValueError, settings.set_updates, "x")
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+
+
 class TestShellSetup(unittest.TestCase):
     def test_dotfiles_carry_the_generated_lines(self):
         dotfile = (REPO / "dotfiles/.zshrc").read_text().splitlines()

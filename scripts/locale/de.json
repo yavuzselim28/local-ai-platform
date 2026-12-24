@@ -132,5 +132,10 @@
   "Component": "Komponente",
   "installed": "installiert",
   "recorded": "festgehalten",
+  "updates: {channel}": "Updates: {channel}",
+  "ai config updates: supported are {channels}": "ai config updates: möglich sind {channels}",
+  "updates set to {channel} — saved in {file}": "Updates auf {channel} gestellt — gespeichert in {file}",
+  "versions the daily patch run installs: latest (default) or release": "Versionen für den täglichen Patch-Lauf: latest (Standard) oder release",
+  "latest: newest upstream versions. release: only the newest release tag of this repo with the versions from its versions.json.\nAI_UPDATES=release overrides it for one call, e.g. AI_UPDATES=release ai ops patch --dry-run": "latest: neueste Versionen der Hersteller. release: nur das neueste Release dieses Repos mit den Versionen aus dessen versions.json.\nAI_UPDATES=release gilt für einen einzelnen Aufruf, z. B. AI_UPDATES=release ai ops patch --dry-run",
   "default": "Standard"
 }

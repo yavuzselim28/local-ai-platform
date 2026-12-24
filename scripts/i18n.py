@@ -45,7 +45,12 @@ def lang() -> str:
 def set_lang(value: str) -> None:
     if value not in LANGS:
         raise ValueError(value)
-    cfg = {**_config(), "lang": value}
+    save_config(lang=value)
+
+
+def save_config(**values) -> None:
+    """Change single settings in config.json, keep the others."""
+    cfg = {**_config(), **values}
     path = config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")

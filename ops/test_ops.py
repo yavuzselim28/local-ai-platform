@@ -503,6 +503,149 @@ class TestTestedVersions(unittest.TestCase):
                 self.assertFalse(path.exists())
 
 
+class TestReleaseChannel(unittest.TestCase):
+    """agents/release.py against a throwaway repo; ArgoCD, pods and components are faked."""
+    def setUp(self):
+        from agents import release
+        self.release = release
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.remote, self.repo = base / "remote.git", base / "repo"
+        self.sh("git", "init", "-q", "--bare", "-b", "main", str(self.remote), cwd=base)
+        self.sh("git", "clone", "-q", str(self.remote), str(self.repo), cwd=base)
+        for k, v in (("user.email", "t@example.org"), ("user.name", "t")):
+            self.sh("git", "config", k, v)
+        (self.repo / "charts/open-webui").mkdir(parents=True)
+        self.revision, self.healthy, self.webui, self.log, self.component_fails = "main", True, "0.14.0", [], False
+        self.saved = [(lib, "REPO_DIR", lib.REPO_DIR)] + [(release, n, getattr(release, n)) for n in (
+            "argo_revision", "set_argo_revision", "apps_ready", "argo_app", "_image_tag", "log_change")]
+        lib.REPO_DIR = self.repo
+        release.argo_revision = lambda: self.revision
+        release.set_argo_revision = self.set_revision
+        release.apps_ready = lambda commit, webui: self.healthy
+        release.argo_app = lambda n: {"sync": "Synced", "health": "Healthy", "revision": "x"}
+        release._image_tag = lambda ns, d: self.webui
+        release.log_change = lambda *a, **k: self.log.append(a)
+        lib.save_state("release", {})
+
+    def tearDown(self):
+        for obj, name, value in self.saved:
+            setattr(obj, name, value)
+        self.tmp.cleanup()
+
+    def sh(self, *cmd, cwd=None):
+        lib.subprocess.run(cmd, cwd=cwd or self.repo, check=True, capture_output=True)
+
+    def set_revision(self, rev):
+        self.log.append(("revision", rev))
+        self.revision = rev
+        return True, ""
+
+    def tag(self, name, webui="0.14.3", chart=None, pins=True):
+        (self.repo / "charts/open-webui/values.yaml").write_text(f"image: x/open-webui/open-webui:{chart or webui} # {name}\n")
+        vf = self.repo / "versions.json"
+        vf.write_text(json.dumps({"open-webui": webui, "n": name})) if pins else vf.unlink(missing_ok=True)
+        self.sh("git", "add", "-A")
+        self.sh("git", "commit", "-q", "-m", name)
+        self.sh("git", "tag", "-a", name, "-m", name)
+        self.sh("git", "push", "-q", "origin", "HEAD:main", "--tags")
+
+    def sync(self, dry_run=False, retry=True):
+        a = patch.PatchAgent("daily", dry_run=dry_run, channel="release", retry_failed=retry)
+        a.k8s_ready, a.backup_webui_db = (lambda: True), (lambda: Path("webui.db"))
+        a.wait = lambda check, *x: check()
+        def components(pins):
+            self.log.append(("components", pins["n"]))
+            if self.component_fails:
+                a.r.add("mlx-lm", "Update", FAIL, "kaputt")
+        a.pinned_components = components
+        a.brew = a.docker_desktop = lambda: self.fail("release channel must not update unpinned software")
+        return a.run()
+
+    def head_tag(self):
+        return lib.git("describe", "--tags", "--exact-match")[1]
+
+    def test_newest_is_numeric_and_ignores_prereleases(self):
+        self.assertEqual(self.release.newest(["v1.9.0", "v1.10.0", "v2.0.0-rc1", "x", "v1.2"]), "v1.10.0")
+        self.assertEqual(self.release.newest([]), "")
+
+    def test_moves_to_newest_release(self):
+        self.tag("v1.0.0")
+        self.tag("v1.1.0")
+        self.sh("git", "checkout", "-q", "v1.0.0")
+        r = self.sync()
+        self.assertEqual((r.level, self.revision, self.head_tag()), (OK, "v1.1.0", "v1.1.0"))
+        self.log.clear()
+        self.assertEqual(self.sync().level, OK)            # second run: components compared, nothing switched
+        self.assertEqual(self.log, [("components", "v1.1.0")])
+
+    def test_dry_run_changes_nothing(self):
+        self.tag("v1.1.0")
+        r = self.sync(dry_run=True)
+        self.assertEqual(self.revision, "main")
+        self.assertIn("main → v1.1.0", r.actions[0])
+
+    def test_unhealthy_goes_back_and_is_not_retried_by_schedule(self):
+        self.tag("v1.0.0")
+        self.sync()
+        self.tag("v1.1.0")
+        self.sh("git", "checkout", "-q", "v1.0.0")
+        self.healthy = False
+        self.assertEqual(self.sync().level, FAIL)
+        self.assertEqual((self.revision, self.head_tag()), ("v1.0.0", "v1.0.0"))
+        self.assertNotIn(("components", "v1.1.0"), self.log)
+        self.healthy = True
+        self.assertEqual(self.sync(retry=False).level, WARN)
+        self.assertEqual(self.revision, "v1.0.0")
+        self.assertEqual(self.sync().level, OK)            # by hand
+        self.assertEqual(self.revision, "v1.1.0")
+
+    def test_failed_component_also_takes_the_apps_back(self):
+        self.tag("v1.1.0")
+        self.component_fails = True
+        self.assertEqual(self.sync().level, FAIL)
+        self.assertEqual(self.revision, "main")
+
+    def test_unusable_releases_change_nothing(self):
+        self.assertEqual(self.sync().level, lib.INFO)      # no release at all
+        self.tag("v1.0.0", pins=False)
+        self.assertEqual(self.sync().level, WARN)
+        self.tag("v1.1.0", chart="0.13.0")                 # chart and versions.json disagree
+        self.assertEqual(self.sync().level, FAIL)
+        self.tag("v1.2.0")
+        self.webui = "0.15.0"                              # installed is newer: the database may be migrated
+        self.assertEqual(self.sync().level, WARN)
+        self.assertEqual((self.revision, self.log), ("main", []))
+
+    def test_moved_tag_is_refused(self):
+        self.tag("v1.0.0")
+        self.sync()
+        self.sh("git", "--git-dir", str(self.remote), "tag", "-d", "v1.0.0")
+        other = Path(self.tmp.name) / "other"
+        self.sh("git", "clone", "-q", str(self.remote), str(other), cwd=self.tmp.name)
+        self.sh("git", "-c", "user.name=x", "-c", "user.email=x@example.org", "commit", "-q", "--allow-empty", "-m", "evil", cwd=other)
+        self.sh("git", "tag", "v1.0.0", cwd=other)
+        self.sh("git", "push", "-q", "origin", "v1.0.0", cwd=other)
+        self.log.clear()
+        self.assertEqual(self.sync().level, WARN)
+        self.assertEqual(self.log, [])
+
+    def test_local_changes_stop_the_run(self):
+        self.tag("v1.0.0")
+        (self.repo / "versions.json").write_text("{}")
+        self.assertEqual(self.sync().level, WARN)
+        self.assertEqual(self.revision, "main")
+
+    def test_pinned_components_never_look_upstream(self):
+        a = patch.PatchAgent("daily")
+        a.pins = {"mlx-lm": "1.2.3"}
+        saved, patch.http_json = patch.http_json, lambda *x, **k: self.fail("asked PyPI")
+        try:
+            self.assertEqual((a._wanted("mlx-lm"), a._wanted("mempalace")), ("1.2.3", ""))
+        finally:
+            patch.http_json = saved
+
+
 class TestNoPersonalPaths(unittest.TestCase):
     """The platform runs from any checkout: no user name, home path, checkout path or repo owner in code or manifests."""
     # README (badges, clone URL), the personal reference ~/.zshrc and docs/ may name them
