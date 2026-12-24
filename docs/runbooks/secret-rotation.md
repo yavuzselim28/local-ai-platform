@@ -17,7 +17,7 @@ steps before it:
 | 2 | Git `secrets/gateway-key.enc.yaml` | Re-encrypted with SOPS. Encrypting needs only public keys, so no passphrase. Then commit + push |
 | 3 | Cluster secret `ai/gateway-key` | ArgoCD app `secrets` syncs it. Checked, but only a warning if it lags: Open WebUI reads it on a fresh database only |
 | 4 | Open WebUI database | Gateway connection key + OCR token set via the admin API, then checked with a real chat through Open WebUI |
-| 5 | Key file | Only `new`. The old key is rejected from now on (checked) |
+| 5 | Key file | Only `new`. The old key is rejected from now on (checked; without proof the report says ❌ and the next patch run rotates again) |
 
 Secrets never show up in logs, reports, `ai-report --changes` or process arguments. Only fingerprints appear
 (first 8 hex digits of the SHA-256).
@@ -72,9 +72,13 @@ Run `ops rotate` right away. Afterwards the leaked key is rejected (HTTP 401).
 ## New Mac / restore
 The key file comes from git (needs your personal GPG passphrase):
 ```bash
-sops -d --extract '["stringData"]["api-key"]' secrets/gateway-key.enc.yaml > ~/Library/Application\ Support/ai-gateway/api-key
-chmod 600 ~/Library/Application\ Support/ai-gateway/api-key
+dir=~/Library/Application\ Support/ai-gateway
+( umask 077 && mkdir -p "$dir" && tmp=$(mktemp "$dir/.api-key.XXXXXX") && trap 'rm -f "$tmp"' EXIT &&
+  sops -d --extract '["stringData"]["api-key"]' secrets/gateway-key.enc.yaml > "$tmp" &&
+  grep -Eq '^[0-9a-f]{64}$' "$tmp" && mv "$tmp" "$dir/api-key"
+) && echo restored || echo "failed, an existing key file is unchanged"
 ```
+The key goes into a temporary file first: with a wrong passphrase the existing key file stays as it is.
 
 ## Not covered
 - The Open WebUI admin API key itself: rotate it by hand (setup steps 2–3) when needed.

@@ -15,6 +15,7 @@ IDs dürfen abgekürzt werden (die letzten 8 Zeichen reichen, solange eindeutig)
 Spricht den laufenden Dienst an (http://127.0.0.1:8765); Löschen ist endgültig.
 """
 import argparse
+import hashlib
 import os
 import shutil
 import subprocess
@@ -54,6 +55,30 @@ def all_drawers() -> list[dict]:
         if offset >= page.get("total", 0):
             break
     return sorted(out, key=lambda d: d.get("metadata", {}).get("filed_at", ""), reverse=True)
+
+
+def snapshot() -> dict[str, str]:
+    """ID → checksum of area and content, of every memory in the palace: also those of other users (own wings)."""
+    def ask(tool: str, **args) -> dict:
+        res = call(tool, **args)
+        if res.get("error") or res.get("errors"):
+            raise RuntimeError(f"{tool}: {res.get('error') or res['errors']}")
+        return res
+
+    ids, total = [], 1
+    while len(ids) < total:
+        page = ask("mempalace_list_drawers", limit=100, offset=len(ids))
+        total = page["total"]
+        if total and not page["drawers"]:
+            raise RuntimeError("Liste unvollständig")
+        ids += [d["drawer_id"] for d in page["drawers"]]
+    out = {}
+    for start in range(0, len(ids), 500):
+        for d in ask("mempalace_get_drawers", drawer_ids=ids[start:start + 500])["results"]:
+            out[d["drawer_id"]] = hashlib.sha256(f"{d['wing']}\0{d['room']}\0{d['content']}".encode()).hexdigest()
+    if len(out) != total:
+        raise RuntimeError(f"{len(out)} von {total} Erinnerungen gelesen")
+    return out
 
 
 def when(d: dict) -> str:
@@ -191,7 +216,8 @@ def _wait(check, seconds: float) -> bool:
 def service_stop() -> None:
     service = f"gui/{os.getuid()}/{LABEL}"
     _launchctl("bootout", service)
-    if not _wait(lambda: _launchctl("print", service) != 0, 30):   # bootout returns too early
+    # bootout returns too early; 113 = "could not find service", any other error says nothing (as in scripts/launchd.sh)
+    if not _wait(lambda: _launchctl("print", service) == 113, 30):
         sys.exit("MemPalace-Dienst ließ sich nicht stoppen — nichts geändert")
 
 
@@ -206,9 +232,12 @@ def cmd_purge(a):
     """Deleted memories stay in ChromaDB's write-ahead log (embeddings_queue) until the index takes them over
     after ~1000 writes — a VACUUM doesn't remove them (measured 2026-12-03). Hence
     'mempalace repair rebuild-index': rebuilds the palace from the current memories only."""
-    count = len(all_drawers())
+    try:
+        old = snapshot()
+    except (RuntimeError, KeyError) as e:
+        sys.exit(f"Bestand nicht vollständig lesbar ({e}) — nichts geändert")
     backups = sorted(BACKUP_DIR.glob("mempalace-*.tar.gz"))
-    print(f"Baut das Gedächtnis aus deinen {count} aktuellen Erinnerungen neu auf; Reste gelöschter Erinnerungen "
+    print(f"Baut das Gedächtnis aus allen {len(old)} aktuellen Erinnerungen neu auf; Reste gelöschter Erinnerungen "
           "verschwinden dabei. Der Dienst ist dafür kurz aus.")
     if not confirm("Fortfahren?"):
         return print("Abgebrochen.")
@@ -225,9 +254,13 @@ def cmd_purge(a):
         ok = r.returncode == 0 and "Rebuild complete" in r.stdout
     finally:
         started = service_start()
-    after = len(all_drawers()) if started else -1
-    if not ok or after != count:
-        print(f"{RED}Neuaufbau fehlgeschlagen oder Anzahl stimmt nicht (vorher {count}, jetzt {after}){RESET}")
+    try:
+        new = snapshot() if started else {}
+        lost = [i for i, checksum in old.items() if new.get(i) != checksum]
+    except (RuntimeError, KeyError, SystemExit) as e:
+        new, lost = {}, [str(e)]
+    if not ok or not started or lost:
+        print(f"{RED}Neuaufbau fehlgeschlagen oder Erinnerungen fehlen/verändert: {len(lost)} von {len(old)}{RESET}")
         if archives:                           # restore the old state
             service_stop()
             palace.rename(palace.with_name(f"palace.failed-purge-{datetime.now():%Y%m%d%H%M%S}"))
@@ -237,7 +270,7 @@ def cmd_purge(a):
         sys.exit((r.stdout + r.stderr)[-500:])
     for arc in archives:                       # old state with all leftovers
         shutil.rmtree(arc)
-    print(f"✓ Neu aufgebaut, Dienst läuft, {after} Erinnerungen vorhanden; Reste entfernt")
+    print(f"✓ Neu aufgebaut, Dienst läuft, {len(new)} Erinnerungen vorhanden und geprüft; Reste entfernt")
     if drop_backups:
         for b in backups:
             b.unlink()

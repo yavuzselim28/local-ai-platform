@@ -17,6 +17,7 @@ import json
 import shutil
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 
 from settings import ENVIRONMENT
@@ -77,16 +78,18 @@ def webui_auth() -> bool | None:
         return None
 
 
-def default_password_works() -> bool:
-    """Is the initial password admin/admin still valid? (then change it before sharing)"""
+def default_password_works() -> bool | None:
+    """Is the initial password admin/admin still valid? (then change it before sharing) None = no clear answer."""
     data = json.dumps({"email": DEFAULT_LOGIN[0], "password": DEFAULT_LOGIN[1]}).encode()
     req = urllib.request.Request(f"{WEBUI}/api/v1/auths/signin", data=data,
                                  headers={"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
-            return r.status == 200
+            return True if r.status == 200 else None
+    except urllib.error.HTTPError as e:
+        return False if e.code in (400, 401, 403) else None      # Open WebUI answers 400 to a wrong password
     except Exception:
-        return False
+        return None
 
 
 def problems(st: dict, en: bool = False) -> list[str]:
@@ -109,7 +112,10 @@ def problems(st: dict, en: bool = False) -> list[str]:
         out.append("Open WebUI runs without login — set auth: \"True\" in charts/open-webui/values.yaml, then git commit + push"
                    if en else
                    "Open WebUI läuft ohne Anmeldung — in charts/open-webui/values.yaml auth: \"True\", dann git commit + push (ArgoCD rollt aus)")
-    elif default_password_works():
+    elif (works := default_password_works()) is None:
+        out.append("Could not check whether Open WebUI still has the initial password — try again" if en else
+                   "Nicht prüfbar, ob Open WebUI noch das Startpasswort hat — bitte erneut versuchen")
+    elif works:
         out.append(f"Open WebUI still has the initial password (admin@localhost / admin) — change it at {WEBUI}"
                    if en else
                    "Open WebUI hat noch das Startpasswort (admin@localhost / admin) — "

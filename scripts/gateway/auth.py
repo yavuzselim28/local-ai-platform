@@ -3,7 +3,8 @@
 The key file holds one key per line; the first is the current one (what local clients send), further lines are
 also accepted. That lets a rotation switch keys without downtime (ops/agents/rotate.py): new + old are valid
 while Open WebUI moves over, then only the new one. The file is re-read when it changes, so no restart is needed.
-No file (or an empty one) means no key is demanded — only for a single-user box, see README.
+No file (or an empty one) means no key is demanded — only for a single-user box, see README. A file that is there but
+cannot be read is something else: without a known key nobody gets in until it is readable again.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ class KeyRing:
         self._lock = threading.Lock()
         self._stamp: tuple[int, int] | None = None   # (mtime_ns, size) of the file content in _keys
         self._keys: tuple[str, ...] = ()
+        self._locked = False      # file unreadable and no key known: refuse everybody
 
     def keys(self) -> tuple[str, ...]:
         if self.static or not self.path:
@@ -36,9 +38,8 @@ class KeyRing:
             st = os.stat(self.path)
         except FileNotFoundError:
             stamp = None
-        except OSError as e:          # unreadable: keep the last known keys rather than opening up
-            log.warning("Schlüsseldatei nicht lesbar (%s) — behalte die bisherigen Schlüssel", e)
-            return self._keys
+        except OSError as e:
+            return self._unreadable(e)
         else:
             stamp = (st.st_mtime_ns, st.st_size)
         with self._lock:
@@ -49,18 +50,25 @@ class KeyRing:
                     try:
                         with open(self.path) as f:
                             keys = parse_keys(f.read())
-                    except OSError as e:
-                        log.warning("Schlüsseldatei nicht lesbar (%s) — behalte die bisherigen Schlüssel", e)
-                        return self._keys
+                    except (OSError, UnicodeDecodeError) as e:
+                        return self._unreadable(e)
                 if keys != self._keys:
                     log.info("Gateway-Schlüssel neu geladen: %d gültig%s", len(keys),
                              "" if keys else " — Gateway ohne Schlüssel")
                 self._stamp, self._keys = stamp, keys
+            self._locked = False
             return self._keys
+
+    def _unreadable(self, e: Exception) -> tuple[str, ...]:
+        """Keep the last known keys rather than opening up."""
+        self._locked = not self._keys
+        log.warning("Schlüsseldatei nicht lesbar (%s) — %s", e,
+                    "kein Schlüssel bekannt, Zugriff gesperrt" if self._locked else "behalte die bisherigen Schlüssel")
+        return self._keys
 
     @property
     def required(self) -> bool:
-        return bool(self.keys())
+        return bool(self.keys()) or self._locked
 
     def valid(self, given: str) -> bool:
         """Constant-time comparison against every valid key (no early exit that leaks which one matched)."""

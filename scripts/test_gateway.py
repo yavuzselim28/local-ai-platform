@@ -926,6 +926,24 @@ class TestKeyRing(unittest.TestCase):
             self.assertTrue(self.ring.valid("neu"))
         self.assertFalse(self.ring.valid("alt"))
 
+    def test_unreadable_file_never_opens_the_gateway(self):
+        from unittest import mock
+        self.write("geheim\n")
+        for name in ("os.stat", "builtins.open"):
+            for error in (PermissionError("nein"), OSError("I/O")):
+                self.ring.__init__(self.path)                      # nothing loaded yet
+                with self.subTest(name, error=error), self.assertLogs("gateway.auth", "WARNING"):
+                    with mock.patch(name, side_effect=error):
+                        self.assertTrue(self.ring.required)
+                        self.assertFalse(self.ring.valid("geheim") or self.ring.valid(""))
+                    self.assertTrue(self.ring.valid("geheim"))     # readable again: works without a restart
+                    self.write("neu\n")
+                    with mock.patch(name, side_effect=error):
+                        self.assertTrue(self.ring.required and self.ring.valid("geheim"))
+                self.write("geheim\n")
+        os.remove(self.path)
+        self.assertFalse(self.ring.required)                       # deleted on purpose
+
     def test_static_keys_ignore_the_file(self):
         from gateway.auth import KeyRing
         self.write("aus-datei\n")

@@ -378,6 +378,43 @@ class TestFreePorts(unittest.TestCase):
             self.assertRegex(text, r"free_ports\.py.*\|\| exit 1")
 
 
+class TestSopsSetup(unittest.TestCase):
+    """The key in the cluster is the only one that decrypts: it is replaced only by the very same key."""
+    setUp, settings, script, git, with_remote = (getattr(TestClusterOfTheCheckout, n) for n in (
+        "setUp", "settings", "script", "git", "with_remote"))
+
+    def sops_setup(self, secret, data="", create="exit 0"):
+        """secret/data: shell code that answers the two questions about the secret; there is no local public key."""
+        self.with_remote()
+        self.calls.write_text("")
+        for name, body in (("sops", ""), ("pbcopy", "cat >/dev/null"), ("pbpaste", ""), ("gpgconf", ""),
+                           ("gpg", 'case "$*" in *--list-keys*) [ -n "$GNUPGHOME" ] && echo fpr:::::::::NEW;; *--import*|*--show-keys*) cat >/dev/null;; esac; exit 0'),
+                           ("kubectl", f'case "$*" in *"get secret"*"-o name"*) {secret};; *"get secret"*) {data or "exit 0"};;'
+                                       f' *"create secret"*) {create};; esac')):
+            (self.bin / name).write_text(STUB + body + "\n")
+            (self.bin / name).chmod(0o755)
+        p, calls = self.script("sops-setup.sh")
+        return p, [c for c in calls if "create secret" in c or " apply " in c or "--import" in c or c.startswith("pbcopy")]
+
+    def test_unclear_state_changes_nothing(self):
+        for name, args in (("network", ("exit 1",)), ("unreadable", ("echo secret/sops-gpg", "exit 1")),
+                           ("damaged", ("echo secret/sops-gpg", "echo '%%%'"))):
+            with self.subTest(name):
+                self.setUp()
+                p, writes = self.sops_setup(*args)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertEqual(writes, [], p.stderr)
+
+    def test_first_setup_creates_and_never_replaces(self):
+        p, writes = self.sops_setup("exit 0")
+        self.assertTrue([w for w in writes if "create secret" in w and "dry-run" not in w], p.stderr)
+        self.assertTrue([w for w in writes if "--import" in w])
+        self.setUp()
+        p, writes = self.sops_setup("exit 0", create="exit 1")         # somebody else was faster
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(len(writes), 1, writes)
+
+
 class TestOneStarter(unittest.TestCase):
     """ai-qwen.sh twice: the second one must neither stop nor start anything."""
     def test_second_start_gives_way(self):

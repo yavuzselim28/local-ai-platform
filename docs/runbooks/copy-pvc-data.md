@@ -10,7 +10,9 @@ The old PVC still contains the data (e.g. app data) but the new Pod uses the new
 - When moving data from one PVC to another
 
 ## Solution
-Create a temporary Pod that mounts both PVCs and copies the data.
+Stop everything that uses the two PVCs, back up the destination, then copy with a temporary Pod.
+
+**Not for the Open WebUI database after a failed update:** the agents restore it themselves (`ops/agents/webui_db.py`).
 
 ## Steps
 
@@ -19,7 +21,18 @@ Create a temporary Pod that mounts both PVCs and copies the data.
 kubectl get pvc -n <namespace>
 ```
 
-### 2. Create the copy Pod
+### 2. Stop both consumers
+`ReadWriteOnce` does **not** protect the data: it allows several Pods on the same node, and there is only one node here. A
+SQLite database that is overwritten while an app writes to it is damaged. ArgoCD would undo the scaling, so pause it first:
+```bash
+kubectl annotate application <app> -n argocd argocd.argoproj.io/skip-reconcile=true
+kubectl scale deployment <deployment-name> -n <namespace> --replicas=0      # for both the old and the new consumer
+kubectl get pods -n <namespace>                                            # continue only when their Pods are gone
+```
+
+### 3. Create the copy Pod
+It keeps the present content of the destination in `/new/.before-copy`, copies into `/new/.copy` and checks SQLite files there.
+Only a complete copy is moved into place. If the Pod fails, the destination still has all its data.
 ```bash
 cat > /tmp/copy-pod.yaml << 'YAML'
 apiVersion: v1
@@ -30,11 +43,30 @@ metadata:
 spec:
   containers:
     - name: copy
-      image: <any-image-already-in-cluster>
-      command: ["sh", "-c", "cp -av /old/. /new/ && echo DONE"]
+      image: <image-already-in-cluster-with-python3>     # e.g. the one of Open WebUI
+      command:
+        - sh
+        - -ec
+        - |
+          cd /new
+          [ ! -e .copy ] && [ ! -e .before-copy ] || { echo "left over from an earlier copy, check first"; exit 1; }
+          mkdir .copy
+          cp -a /old/. .copy/
+          find .copy -name '*.db' -o -name '*.sqlite3' | while read -r f; do
+            python3 -c 'import sqlite3, sys; r = sqlite3.connect(sys.argv[1]).execute("pragma integrity_check").fetchone()[0]; sys.exit(r != "ok")' "$f"
+          done
+          mkdir .before-copy
+          for f in * .[!.]*; do
+            case "$f" in .copy|.before-copy) ;; *) [ ! -e "$f" ] || mv "$f" .before-copy/;; esac
+          done
+          for f in .copy/* .copy/.[!.]*; do [ ! -e "$f" ] || mv "$f" .; done
+          rmdir .copy
+          sync
+          echo DONE
       volumeMounts:
         - name: old-storage
           mountPath: /old
+          readOnly: true
         - name: new-storage
           mountPath: /new
   volumes:
@@ -50,35 +82,34 @@ YAML
 kubectl apply -f /tmp/copy-pod.yaml
 ```
 
-### 3. Watch the logs
+### 4. Watch the logs
 ```bash
 kubectl logs -n <namespace> pvc-copy -f
 ```
-Wait for `DONE` at the end.
+Wait for `DONE` at the end. Without it do not go on: the old content is in place or in `/new/.before-copy`.
 
-### 4. Cleanup
+### 5. Cleanup
 ```bash
 kubectl delete pod pvc-copy -n <namespace>
 ```
 
-### 5. Restart the Deployment
+### 6. Start again
 ```bash
-kubectl rollout restart deployment <deployment-name> -n <namespace>
+kubectl scale deployment <deployment-name> -n <namespace> --replicas=1
+kubectl annotate application <app> -n argocd argocd.argoproj.io/skip-reconcile-
 ```
+Once the app works with the copied data, delete `.before-copy` on the volume (it needs the same space again).
 
 ## Command Explanation
 
 | Command | Meaning |
 |---------|---------|
-| `sh -c` | Open a shell and execute the following command |
 | `cp` | Copy |
 | `-a` | Archive mode — preserves permissions, timestamps, and copies recursively |
-| `-v` | Verbose — shows each file being copied |
 | `/old/.` | Everything inside /old including hidden files |
-| `&& echo DONE` | Print DONE only if copy was successful |
+| `sh -ec`, `echo DONE` | Stop at the first error; DONE appears only if every step was successful |
 | `restartPolicy: Never` | Pod runs once and stops, does not restart |
 
 ## Notes
-- `ReadWriteOnce` PVCs can only be mounted by one Pod at a time
-- Make sure the source PVC is not mounted by another Pod before copying
+- The destination needs free space for a second copy of the data
 - Use an image that is already in the cluster if there is no internet access

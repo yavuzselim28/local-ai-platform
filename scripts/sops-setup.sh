@@ -21,22 +21,34 @@ while IFS= read -r arg; do KUBE+=("$arg"); done < <(python3 scripts/settings.py 
 kubectl() { command kubectl "${KUBE[@]}" "$@"; }
 key_fpr() { gpg --batch --show-keys --with-colons 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }   # of a key on stdin
 FPR=$(gpg --list-keys --with-colons "$NAME" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}' || true)   # none yet: gpg fails, that is fine here
-CLUSTER_FPR=$(kubectl -n argocd get secret sops-gpg -o jsonpath='{.data.private\.asc}' 2>/dev/null | base64 -d | key_fpr || true)
+# "No secret" must be an answer of the cluster. An error is not one: a new key would replace the only one that decrypts.
+IN_CLUSTER=$(kubectl -n argocd get secret sops-gpg --ignore-not-found -o name) ||
+  { echo "✗ Secret argocd/sops-gpg nicht abfragbar — nichts geändert" >&2; exit 1; }
+CLUSTER_FPR=""
+if [ -n "$IN_CLUSTER" ]; then
+  DATA=$(kubectl -n argocd get secret sops-gpg -o jsonpath='{.data.private\.asc}') ||
+    { echo "✗ Secret argocd/sops-gpg nicht lesbar — nichts geändert" >&2; exit 1; }
+  CLUSTER_FPR=$(printf '%s' "$DATA" | base64 -d 2>/dev/null | key_fpr || true)      # empty: damaged
+fi
 
-store() {   # private key on stdin → secret argocd/sops-gpg
-  kubectl -n argocd create secret generic sops-gpg --from-file=private.asc=/dev/stdin --dry-run=client -o yaml \
-    | kubectl apply -f - >/dev/null
+store() {   # new|replace, private key on stdin → secret argocd/sops-gpg; "new" fails if there is one by now
+  if [ "$1" = new ]; then
+    kubectl -n argocd create secret generic sops-gpg --from-file=private.asc=/dev/stdin >/dev/null
+  else
+    kubectl -n argocd create secret generic sops-gpg --from-file=private.asc=/dev/stdin --dry-run=client -o yaml \
+      | kubectl apply -f - >/dev/null
+  fi
   kubectl -n argocd label secret sops-gpg app.kubernetes.io/part-of=argocd --overwrite >/dev/null
 }
 
-if [ -z "$FPR" ] && [ -z "$CLUSTER_FPR" ]; then          # fresh setup: make the key, never in the real keyring
+if [ -z "$FPR" ] && [ -z "$IN_CLUSTER" ]; then          # fresh setup: make the key, never in the real keyring
   T=$(mktemp -d); chmod 700 "$T"; trap 'gpgconf --homedir "$T" --kill gpg-agent 2>/dev/null; rm -rf "$T"' EXIT
   # RSA: readable by every GnuPG 2.x, whatever version the repo server ships
   GNUPGHOME=$T gpg --batch --passphrase '' --quick-gen-key "$NAME" rsa3072 default never 2>/dev/null
   GNUPGHOME=$T gpg --batch --passphrase '' --quick-add-key \
     "$(GNUPGHOME=$T gpg --list-keys --with-colons "$NAME" | awk -F: '/^fpr/{print $10; exit}')" rsa3072 encr never 2>/dev/null
+  GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | store new
   GNUPGHOME=$T gpg --batch --armor --export "$NAME" | gpg --batch --import 2>/dev/null
-  GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | store
   GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | pbcopy
   FPR=$(gpg --list-keys --with-colons "$NAME" | awk -F: '/^fpr/{print $10; exit}')
   echo "✓ Neuer Schlüssel $FPR → Secret argocd/sops-gpg"
@@ -52,7 +64,7 @@ else
     echo "  Passwortmanager (Eintrag \"GPG argocd-sops\", Notizen: BEGIN … END PRIVATE KEY BLOCK) und starte erneut."
     exit 1
   fi
-  pbpaste | store; pbcopy </dev/null
+  pbpaste | store replace; pbcopy </dev/null
   echo "✓ Secret argocd/sops-gpg aus dem Passwortmanager angelegt ($FPR), Zwischenablage geleert"
 fi
 grep -q "$FPR" .sops.yaml || echo "⚠ $FPR steht nicht in .sops.yaml — ArgoCD kann die Secrets dann nicht entschlüsseln"
