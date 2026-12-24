@@ -75,7 +75,8 @@ what was written in between is lost, the replaced file stays on the volume as `w
 - **Unknown outcome**: if nobody can tell whether the database file was exchanged (timeout, lost connection, interrupted run),
   Open WebUI stays stopped, ArgoCD paused and the helper pod in place. The report says so. Check the files `webui.db*` on the
   volume first: `.failed` is the replaced database, `.restore` the backup that was not put in place yet. Then remove the
-  helper pod, scale to 1 and remove the annotations `skip-reconcile` and `paused-by` of the application.
+  helper pod, scale to 1, remove the annotation `local-ai-platform/stopped-by` of the deployment and the
+  annotations `skip-reconcile` and `paused-by` of the application. Until then every further restore refuses to start.
 - **Test against a real Kubernetes**: `python3 ops/cluster_test.py` runs the restore with made-up data in a kind cluster of its
   own (`test`, about 2 minutes). It only runs during the test and has its own kubeconfig. Run it after changes to `webui_db.py`.
 - **Clean-up**: a restore takes back only its own changes (ArgoCD pause, scaling, helper pod) and leaves alone what

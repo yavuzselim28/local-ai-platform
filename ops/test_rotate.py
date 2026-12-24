@@ -141,6 +141,22 @@ class TestHappyPath(RotationTest):
         self.rotator().rotate("manuell")
         self.assertEqual(seen, [[NEW, OLD]], "beim Umstellen müssen alter UND neuer Schlüssel gelten")
 
+    def test_old_key_still_accepted_is_not_finished(self):
+        for answer in (200, None):                         # None: gateway gone, nobody knows
+            with self.subTest(answer):
+                self.setUp()
+                accepts = lambda k, e, a=answer: (200 if k in self.key_file.read() else a) == e  # noqa: E731
+                rot = self.rotator(gateway_accepts=accepts)
+                self.assertFalse(rot.rotate("manuell"))
+                self.assertEqual((self.level(), self.key_file.read(), self.webui.key), (FAIL, [NEW], NEW))
+                self.assertEqual(self.changes()[-1]["result"], "unbestätigt")
+                check_rotation_ready(self.r, self.deps())
+                self.assertEqual(self.level(), WARN)
+                self.assertTrue(self.rotator(new_key=lambda: "c" * 64).run_if_due())      # next day, not after 90 days
+                self.assertEqual((self.key_file.read(), len(self.pushed)), (["c" * 64], 2))
+                self.assertTrue(self.rotator().run_if_due())
+                self.assertEqual(len(self.pushed), 2)
+
     def test_unsynced_cluster_is_a_warning_not_a_rollback(self):
         self.assertTrue(self.rotator(cluster_synced=lambda fp: False).rotate("auto"))
         self.assertEqual(self.key_file.read(), [NEW])

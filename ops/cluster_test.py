@@ -19,6 +19,7 @@ from pathlib import Path
 import lib
 
 NAME, NODE = "test", "test-control-plane"
+MARK = "/etc/local-ai-platform-test-cluster"     # file in the node: only a cluster made here may be emptied, stopped, deleted
 NODE_IMAGE, APP_IMAGE = "kindest/node:v1.34.3", "python:3.13-alpine"
 KUBECONFIG = Path.home() / "Library/Application Support/local-ai-platform/test-cluster/kubeconfig"
 lib.ENVIRONMENT = type(lib.ENVIRONMENT)(name=NAME, context=f"kind-{NAME}", kubeconfig=str(KUBECONFIG), host=False)
@@ -71,10 +72,20 @@ def kubectl(*args: str, **kw) -> str:
     return sh("kubectl", *lib.ENVIRONMENT.kubectl, *args, **kw)
 
 
-def up() -> None:
+def exists() -> bool:
+    """Is there our cluster? Ends the program if one of somebody else has the name. Also works while it is stopped."""
     if NAME not in sh("kind", "get", "clusters").split():
+        return False
+    if subprocess.run(["docker", "cp", f"{NODE}:{MARK}", "-"], capture_output=True, timeout=30).returncode:
+        raise SystemExit(f'The kind cluster "{NAME}" was not made by this script ({MARK} is missing in {NODE}): nothing touched')
+    return True
+
+
+def up(there: bool) -> None:
+    if not there:
         KUBECONFIG.parent.mkdir(parents=True, exist_ok=True)
         sh("kind", "create", "cluster", "--name", NAME, "--image", NODE_IMAGE, "--kubeconfig", str(KUBECONFIG), "--wait", "90s")
+        sh("docker", "exec", NODE, "touch", MARK)
     else:
         sh("docker", "start", NODE)
         sh("kind", "export", "kubeconfig", "--name", NAME, "--kubeconfig", str(KUBECONFIG))     # the port may have changed
@@ -86,6 +97,8 @@ def up() -> None:
     # a small volume in memory: can be filled up, and is empty again after every start
     sh("docker", "exec", NODE, "sh", "-c", "mkdir -p /small; mountpoint -q /small || mount -t tmpfs -o size=8m tmpfs /small")
     if IMAGE not in sh("docker", "exec", NODE, "crictl", "images"):
+        if subprocess.run(["docker", "image", "inspect", APP_IMAGE], capture_output=True, timeout=30).returncode:
+            sh("docker", "pull", APP_IMAGE)
         for tag in (OLD, NEW):
             sh("docker", "tag", APP_IMAGE, f"{IMAGE}:{tag}")
         arch = sh("docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}")
@@ -225,18 +238,20 @@ def tests() -> None:
 
 
 def main() -> int:
+    there = exists()            # outside of "try": a foreign cluster must not be stopped either
     if "--delete" in sys.argv:
-        sh("kind", "delete", "cluster", "--name", NAME, "--kubeconfig", str(KUBECONFIG))
+        if there:
+            sh("kind", "delete", "cluster", "--name", NAME, "--kubeconfig", str(KUBECONFIG))
         KUBECONFIG.unlink(missing_ok=True)
         return 0
     start = time.time()
-    up()
     try:
+        up(there)
         with tempfile.TemporaryDirectory() as folder:
             db.BACKUP_DIR = Path(folder)
             tests()
     finally:
-        if "--keep" not in sys.argv:
+        if "--keep" not in sys.argv and (there or NAME in sh("kind", "get", "clusters").split()):
             sh("docker", "stop", NODE)
     print(f"{f'{len(failed)} failed' if failed else 'all passed'} in {time.time() - start:.0f} s")
     return bool(failed)

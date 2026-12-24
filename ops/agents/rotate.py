@@ -329,7 +329,11 @@ def check_rotation_ready(r: Result, deps: Deps | None = None) -> None:
     if why:
         r.add("Secrets", "Rotation", WARN, f"nicht bereit: {why}")
         return
-    age = Rotator(Result(agent="probe"), deps).age_days() or 0
+    probe = Rotator(Result(agent="probe"), deps)
+    if probe.unconfirmed():
+        r.add("Secrets", "Rotation", WARN, "Sperrung des vorigen Schlüssels nicht bestätigt — der nächste Patch-Lauf rotiert erneut")
+        return
+    age = probe.age_days() or 0
     r.add("Secrets", "Rotation", OK, f"bereit (Admin-Schlüssel gültig, Open WebUI synchron) — Gateway-Schlüssel "
           f"{age:.0f} Tage alt, nächste Rotation in {max(ROTATE_AFTER_DAYS - age, 0):.0f} Tagen")
 
@@ -352,11 +356,17 @@ class Rotator:
             return (datetime.now() - datetime.fromisoformat(rotated)).total_seconds() / 86400
         return self.deps.key_file.age_days()
 
+    def unconfirmed(self) -> bool:
+        """Did the last rotation end without proof that the key before it is rejected?"""
+        return bool(load_state(STATE).get(SECRET_NAME, {}).get("unconfirmed"))
+
     def run_if_due(self) -> bool:
         age = self.age_days()
         if age is None:
             self.r.add("Secrets", COMPONENT, INFO, "Gateway ohne Schlüssel — nichts zu rotieren")
             return True
+        if self.unconfirmed():
+            return self.rotate("auto", reason="Sperrung des vorigen Schlüssels wurde nicht bestätigt")
         if age < self.after_days:
             self.r.add("Secrets", COMPONENT, OK, f"{age:.0f} Tage alt, Rotation in {self.after_days - age:.0f} Tagen")
             return True
@@ -424,17 +434,19 @@ class Rotator:
         d.key_file.write([new])
         old_rejected = d.gateway_accepts(old, 401)
 
+        # Not confirmed = not finished: the old key is not kept anywhere to ask again later, so the next run rotates once more
         save_state(STATE, {**load_state(STATE), SECRET_NAME: {"rotated": datetime.now().isoformat(timespec="seconds"),
-                                                              "commit": commit[:12], "fingerprint": fp_new}})
+                                                              "commit": commit[:12], "fingerprint": fp_new,
+                                                              **({} if old_rejected else {"unconfirmed": True})}})
         notes = [] if synced else ["Secret im Cluster noch nicht synchron (ArgoCD-App secrets prüfen)"]
         if not old_rejected:
-            notes.append("alter Schlüssel wird noch angenommen — Gateway prüfen")
-        level = OK if not notes else WARN
+            notes.append("Sperrung des alten Schlüssels NICHT bestätigt — Gateway prüfen, der nächste Lauf rotiert erneut")
+        level = FAIL if not old_rejected else WARN if notes else OK
         self.r.add("Secrets", COMPONENT, level, f"rotiert {label} (Commit {commit[:7]}), Open WebUI umgestellt"
                    + (f" — {'; '.join(notes)}" if notes else ""))
-        log_change(COMPONENT, fp_old, fp_new, trigger, "ok", f"Commit {commit[:7]}; {reason}"
+        log_change(COMPONENT, fp_old, fp_new, trigger, "ok" if old_rejected else "unbestätigt", f"Commit {commit[:7]}; {reason}"
                    + (f"; {'; '.join(notes)}" if notes else ""))
-        return True
+        return old_rejected
 
     # ── outcomes ──────────────────────────────────────────────
     def _skip(self, why: str) -> bool:

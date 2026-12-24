@@ -117,6 +117,8 @@ def k8s_ready() -> bool:
 def rollout_ok(ns: str, kinds=("deployment", "statefulset"), timeout: int = 300) -> tuple[bool, str]:
     for kind in kinds:
         rc, names = run(["kubectl", "get", kind, "-n", ns, "-o", "name"], timeout=20)
+        if rc != 0:
+            return False, f"{kind} in {ns} nicht abfragbar: {names[-150:]}"
         for name in names.split():
             rc, out = run(["kubectl", "rollout", "status", name, "-n", ns, f"--timeout={timeout}s"], timeout=timeout + 30)
             if rc != 0:
@@ -487,22 +489,24 @@ class PatchAgent:
             return True
         if prepare:
             prepare()
-        run(["kubectl", "apply", "-n", ns, "--server-side", "--force-conflicts", "-f", manifest.format(v=current)],
-            timeout=600)
-        back, _ = rollout_ok(ns)
-        self.r.add(name, "Update", FAIL, f"{target} nicht gesund → zurück auf {current}"
-                   f"{'' if back else ' (Rollback-Rollout ebenfalls nicht sauber!)'}. {detail}")
+        rc, out = run(["kubectl", "apply", "-n", ns, "--server-side", "--force-conflicts", "-f",
+                       manifest.format(v=current)], timeout=600)
+        back, why = rollout_ok(ns) if rc == 0 else (False, out[-150:])
+        if back and (now := _image_tag(ns, cfg["deploy"])) != current:   # healthy, but is it the old version?
+            back, why = False, f"installiert ist {now or 'unbekannt'}"
+        self.r.add(name, "Update", FAIL, f"{target} nicht gesund → " + (f"zurück auf {current}" if back else
+                   f"Rollback auf {current} NICHT bestätigt ({why}) — bitte prüfen") + f". {detail}")
         log_change(name, current, target, trigger, "zurückgerollt" if back else "fehlgeschlagen", detail, assessment)
         return False
 
-    def _queue(self, name: str, current: str, target: str, kind: str, reason: str, a: dict | None) -> None:
+    def _queue(self, name: str, current: str, target: str, kind: str, reason: str, a: dict | None, failed: bool = False) -> None:
         """Queue for "ops approve" (replaces an older entry for the same component)."""
         if self.dry_run:
             return self.act(f"{name} {current} → {target} zur Freigabe vormerken (ops approve) — {reason}")
         self.r.add(name, "Freigabe nötig", WARN, f"{current} → {target} wartet auf dich: ops approve — {reason}")
         pending = load_state("pending")
         old = pending.get(name, {})
-        pending[name] = {"current": current, "target": target, "kind": kind, "reason": reason,
+        pending[name] = {"current": current, "target": target, "kind": kind, "reason": reason, "failed": failed,
                          "summary": (a or {}).get("summary", ""), "assessment": a,
                          "since": old.get("since") if old.get("target") == target else
                          datetime.now().isoformat(timespec="seconds")}
@@ -526,7 +530,10 @@ class PatchAgent:
             target, kind = jump
             label = "Hauptversion" if kind == "major" else "Nebenversion"
             a = assess(Update(name, current, target, kind))
-            if auto_ok(a):
+            before = load_state("pending").get(name, {})
+            if before.get("failed") and before.get("target") == target:   # not the same failure every day
+                self._queue(name, current, target, kind, before["reason"], a, failed=True)
+            elif auto_ok(a):
                 self.act(f"{name} {current} → {target} ({label}; Scout: betrifft dein Setup nicht; "
                          f"Rollback auf {current} bei Fehler)")
                 if self.dry_run:
@@ -535,13 +542,14 @@ class PatchAgent:
                 if self._k8s_apply(name, current, target, "auto", a):
                     return
                 self._queue(name, current, target, kind, "automatischer Versuch ist gescheitert und wurde "
-                            "zurückgerollt — Details im Bericht", a)
+                            "zurückgerollt — Details im Bericht", a, failed=True)
                 return
-            if not a or a.get("source") != "Daily-Modell":
-                reason = "Release Notes konnten nicht vom Modell gelesen werden"
             else:
-                reason = f"Scout: betrifft dein Setup — {a.get('summary', '')}"
-            self._queue(name, current, target, kind, reason, a)
+                if not a or a.get("source") != "Daily-Modell":
+                    reason = "Release Notes konnten nicht vom Modell gelesen werden"
+                else:
+                    reason = f"Scout: betrifft dein Setup — {a.get('summary', '')}"
+                self._queue(name, current, target, kind, reason, a)
         # patches within the installed minor version: always automatic
         minor = ".".join(current.split(".")[:2]) + "."
         same_minor = [t for t in tags if t.startswith(minor)]

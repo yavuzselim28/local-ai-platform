@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 for _name in [n for n in os.environ if n.startswith("GIT_")]:   # set in git hooks: would point the throwaway repos at this one
@@ -436,6 +437,37 @@ class TestK8sUpdates(unittest.TestCase):
         a = self.agent({"source": "Daily-Modell", "affects_setup": False, "summary": ""}, apply_ok=False)
         a.k8s_component("ingress-nginx")
         self.assertIn("zurückgerollt", lib.pending_approvals()["ingress-nginx"]["reason"])
+
+    def test_failed_auto_update_is_not_repeated_every_day(self):
+        good = {"source": "Daily-Modell", "affects_setup": False, "summary": ""}
+        for _ in range(2):
+            self.agent(good, apply_ok=False).k8s_component("ingress-nginx")
+        self.assertEqual([t for _, t, _ in self.applied if t == "v1.15.1"], ["v1.15.1"])
+        self.assertIn("gescheitert", lib.pending_approvals()["ingress-nginx"]["reason"])
+        a = self.agent(good)
+        patch.k8s_versions = lambda name: ("v1.12.7", ["v1.16.0", "v1.12.7"])     # a newer one gets its own try
+        a.k8s_component("ingress-nginx")
+        self.assertEqual(self.applied[-1][1], "v1.16.0")
+
+    def test_rollback_must_be_proven(self):
+        """A rollback counts only if apply worked, everything is ready and the old image is installed."""
+        self.addCleanup(setattr, patch, "run", patch.run)
+        self.addCleanup(setattr, patch, "_image_tag", patch._image_tag)
+        for apply_back, get, tag, ok in ((0, 0, "v1.12.7", True), (1, 0, "v1.12.7", False), (0, 1, "v1.12.7", False),
+                                         (0, 0, "v1.15.1", False), (0, 0, "", False)):
+            with self.subTest(apply_back=apply_back, get=get, tag=tag):
+                applied = []
+
+                def run(cmd, applied=applied, apply_back=apply_back, get=get, **k):
+                    if "apply" in cmd:
+                        applied.append(cmd[-1])
+                        return (1, "kaputt") if len(applied) == 1 else (apply_back, "")
+                    return (get, "") if "get" in cmd else (0, "")
+                patch.run, patch._image_tag = run, lambda ns, d, tag=tag: tag
+                a = patch.PatchAgent("daily")
+                self.assertFalse(a._k8s_apply("ingress-nginx", "v1.12.7", "v1.15.1", "auto"))
+                self.assertEqual(lib.load_changes()[-1]["result"], "zurückgerollt" if ok else "fehlgeschlagen")
+                self.assertEqual("NICHT bestätigt" in a.r.checks[-1].message, not ok)
 
     def test_dry_run_changes_nothing(self):
         a = self.agent({"source": "Daily-Modell", "affects_setup": True, "summary": ""})
@@ -1136,6 +1168,52 @@ class TestReleaseChannel(unittest.TestCase):
         self.assertEqual(self.sync().level, FAIL)
         self.assertEqual(self.revision, self.start)
 
+    def test_an_error_after_the_switch_does_not_skip_the_way_back(self):
+        self.tag("v1.1.0")
+        ready, apps_back = self.release.apps_ready, self.release.ReleaseSync._apps_back
+        self.addCleanup(setattr, self.release.ReleaseSync, "_apps_back", apps_back)
+
+        def broken(*a, **k):
+            raise ValueError("unexpected answer")
+
+        def crash_on_new(commit, webui):
+            return broken() if commit == self.newest else ready(commit, webui)
+        self.release.apps_ready = crash_on_new
+        r = self.sync()
+        self.assertEqual((r.level, self.revision, len(self.restored)), (FAIL, self.start, 1))
+        self.assertEqual(lib.load_state("release"), {"failed": "v1.1.0"})
+        self.assertIn("fehlgeschlagen", [e[4] for e in self.log if e[0] == "Release"])
+        self.release.apps_ready, self.release.ReleaseSync._apps_back = ready, broken     # not even the way back works
+        self.healthy = False
+        r = self.sync()
+        self.assertEqual(r.checks[-1].name, "Rollback")
+        self.assertEqual((r.level, lib.load_state("release")), (FAIL, {"failed": "v1.1.0"}))
+
+    def test_interrupted_switch_is_marked(self):
+        self.tag("v1.1.0")
+
+        def interrupted(rev):
+            raise KeyboardInterrupt
+        self.release.set_argo_revision = interrupted
+        with self.assertRaises(KeyboardInterrupt):
+            self.sync()
+        self.assertEqual(lib.load_state("release"), {"failed": "v1.1.0"})
+        self.assertEqual(self.sync(retry=False).level, WARN)
+
+    def test_failed_checkout_is_logged_and_made_up_for(self):
+        self.tag("v1.0.0")
+        self.sync()
+        self.tag("v1.1.0")
+        self.sh("git", "checkout", "-q", "v1.0.0")
+        lock = self.repo / ".git/index.lock"
+        lock.touch()
+        self.log.clear()
+        r = self.sync()
+        self.assertEqual((r.level, self.revision, self.restored), (FAIL, self.newest, []))      # healthy: stays, no data lost
+        self.assertEqual([e[4] for e in self.log if e[0] == "Release"], ["unvollständig"])
+        lock.unlink()
+        self.assertEqual((self.sync(retry=False).level, self.sha("HEAD")), (OK, self.newest))
+
     def test_unusable_releases_change_nothing(self):
         self.assertEqual(self.sync().level, lib.INFO)      # no release at all
         self.tag("v1.0.0", pins=False)
@@ -1322,6 +1400,8 @@ class FakeCluster:
         if "get deployment" in line:
             return json.dumps({"metadata": {"annotations": self.marks}, "spec": {
                 "replicas": self.replicas, "template": {"spec": {"containers": [{"image": self.image}]}}}})
+        if "get pod -l local-ai-platform/restore" in line:
+            return "\n".join(f"pod/{p}" for p in self.pods if p != "someone-elses")
         if "get pod" in line:
             return "pod/open-webui-1" if self.replicas else ""
         if " patch " in line:
@@ -1412,6 +1492,21 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
                 self.assertEqual((ok, self.cluster.replicas, self.cluster.pause, len(self.cluster.pods)), (False, 0, "true", 2))
                 self.assertIn("unklar", why)
                 self.assertFalse([c for c in self.cluster.calls if "rm -f" in c])
+
+    def test_open_case_is_never_restored_over(self):
+        self.restore(fail={"python3 -c": (124, "Timeout")})
+        self.cluster.fail, before = {}, (dict(self.cluster.pods), dict(self.cluster.marks), dict(self.cluster.notes))
+        for solved in (lambda: None, lambda: self.cluster.marks.pop(self.db.STOPPED_BY)):       # second: helper pod still there
+            solved()
+            before[1].update(self.cluster.marks) if self.db.STOPPED_BY in self.cluster.marks else before[1].pop(self.db.STOPPED_BY)
+            self.cluster.calls.clear()
+            ok, why = self.db.restore(self.path)
+            self.assertFalse(ok)
+            self.assertIn("nicht abgeschlossen", why)
+            self.assertEqual(self.cluster.changes, [])
+            self.assertEqual((self.cluster.pods, self.cluster.marks, self.cluster.notes), before)
+        self.assertFalse(self.restore(fail={"get pod -l": 1})[0])
+        self.assertEqual(self.cluster.changes, [])
 
     def test_lost_answer_is_read_from_the_pod(self):
         for result, ok, replicas in (("restored", True, 1), (self.db.UNTOUCHED + ": x", False, 1), (self.db.INCOMPLETE + ": x", False, 0)):
@@ -1817,6 +1912,51 @@ class TestWebuiDb(unittest.TestCase):
             (self.data / n).touch()
         self.db.prune(self.data)
         self.assertEqual({p.name for p in self.data.iterdir()}, set(names[1:]))
+
+
+class TestClusterTestOwner(unittest.TestCase):
+    """ops/cluster_test.py empties, stops and deletes a cluster: only the one it made itself."""
+    def run_main(self, clusters, marked, *args):
+        environment = lib.ENVIRONMENT                   # the module selects the test cluster on import
+        self.addCleanup(setattr, lib, "ENVIRONMENT", environment)
+        import cluster_test as c
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        calls = []
+
+        def sh(*cmd, **k):
+            calls.append(" ".join(cmd))
+            if "create cluster" in calls[-1]:
+                clusters.append("test")
+            if "exec" in cmd and "touch" in cmd:
+                raise SystemExit("broken off")          # far enough: the cluster is there
+            return " ".join(clusters) if "get clusters" in calls[-1] else ""
+        with mock.patch.object(c, "sh", sh), mock.patch.object(c, "tests", lambda: calls.append("tests")), \
+                mock.patch.object(c, "KUBECONFIG", Path(tmp.name) / "x/kubeconfig"), \
+                mock.patch.object(c.lib, "run", lambda *a, **k: (0, "")), mock.patch.object(sys, "argv", ["x", *args]), \
+                mock.patch.object(c.subprocess, "run", lambda *a, **k: mock.Mock(returncode=0 if marked else 1)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            try:
+                c.main()
+            except SystemExit as e:
+                calls.append(f"exit {e}")
+        return calls
+
+    def test_foreign_cluster_is_left_alone(self):
+        for args in ((), ("--delete",), ("--keep",)):
+            calls = self.run_main(["test"], False, *args)
+            self.assertEqual(calls[0], "kind get clusters")
+            self.assertEqual(len(calls), 2, calls)
+            self.assertIn("nothing touched", calls[1])
+
+    def test_own_cluster(self):
+        calls = self.run_main(["test"], True)
+        self.assertLess(calls.index("tests"), calls.index("docker stop test-control-plane"))
+        self.assertTrue([c for c in self.run_main(["test"], True, "--delete") if "delete cluster" in c])
+        self.assertEqual(self.run_main(["other"], False, "--delete"), ["kind get clusters"])
+
+    def test_stopped_after_a_broken_setup(self):
+        self.assertIn("docker stop test-control-plane", self.run_main([], True))
 
 
 class TestWatch(unittest.TestCase):

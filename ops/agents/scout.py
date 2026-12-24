@@ -135,7 +135,7 @@ def ai_assessment(component: str, update: Update, notes: str, setup: str = "") -
         data = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
         return {"security": bool(data.get("security")), "breaking": bool(data.get("breaking")),
                 # if the field is missing it counts as "affected" — when in doubt ask instead of applying automatically
-                "affects_setup": bool(data.get("affects_setup", True)),
+                "affects_setup": data.get("affects_setup") is not False,
                 "summary": str(data.get("summary", "")).strip(), "source": "Daily-Modell"}
     except (TypeError, KeyError, IndexError, AttributeError, ValueError):
         return None

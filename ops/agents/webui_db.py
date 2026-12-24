@@ -214,6 +214,14 @@ def _deployment() -> tuple[int, str, str]:
     raise RuntimeError(f"Deployment nicht lesbar: {out[-150:]}")
 
 
+def _helpers() -> list[str]:
+    """Helper pods of any restore. Raises RuntimeError if they cannot be read."""
+    rc, out = run(["kubectl", "-n", WEBUI_NS, "get", "pod", "-l", RUN_LABEL, "-o", "name"], timeout=20, stderr=False)
+    if rc != 0:
+        raise RuntimeError(f"Hilfs-Pods nicht lesbar: {out[-150:]}")
+    return out.split()
+
+
 def rollout() -> str:
     """Number of the current rollout of Open WebUI, "" if unknown. Unchanged = no other version was started in between."""
     rc, out = run(["kubectl", "-n", WEBUI_NS, "get", "deployment", WEBUI_APP, "-o", "json"], timeout=20, stderr=False)
@@ -392,12 +400,16 @@ def restore(path: Path, version: str = "") -> tuple[bool, str]:
 
     version: only if Open WebUI is still set to this version once ArgoCD is paused.
     Open WebUI gets its previous number of replicas again, also after an error. Exception: it stays stopped if its database
-    is incomplete or nobody knows whether the exchange took place (_swap)."""
+    is incomplete or nobody knows whether the exchange took place (_swap). Such an open case is never restored over: its
+    helper pod may still be writing, and the files on the volume may be the only complete database."""
     if why := problem(path):
         return False, f"Backup {path.name} {why}"
     try:
         paused, _ = _pause_state()
-        replicas, image, _ = _deployment()
+        replicas, image, stopped_by = _deployment()
+        if stopped_by or _helpers():
+            return False, ("ein früheres Rückspielen ist nicht abgeschlossen (Open WebUI von ihm gestoppt oder sein Hilfs-Pod "
+                           "besteht noch) — nichts geändert, bitte zuerst klären: ops/README.md")
     except RuntimeError as e:
         return False, f"{e} — nichts geändert"
     undo, failed, swapped = _Undo(), [], False

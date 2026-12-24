@@ -9,7 +9,9 @@ The tag is resolved to its commit once; from then on only that commit counts, al
 The way back is a commit too, the one all applications were running on before. Without such a common healthy start nothing
 is changed.
 If a step fails, ArgoCD goes back to that commit, and scheduled runs leave this release alone until a
-newer one appears ("ops patch" by hand tries again). A tag that was moved after it was fetched is refused.
+newer one appears ("ops patch" by hand tries again). It is marked as failed before the first change and cleared at the
+end, so an interrupted run or an error in this program leaves the mark too. Only a failed checkout in step 3 is repeated by
+the next run: the cluster is healthy on the release then, and going back would cost the newest chats. A tag that was moved after it was fetched is refused.
 
 Not covered: Homebrew packages and Docker Desktop have no fixed versions and are left alone; "ops versions" shows
 differences. If the release brought another Open WebUI version, the rollback also restores its database
@@ -186,21 +188,33 @@ class ReleaseSync:
             self.backup = self.agent.backup_webui_db()
             if not self.backup:   # nothing changed yet, so the next run may try again
                 return self.r.add(NAME, "Backup", FAIL, "DB-Backup fehlgeschlagen — nichts geändert")
-        if not switched or self._apps(tag, previous, pins["open-webui"]):
-            self.agent.pinned_components(pins)
+            save_state(STATE, {"failed": tag})
+        try:
+            if not switched or self._apps(tag, previous, pins["open-webui"]):
+                self.agent.pinned_components(pins)
+        except Exception as e:           # whatever it is: the way back must not be skipped
+            self.r.add(NAME, "Ablauf", FAIL, f"unerwarteter Fehler: {type(e).__name__}: {str(e)[:200]}")
         if self.dry_run:
             return
         if self._failed():
-            if switched:
-                self._apps_back(previous, current, migrated=pins["open-webui"] != current)
             save_state(STATE, {"failed": tag})
+            if switched:
+                try:
+                    self._apps_back(previous, current, migrated=pins["open-webui"] != current)
+                except Exception as e:
+                    self.r.add(NAME, "Rollback", FAIL, f"abgebrochen ({type(e).__name__}: {str(e)[:200]}) — bitte prüfen. "
+                               f"DB-Backup: {self.backup}")
             log_change(NAME, previous, tag, "auto", "fehlgeschlagen",
                        "; ".join(c.message for c in self.r.checks if c.level == FAIL))
             return
         if git("rev-parse", "HEAD")[1] != self.commit:
             rc, out = git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", self.commit)
             if rc != 0:
-                return self.r.add(NAME, "Repo", FAIL, f"git checkout {tag} fehlgeschlagen: {out[-150:]}")
+                why = f"git checkout {tag} fehlgeschlagen: {out[-150:]}"
+                save_state(STATE, {})    # the next run tries it again
+                log_change(NAME, previous, tag, "auto", "unvollständig", f"Cluster auf {tag}, Skripte und Gateway noch nicht: {why}")
+                return self.r.add(NAME, "Repo", FAIL, f"{why}. Der Cluster läuft auf {tag}, Skripte und Gateway noch auf dem "
+                                  "alten Stand; der nächste Lauf holt es nach")
             switched = True
         if switched:   # also when the checkout already was on that commit
             log_change(NAME, previous, tag, "auto", "ok", "Skripte und Gateway: aktiv nach dem nächsten ai start")
