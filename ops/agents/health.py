@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 import shutil
 
 from lib import (ARGO_APPS, WEBUI_APP, WEBUI_NS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, OK, WARN, REPO_DIR, Result, Update, argo_app, docker_desktop_update, http_json,
@@ -102,7 +101,7 @@ def check_memory_disk(r: Result) -> None:
 
 def daily_probe() -> tuple[bool, str]:
     import sys
-    sys.path.insert(0, str(Path.home() / "mac-setup" / "scripts"))
+    sys.path.insert(0, str(REPO_DIR / "scripts"))
     from gateway import config
     from gateway.watchdog import probe
     return probe(config.MODEL_HOST, config.DAILY.port, config.DAILY.hf_id)
@@ -120,7 +119,7 @@ def check_ai_stack(r: Result) -> None:
         r.add("KI-Stack", "Gateway", OK if daily_ok else WARN, f"Daily {daily_msg}, Coder: {h.get('coder_state', '?')}")
     st = http_json(f"{MEMPALACE_URL}/statusz", timeout=5)
     if not st:
-        r.add("KI-Stack", "Gedächtnis", FAIL, "MemPalace läuft nicht (launchctl kickstart -k gui/$UID/com.yavuz.mempalace)")
+        r.add("KI-Stack", "Gedächtnis", FAIL, "MemPalace läuft nicht (launchctl kickstart -k gui/$UID/local-ai-platform.mempalace)")
     elif not st.get("palace", {}).get("sqlite_integrity", {}).get("ok", True):
         r.add("KI-Stack", "Gedächtnis", FAIL, "MemPalace: Datenbank-Integritätsprüfung fehlgeschlagen (Backup in ~/Backups)")
     else:
@@ -139,7 +138,7 @@ def check_gitops(r: Result) -> None:
     apps = {name: argo_app(name) for name in ARGO_APPS}
     missing = [n for n, a in apps.items() if not a]
     if len(missing) == len(apps):
-        return r.add("GitOps", "ArgoCD", WARN, "keine Applications — einmalig: kubectl apply -f ~/mac-setup/argocd/root.yaml")
+        return r.add("GitOps", "ArgoCD", WARN, f"keine Applications — einmalig: {REPO_DIR}/argocd/bootstrap.sh")
     bad = [f"{n}: {a.get('sync') or '?'}/{a.get('health') or '?'}" for n, a in apps.items()
            if a and (a.get("sync") != "Synced" or a.get("health") != "Healthy")]
     bad += [f"{n}: fehlt" for n in missing]
@@ -153,7 +152,7 @@ def check_websearch(r: Result) -> None:
     rc, out = run(["kubectl", "-n", "search", "get", "deploy", "searxng", "-o", "jsonpath={.status.readyReplicas}"],
                   timeout=10)
     if rc != 0:
-        r.add("KI-Stack", "Websuche", WARN, "SearXNG fehlt — kubectl apply -f ~/mac-setup/k8s/searxng.yaml (oder ai-start)")
+        r.add("KI-Stack", "Websuche", WARN, f"SearXNG fehlt — kubectl apply -f {REPO_DIR}/k8s/searxng.yaml (oder ai-start)")
     elif out.strip() != "1":
         r.add("KI-Stack", "Websuche", WARN, "SearXNG-Pod nicht bereit (kubectl -n search get pods)")
     else:
@@ -193,7 +192,7 @@ def check_repo(r: Result) -> None:
         msg.append(f"{len(changed)} uncommittete Änderung(en)")
     if rc2 == 0 and ahead.strip() not in ("", "0"):
         msg.append(f"{ahead.strip()} Commit(s) nicht gepusht")
-    r.add("Repo", "mac-setup", INFO if msg else OK, ", ".join(msg) if msg else "sauber, synchron mit GitHub")
+    r.add("Repo", REPO_DIR.name, INFO if msg else OK, ", ".join(msg) if msg else "sauber, synchron mit GitHub")
 
 
 # ── Updates ───────────────────────────────────────────────────

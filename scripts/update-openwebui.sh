@@ -5,7 +5,7 @@
 # Zurück auf die alte Version: git revert <commit> && git push  (ArgoCD spielt den alten Stand ein).
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 set -euo pipefail
-REPO="$HOME/mac-setup"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VALUES="charts/open-webui/values.yaml"
 RAW=$(curl -s https://api.github.com/repos/open-webui/open-webui/releases/latest | python3 -c "import json,sys; print(json.load(sys.stdin)['tag_name'])")
 LATEST="${RAW#v}"   # ghcr.io taggt ohne "v" (z.B. 0.11.0), auch wenn der Release-Tag "v0.11.0" heisst
@@ -33,5 +33,5 @@ for _ in $(seq 1 60); do   # bis zu 10 min
   sleep 10
 done
 echo "Nach 10 min läuft $LATEST noch nicht (ArgoCD: $STATE, Version: ${VERSION:-?}). Prüfen: https://argocd.local"
-echo "Zurück: cd ~/mac-setup && git revert --no-edit ${COMMIT:0:7} && git push"
+echo "Zurück: cd $REPO && git revert --no-edit ${COMMIT:0:7} && git push"
 exit 1

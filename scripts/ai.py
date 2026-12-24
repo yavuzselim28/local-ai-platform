@@ -360,9 +360,10 @@ COMPLETION_FILE = REPO / "scripts/completion/ai.zsh"
 
 def shell_lines() -> str:
     """The old names as aliases onto "ai …", then the completion (must come after compinit)."""
-    rel = COMPLETION_FILE.relative_to(REPO.parent)
+    path = f"~/{COMPLETION_FILE.relative_to(Path.home())}" if COMPLETION_FILE.is_relative_to(Path.home()) \
+        else str(COMPLETION_FILE)
     return "\n".join([f'alias {old}="{new}"' for old, new in ALIASES.items()]
-                     + [f"[ -f ~/{rel} ] && source ~/{rel}   # tab completion for ai"])
+                     + [f"[ -f {path} ] && source {path}   # tab completion for ai"])
 
 
 def _esc(word: str) -> str:

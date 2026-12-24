@@ -10,7 +10,7 @@
 # If Daily hangs or crashes, it is restarted automatically (watchdog in the gateway, at most 5× in 10 minutes).
 # Ctrl-C stops everything. Models, ports and parameters live in scripts/gateway/config.py
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
-SCRIPTS="$HOME/mac-setup/scripts"
+SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOGS="$HOME/Library/Logs"
 read -r -a DAILY_CMD <<< "$(python3 "$SCRIPTS/gateway/config.py" cmd daily)" || exit 1
 export QWEN_CODER_IDLE_MIN="${QWEN_CODER_IDLE_MIN:-15}"

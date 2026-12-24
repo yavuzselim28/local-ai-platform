@@ -38,12 +38,12 @@ def prev_run(cal: dict, now: datetime) -> datetime:
 
 def schedule(kind: str) -> dict:
     """StartCalendarInterval of the launchd job ops-<kind>."""
-    plist = OPS_DIR / "launchd" / f"com.yavuz.ops-{kind}.plist"
+    plist = OPS_DIR / "launchd" / f"ops-{kind}.plist.tmpl"
     return plistlib.loads(plist.read_bytes()).get("StartCalendarInterval", {})
 
 
 def job_info(kind: str) -> str:
-    label = f"com.yavuz.ops-{kind}"
+    label = f"local-ai-platform.ops-{kind}"
     rc, out = run(["launchctl", "print", f"gui/{__import__('os').getuid()}/{label}"], timeout=10)
     if rc != 0:
         return f"  {kind:7} {B}nicht installiert{R} (ops/install-launchd.sh)"
@@ -110,7 +110,7 @@ def show() -> None:
     if backups:
         print(f"\n{B}Open-WebUI-Backups{R}: {len(backups)}, neuestes {backups[-1].name}")
     print(f"\n{D}Bericht lesen: ai-report · Änderungen: ai-report --changes · Live-Log: tail -f "
-          f"$HOME/Library/Logs/ops-daily.log · Sofort laufen lassen: launchctl kickstart gui/$(id -u)/com.yavuz.ops-daily{R}")
+          f"$HOME/Library/Logs/ops-daily.log · Sofort laufen lassen: launchctl kickstart gui/$(id -u)/local-ai-platform.ops-daily{R}")
 
 
 # ── Approvals and change history (ai-report) ───────────────

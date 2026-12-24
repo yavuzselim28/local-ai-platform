@@ -1,4 +1,5 @@
 #!/bin/bash
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 echo "🚀 Mac Setup startet..."
 
 # Homebrew
@@ -25,10 +26,10 @@ code --install-extension redhat.vscode-yaml
 code --install-extension redhat.vscode-openshift-connector
 
 # "ai": one command for everything (ai help), the old names as aliases, tab completion
-mkdir -p ~/.local/bin && ln -sf ~/mac-setup/scripts/ai.py ~/.local/bin/ai
-grep -q 'scripts/completion/ai.zsh' ~/.zshrc 2>/dev/null || python3 ~/mac-setup/scripts/ai.py __aliases >> ~/.zshrc
+mkdir -p ~/.local/bin && ln -sf "$REPO/scripts/ai.py" ~/.local/bin/ai
+grep -q 'scripts/completion/ai.zsh' ~/.zshrc 2>/dev/null || python3 "$REPO/scripts/ai.py" __aliases >> ~/.zshrc
 
 # checks before every git push (tests + lint), see scripts/git-hooks/pre-push
-git -C ~/mac-setup config core.hooksPath scripts/git-hooks
+git -C "$REPO" config core.hooksPath scripts/git-hooks
 
 echo "✅ Fertig! Starte Docker Desktop und aktiviere Kubernetes."

@@ -1422,7 +1422,7 @@ class TestLive(unittest.TestCase):
         h = json.load(urllib.request.urlopen(GATEWAY.replace("/v1", "") + "/health", timeout=10))
         self.assertTrue(h["daily"])
         self.assertIn("coder_state", h)
-        self.assertTrue(h["memory"], "MemPalace nicht erreichbar (launchd: com.yavuz.mempalace)")
+        self.assertTrue(h["memory"], "MemPalace nicht erreichbar (launchd: local-ai-platform.mempalace)")
 
     def test_parallel_requests_do_not_mix(self):
         tasks = {"java": ("Schreibe eine Java-Klasse Stack mit push und pop. Nur Code.", "class Stack"),

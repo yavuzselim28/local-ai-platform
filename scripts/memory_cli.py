@@ -29,7 +29,7 @@ from gateway.config import MEMORY_URL  # noqa: E402
 from gateway.memory import WING, MemoryClient  # noqa: E402
 
 PALACE_DB = Path.home() / ".mempalace/palace/chroma.sqlite3"
-LABEL = "com.yavuz.mempalace"
+LABEL = "local-ai-platform.mempalace"
 BACKUP_DIR = Path.home() / "Backups"
 BOLD, DIM, RESET, YELLOW, RED = "\033[1m", "\033[2m", "\033[0m", "\033[33m", "\033[31m"
 FORGET_MAX_DISTANCE = 0.35     # tighter than the gateway (0.45): measured 2026-12-03 on topic 0.20–0.27, unrelated 0.48
@@ -42,7 +42,7 @@ def call(tool: str, **args) -> dict:
     try:
         return mem.call(tool, args, TIMEOUT)
     except OSError:
-        sys.exit(f"{RED}MemPalace läuft nicht{RESET} ({MEMORY_URL}) — launchctl kickstart -k gui/$UID/com.yavuz.mempalace")
+        sys.exit(f"{RED}MemPalace läuft nicht{RESET} ({MEMORY_URL}) — launchctl kickstart -k gui/$UID/local-ai-platform.mempalace")
 
 
 def all_drawers() -> list[dict]:

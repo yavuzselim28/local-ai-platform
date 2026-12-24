@@ -5,12 +5,10 @@
 set -euo pipefail
 VERSION="3.12.0"                                   # Updates macht der Patch-Agent (täglich) mit Test + Rollback
 PYTHON="/opt/homebrew/opt/python@3.13/bin/python3.13"   # 3.15 hat noch nicht alle Wheels (onnxruntime …)
-LABEL="com.yavuz.mempalace"
 DIR="$(cd "$(dirname "$0")" && pwd)"
-DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
+. "$DIR/../scripts/launchd.sh"
 
-launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-if [ "${1:-}" = "--remove" ]; then rm -f "$DEST"; echo "entfernt: $LABEL"; exit 0; fi
+if [ "${1:-}" = "--remove" ]; then launchd_remove mempalace; echo "entfernt: mempalace"; exit 0; fi
 
 if ! pipx list --short 2>/dev/null | grep -q "^mempalace "; then
   pipx install --python "$PYTHON" "mempalace==$VERSION"
@@ -19,8 +17,7 @@ fi
 mkdir -p "$HOME/.mempalace"
 [ -f "$HOME/.mempalace/config.json" ] || printf '{\n  "embedding_model": "embeddinggemma"\n}\n' > "$HOME/.mempalace/config.json"
 
-cp "$DIR/$LABEL.plist" "$DEST"
-launchctl bootstrap "gui/$(id -u)" "$DEST"
+launchd_install mempalace "$DIR/mempalace.plist.tmpl"
 for _ in $(seq 1 30); do
   curl -sf http://127.0.0.1:8765/healthz >/dev/null && { echo "✓ MemPalace läuft: http://127.0.0.1:8765/mcp"; exit 0; }
   sleep 1

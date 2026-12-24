@@ -24,7 +24,7 @@ ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "PATH": "/opt/homebrew/bin:/usr
 MEMPALACE_PY = Path.home() / ".local/pipx/venvs/mempalace/bin/python"
 MEMPALACE_PYTHON = "/opt/homebrew/opt/python@3.13/bin/python3.13"   # 3.15 doesn't have all wheels yet
 MEMPALACE_URL = "http://127.0.0.1:8765"
-MEMPALACE_LABEL = "com.yavuz.mempalace"
+MEMPALACE_LABEL = "local-ai-platform.mempalace"
 MEMPALACE_HOME = Path.home() / ".mempalace"
 NO_MEMORY = {"X-Qwen-Memory": "off"}   # keep the agents' gateway requests out of the AI's memory
 

@@ -249,8 +249,23 @@ class TestI18n(unittest.TestCase):
 class TestShellSetup(unittest.TestCase):
     def test_dotfiles_carry_the_generated_lines(self):
         dotfile = (REPO / "dotfiles/.zshrc").read_text().splitlines()
-        for line in ai.shell_lines().splitlines():
+        real = ai.COMPLETION_FILE      # the reference file is the author's, with its own checkout path
+        ai.COMPLETION_FILE = Path.home() / "mac-setup/scripts/completion/ai.zsh"
+        try:
+            lines = ai.shell_lines().splitlines()
+        finally:
+            ai.COMPLETION_FILE = real
+        for line in lines:
             self.assertIn(line, dotfile, "dotfiles/.zshrc: Zeilen aus 'ai __aliases' übernehmen")
+
+    def test_completion_path_follows_the_checkout(self):
+        real = ai.COMPLETION_FILE
+        try:
+            for file, shown in ((Path.home() / "a/b/ai.zsh", "~/a/b/ai.zsh"), (Path("/opt/box/ai.zsh"), "/opt/box/ai.zsh")):
+                ai.COMPLETION_FILE = file
+                self.assertIn(f"source {shown} ", ai.shell_lines())
+        finally:
+            ai.COMPLETION_FILE = real
 
     def test_every_old_name_leads_to_a_valid_call(self):
         for old, new in ai.ALIASES.items():

@@ -476,6 +476,40 @@ class TestAutoSchedule(unittest.TestCase):
         self.assertEqual(schedule("daily"), self.DAILY)
 
 
+class TestNoPersonalPaths(unittest.TestCase):
+    """The platform runs from any checkout: no user name, home path, checkout path or repo owner in code or manifests."""
+    # README (badges, clone URL), the personal reference ~/.zshrc and docs/ may name them
+    EXEMPT = ("README.md", "LICENSE", ".gitignore", "dotfiles/", "docs/", "ops/test_ops.py")
+
+    def test_repo_files(self):
+        import re as _re
+        from lib import REPO_DIR
+        bad = _re.compile(r"/Users/[a-z]|com\.yavuz\.|yavuzselim28|(?:~|\$HOME)/mac-setup")
+        rc, out = lib.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=REPO_DIR)
+        self.assertEqual(rc, 0, out)
+        hits = []
+        for name in out.splitlines():
+            path = REPO_DIR / name
+            if name.startswith(self.EXEMPT) or not path.is_file():
+                continue
+            text = path.read_text(errors="ignore")
+            hits += [f"{name}:{i}" for i, line in enumerate(text.splitlines(), 1) if bad.search(line)]
+        # the migration in launchd.sh names the old label prefix in a comment
+        self.assertEqual([h for h in hits if not h.startswith("scripts/launchd.sh:")], [])
+
+    def test_plists_render(self):
+        import plistlib
+        import subprocess
+        from lib import REPO_DIR
+        for tmpl in ("memory/mempalace.plist.tmpl", "ops/launchd/ops-daily.plist.tmpl"):
+            out = subprocess.run(["bash", "-c", '. "$0/scripts/launchd.sh"; launchd_render "$0/$1"', str(REPO_DIR), tmpl],
+                                 capture_output=True, check=True).stdout
+            plist = plistlib.loads(out)
+            self.assertTrue(plist["Label"].startswith("local-ai-platform."))
+            self.assertNotIn(b"@HOME@", out)
+            self.assertNotIn(b"@REPO@", out)
+
+
 class TestPatchModes(unittest.TestCase):
     """One daily run updates everything (no separate Sunday run since 2026-12-14)."""
     def calls(self, k8s=True):

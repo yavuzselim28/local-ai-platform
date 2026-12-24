@@ -4,13 +4,14 @@
 #   2. Docker Desktop + Kubernetes (starts Docker if needed)
 #   3. Loopback alias 10.254.254.254 (so Open WebUI in the cluster reaches the models)
 #   4. Open WebUI → http://localhost:3000 (LoadBalancer service from the Helm chart, Docker Desktop binds it)
-#   5. Memory (MemPalace, LaunchAgent com.yavuz.mempalace) is running
+#   5. Memory (MemPalace, LaunchAgent local-ai-platform.mempalace) is running
 #   6. Web search (SearXNG in the cluster) is running; phone access (ai-remote) is only reported
 #   7. Finally one status line: operational (green) or degraded (yellow, listing what is down)
 # Ctrl-C stops the models. Docker/K8s keep running.
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
-SCRIPTS="$HOME/mac-setup/scripts"
-MEM_AGENT="gui/$(id -u)/com.yavuz.mempalace"
+SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(dirname "$SCRIPTS")"
+MEM_AGENT="gui/$(id -u)/local-ai-platform.mempalace"
 G="\033[32m"; Y="\033[33m"; R="\033[31m"; N="\033[0m"
 say() { echo -e "[ai-start] $*"; }
 
@@ -49,7 +50,7 @@ bring_up_cluster() {
 
   # web search (SearXNG in the cluster, namespace search) — create it if missing
   if ! kubectl -n search get deploy searxng >/dev/null 2>&1; then
-    kubectl apply -f "$HOME/mac-setup/k8s/searxng.yaml" >/dev/null 2>&1
+    kubectl apply -f "$REPO/k8s/searxng.yaml" >/dev/null 2>&1
     kubectl -n search get secret searxng-secret >/dev/null 2>&1 ||
       kubectl -n search create secret generic searxng-secret --from-literal=secret="$(openssl rand -hex 32)" >/dev/null
   fi
@@ -60,7 +61,7 @@ bring_up_cluster() {
   fi
 
   # phone access (Tailscale serve) — only report, don't switch anything on
-  python3 "$HOME/mac-setup/scripts/ai_remote.py" brief-en 2>/dev/null | while IFS= read -r l; do say "$l"; done
+  python3 "$REPO/scripts/ai_remote.py" brief-en 2>/dev/null | while IFS= read -r l; do say "$l"; done
 }
 
 check_memory() {
@@ -71,7 +72,7 @@ check_memory() {
   if curl -sf -m 3 http://127.0.0.1:8765/healthz >/dev/null; then
     say "${G}✓${N} Memory (MemPalace) ready"
   else
-    say "${Y}!${N} Memory not reachable — chats run without memories. Set up: ~/mac-setup/memory/install.sh"
+    say "${Y}!${N} Memory not reachable — chats run without memories. Set up: $REPO/memory/install.sh"
   fi
 }
 

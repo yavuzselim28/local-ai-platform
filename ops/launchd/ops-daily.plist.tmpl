@@ -5,25 +5,25 @@
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
-		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Users/yavuztopcu/.local/bin</string>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:@HOME@/.local/bin</string>
 	</dict>
 	<key>Label</key>
-	<string>com.yavuz.ops-daily</string>
+	<string>local-ai-platform.ops-daily</string>
 	<key>ProcessType</key>
 	<string>Background</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/opt/homebrew/bin/python3</string>
-		<string>/Users/yavuztopcu/mac-setup/ops/ops.py</string>
+		<string>@REPO@/ops/ops.py</string>
 		<string>patch</string>
 		<string>--auto</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>StandardErrorPath</key>
-	<string>/Users/yavuztopcu/Library/Logs/ops-daily.log</string>
+	<string>@HOME@/Library/Logs/ops-daily.log</string>
 	<key>StandardOutPath</key>
-	<string>/Users/yavuztopcu/Library/Logs/ops-daily.log</string>
+	<string>@HOME@/Library/Logs/ops-daily.log</string>
 	<key>StartCalendarInterval</key>
 	<dict>
 		<key>Hour</key>
@@ -32,6 +32,6 @@
 		<integer>30</integer>
 	</dict>
 	<key>WorkingDirectory</key>
-	<string>/Users/yavuztopcu/mac-setup</string>
+	<string>@REPO@</string>
 </dict>
 </plist>

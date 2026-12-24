@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.yavuz.mempalace</string>
+    <string>local-ai-platform.mempalace</string>
     <!-- Gedächtnis der lokalen AI: MemPalace als MCP-Server über HTTP, nur Loopback (ohne Token) -->
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/yavuztopcu/.local/bin/mempalace</string>
+        <string>@HOME@/.local/bin/mempalace</string>
         <string>serve</string>
         <string>--host</string>
         <string>127.0.0.1</string>
@@ -21,9 +21,9 @@
     <key>ThrottleInterval</key>
     <integer>10</integer>
     <key>StandardOutPath</key>
-    <string>/Users/yavuztopcu/Library/Logs/mempalace.log</string>
+    <string>@HOME@/Library/Logs/mempalace.log</string>
     <key>StandardErrorPath</key>
-    <string>/Users/yavuztopcu/Library/Logs/mempalace.log</string>
+    <string>@HOME@/Library/Logs/mempalace.log</string>
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>

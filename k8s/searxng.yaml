@@ -1,6 +1,6 @@
 # SearXNG — private Metasuche für die Websuche in Open WebUI (kein API-Key, kein Tracking).
 # Nur im Cluster erreichbar: Open WebUI fragt http://searxng.search.svc.cluster.local:8080/search?q=<query>
-# Anwenden: kubectl apply -f ~/mac-setup/k8s/searxng.yaml  (macht ai-start, falls es fehlt)
+# Anwenden: kubectl apply -f k8s/searxng.yaml  (macht ai-start, falls es fehlt)
 # secret_key: wird beim Start zufällig gesetzt (SEARXNG_SECRET), nichts im Repo.
 apiVersion: v1
 kind: Namespace

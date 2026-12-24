@@ -77,7 +77,7 @@ VISION_LOG = os.path.join(LOG_DIR, "mlxvlm-vision.log")
 STATS_FILE = os.path.expanduser(os.environ.get("QWEN_STATS_FILE", os.path.join(LOG_DIR, "ai-gateway-stats.jsonl")))
 STATS_MAX_BYTES = 10_000_000          # then rotated to *.1
 
-# Memory: MemPalace as a local service (launchd: com.yavuz.mempalace), loopback only, no token
+# Memory: MemPalace as a local service (launchd: local-ai-platform.mempalace), loopback only, no token
 MEMORY_URL = os.environ.get("QWEN_MEMORY_URL", "http://127.0.0.1:8765")
 # Memory blocks per user message, re-sent byte-identical in later turns (keeps mlx_lm's prompt cache valid)
 MEMORY_BLOCKS_FILE = os.path.expanduser(os.environ.get(
@@ -130,7 +130,7 @@ def key_ring():
     the repo — one key per line, first = current, re-read on change (rotation without restart, ops/agents/rotate.py).
     No key: no key needed — only for a single-user box where the gateway is reachable from the Mac alone.
     With keys: every request except /health needs "Authorization: Bearer <key>" (OCR from Open WebUI: "token <key>");
-    only then may the user header (X-OpenWebUI-User-Id) be trusted on a box shared by several people."""
+    only then may the user header (X-OpenWebUI-User-Id) be trusted with several users."""
     from .auth import KeyRing
     if os.environ.get("QWEN_GATEWAY_KEY") is not None:
         return KeyRing(static=(os.environ["QWEN_GATEWAY_KEY"].strip(),))
@@ -150,7 +150,7 @@ def auth_headers() -> dict:
 
 
 def memory_require_user() -> bool:
-    """QWEN_MEMORY_REQUIRE_USER=1: requests without an Open WebUI user get no memory (box shared by several people)."""
+    """QWEN_MEMORY_REQUIRE_USER=1: requests without an Open WebUI user get no memory (several users)."""
     return os.environ.get("QWEN_MEMORY_REQUIRE_USER") == "1"
 
 

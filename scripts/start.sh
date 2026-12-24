@@ -19,7 +19,7 @@ sudo pkill -f "port-forward svc/ingress-nginx" 2>/dev/null
 sleep 2
 
 # port-forward on port 80 (chat.local)
-kubectl apply -f ~/mac-setup/k8s/open-webui-ingress.yaml
+kubectl apply -f "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/k8s/open-webui-ingress.yaml"
 sudo kubectl port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx &
 
 echo "✅ Done!"
