@@ -24,14 +24,15 @@ for _name in [n for n in os.environ if n.startswith("GIT_")]:   # set in git hoo
     del os.environ[_name]
 
 STUB = """#!/bin/bash
-printf '%s' "$(basename "$0")" >> "$CALLS"; printf ' %s' "$@" >> "$CALLS"; echo " [KUBECONFIG=$KUBECONFIG]" >> "$CALLS"
+printf '%s\\n' "$(basename "$0")$(printf ' %s' "$@") [KUBECONFIG=$KUBECONFIG]" >> "$CALLS"   # one write: stubs run in parallel
 """
 STUBS = {
     "kubectl": 'case "$*" in *readyReplicas*) echo 1;; *sync.revision*) echo "$(git -C "$CHECKOUT" rev-parse HEAD) Synced Healthy";;'
                ' *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *spec.type*) echo "$INGRESS_TYPE";;'
                ' *port-forward*) [ "$FORWARD_STUB" = dies ] && exit 1; touch "$CALLS.port80"; [ "$FORWARD_STUB" = stays ] && exec /bin/sleep 5;;'
                ' "$FAIL") exit 1;; esac',
-    "curl": 'case "$*" in *api.github.com*) echo \'{"tag_name": "v9.9.9"}\';; */api/version*) echo \'{"version": "9.9.9"}\';;'
+    "curl": 'case "$*" in *api.github.com*) echo \'{"tag_name": "v9.9.9"}\';;'
+            ' *127.0.0.1:80/api/version*) [ -e "$CALLS.port80" ] && [ "$PORT_80" = webui ] && echo \'{"version": "9.9.9"}\';; */api/version*) echo \'{"version": "9.9.9"}\';;'
             ' */health*) echo \'{"daily": true, "memory": true}\';; *127.0.0.1:80) [ -e "$CALLS.port80" ];; esac',
     "sudo": 'while [ "${1#-}" != "$1" ]; do shift; done; case "$1" in sysctl|ifconfig|pkill) ;; *) exec "$@";; esac',
     "timeout": 'shift; exec "$@"', "ifconfig": "echo 10.254.254.254", "openssl": "echo secret",
@@ -68,7 +69,7 @@ class TestClusterOfTheCheckout(unittest.TestCase):
 
     def script(self, name, cwd=None, **extra):
         env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": str(self.calls), "CHECKOUT": str(self.repo),
-               "KUBECONFIG": "/user/config", "HOME": str(self.root), "FAIL": "-", "FORWARD_STUB": "", "INGRESS_TYPE": "NodePort", **extra}
+               "KUBECONFIG": "/user/config", "HOME": str(self.root), "FAIL": "-", "FORWARD_STUB": "", "INGRESS_TYPE": "NodePort", "PORT_80": "webui", **extra}
         p = subprocess.run(["bash", str(self.repo / "scripts" / name)], env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
         return p, self.calls.read_text().splitlines()
 
@@ -145,6 +146,32 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("http://chat.local", p.stdout)
         self.assertEqual([c for c in calls if c.startswith("kubectl ") and "port-forward" in c], [])
+
+    def test_chat_local_with_another_server_on_port_80(self):
+        for kind in ("LoadBalancer", "NodePort"):                  # NodePort: our own forward, but Open WebUI does not answer
+            with self.subTest(kind):
+                (Path(f"{self.calls}.port80").touch if kind == "LoadBalancer" else Path(f"{self.calls}.port80").unlink)()
+                p, _ = self.script("start.sh", INGRESS_TYPE=kind, PORT_80="something else")
+                self.assertNotEqual(p.returncode, 0)
+                self.assertNotIn("Done", p.stdout)
+
+    def test_second_ai_start_touches_nothing(self):
+        (self.repo / "scripts/ai-qwen.sh").write_text("#!/bin/bash\necho models >> \"$CALLS\"\nexec /bin/sleep 20\n")
+        env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": str(self.calls), "HOME": str(self.root), "FAIL": "-"}
+        first = subprocess.Popen(["bash", str(self.repo / "scripts/ai-start.sh")], env=env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (first.kill(), first.wait(), first.stdout.close()))
+        for line in first.stdout:
+            if "operational" in line or "degraded" in line:
+                break
+        before = self.calls.read_text()
+        self.assertIn("models", before)
+        p, _ = self.script("ai-start.sh")
+        self.assertEqual((p.returncode, self.calls.read_text()), (1, before))
+        self.assertIn(f"PID {first.pid}", p.stderr)
+        first.kill()
+        first.wait()
+        (self.repo / "scripts/ai-qwen.sh").write_text("#!/bin/bash\necho models >> \"$CALLS\"\n")
+        self.assertIn("models", self.script("ai-start.sh")[1][len(before.splitlines()):])     # free again
 
     def test_relative_kubeconfig_starts_at_the_checkout(self):
         self.settings({"name": "x", "context": "kind-x", "kubeconfig": "terraform/kubeconfig", "webui_port": 3999})
@@ -349,6 +376,7 @@ class TestOneStarter(unittest.TestCase):
             scripts, calls = root / "scripts", root / "calls"
             (scripts / "gateway").mkdir(parents=True)
             shutil.copy2(REPO / "scripts/ai-qwen.sh", scripts)
+            shutil.copy2(REPO / "scripts/start_lock.sh", scripts)
             log = f"import sys\nopen({str(calls)!r}, 'a').write(sys.argv[0].rsplit('/', 1)[1] + '\\n')\n"
             (scripts / "free_ports.py").write_text(log)
             (scripts / "ai_gateway.py").write_text(log + "import time\ntime.sleep(30)\n")

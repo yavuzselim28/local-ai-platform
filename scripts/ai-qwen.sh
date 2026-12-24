@@ -16,16 +16,8 @@ LOGS="$HOME/Library/Logs"
 read -r -a DAILY_CMD <<< "$(python3 "$SCRIPTS/gateway/config.py" cmd daily)" || exit 1
 export QWEN_CODER_IDLE_MIN="${QWEN_CODER_IDLE_MIN:-15}"
 
-# The lock belongs to this open file: it is gone as soon as this script ends, however it ends. 9>&- below keeps the servers
-# from inheriting it.
 mkdir -p "$LOGS"
-LOCK="${AI_QWEN_LOCK:-$HOME/Library/Caches/local-ai-platform/ai-qwen.lock}"
-mkdir -p "$(dirname "$LOCK")" && exec 9>>"$LOCK" || exit 1
-if ! python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; then
-  echo "[ai-qwen] ✗ ai start is already running in another terminal (PID $(cat "$LOCK")) — end it there with Ctrl-C first" >&2
-  exit 1
-fi
-echo $$ > "$LOCK"
+. "$SCRIPTS/start_lock.sh"   # the servers below get 9>&-, so they do not inherit the lock
 
 # A previous run is stopped first; anything else on these ports is reported and left alone (scripts/free_ports.py)
 python3 "$SCRIPTS/free_ports.py" daily coder gateway vision || exit 1

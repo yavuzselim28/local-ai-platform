@@ -13,6 +13,7 @@ case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(dirname "$SCRIPTS")"
 . "$SCRIPTS/cluster.sh"
+. "$SCRIPTS/start_lock.sh"   # before the first change: a second start must not touch cluster or memory either
 MEM_AGENT="gui/$(id -u)/local-ai-platform.mempalace"
 G="\033[32m"; Y="\033[33m"; R="\033[31m"; N="\033[0m"
 say() { echo -e "[ai-start] $*"; }
@@ -110,7 +111,7 @@ START=$(date +%s)
   check_memory & memory=$!
   wait "$cluster" "$memory"
   ready_banner "$START"
-) &
+) 9>&- &
 
 say "Starting daily model + AI gateway (:8083) — chat in a new tab: ai-chat"
 exec "$SCRIPTS/ai-qwen.sh"
