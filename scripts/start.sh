@@ -3,6 +3,7 @@
 #   scale up the Open WebUI pod, apply the ingress, port-forward the ingress controller on port 80 (needs sudo).
 # For normal use ai-start is enough (Open WebUI at http://localhost:3000).
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cluster.sh"
 sudo sysctl iogpu.wired_limit_mb=52429 2>/dev/null
 echo "🚀 Starting Platform Stack..."
 
@@ -10,17 +11,17 @@ echo "🚀 Starting Platform Stack..."
 sudo ifconfig lo0 alias 10.254.254.254 255.255.255.255 2>/dev/null
 
 # scale up the Open WebUI pod (models run via MLX on the host)
-kubectl scale deployment open-webui -n ai --replicas=1
+"${KUBECTL[@]}" scale deployment open-webui -n ai --replicas=1
 echo "⏳ Warte bis Pods ready sind..."
-kubectl wait --for=condition=ready pod -l app=open-webui -n ai --timeout=120s
+"${KUBECTL[@]}" wait --for=condition=ready pod -l app=open-webui -n ai --timeout=120s
 
-# kill an ingress port-forward if still active
-sudo pkill -f "port-forward svc/ingress-nginx" 2>/dev/null
+# kill our own ingress port-forward on port 80 if still active (not those of other ports or services)
+sudo pkill -f "port-forward svc/ingress-nginx-controller 80:80" 2>/dev/null
 sleep 2
 
 # port-forward on port 80 (chat.local)
-kubectl apply -f "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/k8s/open-webui-ingress.yaml"
-sudo kubectl port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx &
+"${KUBECTL[@]}" apply -f "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/k8s/open-webui-ingress.yaml"
+"${SUDO_KUBECTL[@]}" port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx &
 
 echo "✅ Done!"
 echo "🤖 Open WebUI: http://chat.local"

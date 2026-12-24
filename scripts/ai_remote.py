@@ -19,8 +19,10 @@ import subprocess
 import sys
 import urllib.request
 
-WEBUI = "http://localhost:3000"
-TARGET = "http://localhost:3000"
+from settings import ENVIRONMENT
+
+WEBUI_PORT = ENVIRONMENT.webui_port          # Open WebUI of this checkout
+WEBUI = TARGET = f"http://localhost:{WEBUI_PORT}"
 PORT = 8443   # not 443: Docker Desktop holds *:443 (ingress-nginx LoadBalancer) and intercepts the connections
 APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"   # belongs to the running app service
 DEFAULT_LOGIN = ("admin@localhost", "admin")                       # creates Open WebUI in no-login mode
@@ -64,7 +66,7 @@ def serving(st: dict) -> bool | None:
     rc, out = ts("serve", "status", "--json")
     if rc != 0 or not out.startswith("{"):
         return None
-    return f":{PORT}" in out and (TARGET in out or "127.0.0.1:3000" in out)
+    return f":{PORT}" in out and (TARGET in out or f"127.0.0.1:{WEBUI_PORT}" in out)
 
 
 def webui_auth() -> bool | None:
@@ -101,17 +103,17 @@ def problems(st: dict, en: bool = False) -> list[str]:
                    "„HTTPS Certificates“ aktivieren")
     auth = webui_auth()
     if auth is None:
-        out.append("Open WebUI not reachable (localhost:3000) — ai-start" if en else
-                   "Open WebUI nicht erreichbar (localhost:3000) — ai-start")
+        out.append(f"Open WebUI not reachable (localhost:{WEBUI_PORT}) — ai-start" if en else
+                   f"Open WebUI nicht erreichbar (localhost:{WEBUI_PORT}) — ai-start")
     elif not auth:
         out.append("Open WebUI runs without login — set auth: \"True\" in charts/open-webui/values.yaml, then git commit + push"
                    if en else
                    "Open WebUI läuft ohne Anmeldung — in charts/open-webui/values.yaml auth: \"True\", dann git commit + push (ArgoCD rollt aus)")
     elif default_password_works():
-        out.append("Open WebUI still has the initial password (admin@localhost / admin) — change it at http://localhost:3000"
+        out.append(f"Open WebUI still has the initial password (admin@localhost / admin) — change it at {WEBUI}"
                    if en else
                    "Open WebUI hat noch das Startpasswort (admin@localhost / admin) — "
-                   "unter http://localhost:3000 → Einstellungen → Konto ändern")
+                   f"unter {WEBUI} → Einstellungen → Konto ändern")
     return out
 
 

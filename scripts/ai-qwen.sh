@@ -15,8 +15,8 @@ LOGS="$HOME/Library/Logs"
 read -r -a DAILY_CMD <<< "$(python3 "$SCRIPTS/gateway/config.py" cmd daily)" || exit 1
 export QWEN_CODER_IDLE_MIN="${QWEN_CODER_IDLE_MIN:-15}"
 
-for port in 8081 8082 8083 8084; do lsof -ti:"$port" | xargs kill 2>/dev/null; done
-sleep 2
+# A previous run is stopped first; anything else on these ports is reported and left alone (scripts/free_ports.py)
+python3 "$SCRIPTS/free_ports.py" daily coder gateway vision || exit 1
 
 python3 "$SCRIPTS/ai_gateway.py" > "$LOGS/ai-gateway.log" 2>&1 &
 GATEWAY_PID=$!

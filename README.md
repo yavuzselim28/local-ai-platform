@@ -87,12 +87,15 @@ local-ai-platform/          # cloned to ~/mac-setup
 │   │   ├── memory.py        #   memory via MemPalace: recall before, file after each answer
 │   │   └── server.py        #   HTTP gateway server (orchestration only)
 │   ├── ai_gateway.py        # Entry point for the gateway
+│   ├── free_ports.py        # stops a previous model server before a start, never another program on the port
+│   ├── cluster.sh           # sourced by the scripts: kubectl for the cluster of this checkout
+│   ├── quality-check.sh     # all tests, lint and Helm checks (pre-push hook and CI)
 │   ├── test_gateway.py      # Tests for routing rules and gateway (--live against the running stack)
 │   ├── ai_stats.py          # Request statistics from the gateway
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
 │   ├── start.sh             # Open WebUI + ingress port-forward (chat-local)
 │   ├── update-openwebui.sh  # Update Open WebUI (GitOps: commit + push → ArgoCD)
-│   └── git-hooks/pre-push   # tests + lint before every push
+│   └── git-hooks/pre-push   # quality-check.sh and a local review before every push
 ├── memory/                  # MemPalace: install.sh + LaunchAgent
 ├── ops/                     # Ops agents + launchd schedules
 ├── dotfiles/.zshrc          # Reference ~/.zshrc: old command names as aliases onto ai, completion

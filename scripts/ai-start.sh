@@ -3,7 +3,8 @@
 #   1. Daily model (:8081) + AI gateway (:8083) — load right away, in parallel to everything else (coder/vision on demand)
 #   2. Docker Desktop + Kubernetes (starts Docker if needed)
 #   3. Loopback alias 10.254.254.254 (so Open WebUI in the cluster reaches the models)
-#   4. Open WebUI → http://localhost:3000 (LoadBalancer service from the Helm chart, Docker Desktop binds it)
+#   4. Open WebUI → http://localhost:3000 (LoadBalancer service from the Helm chart, Docker Desktop binds it); cluster and
+#      port are those of this checkout (environment.json, scripts/settings.py), whatever kubectl context is active
 #   5. Memory (MemPalace, LaunchAgent local-ai-platform.mempalace) is running
 #   6. Web search (SearXNG in the cluster) is running; phone access (ai-remote) is only reported
 #   7. Finally one status line: operational (green) or degraded (yellow, listing what is down)
@@ -11,6 +12,7 @@
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(dirname "$SCRIPTS")"
+. "$SCRIPTS/cluster.sh"
 MEM_AGENT="gui/$(id -u)/local-ai-platform.mempalace"
 G="\033[32m"; Y="\033[33m"; R="\033[31m"; N="\033[0m"
 say() { echo -e "[ai-start] $*"; }
@@ -33,31 +35,31 @@ bring_up_cluster() {
   fi
 
   # Kubernetes
-  for _ in $(seq 1 60); do timeout 5 kubectl get --raw=/readyz >/dev/null 2>&1 && break; sleep 3; done
-  if ! timeout 5 kubectl get --raw=/readyz >/dev/null 2>&1; then
+  for _ in $(seq 1 60); do timeout 5 "${KUBECTL[@]}" get --raw=/readyz >/dev/null 2>&1 && break; sleep 3; done
+  if ! timeout 5 "${KUBECTL[@]}" get --raw=/readyz >/dev/null 2>&1; then
     say "${R}✗${N} Kubernetes not reachable"
     return 1
   fi
   say "${G}✓${N} Docker + Kubernetes ready"
 
-  # Open WebUI (LoadBalancer service open-webui-host → localhost:3000; the pod may still be starting)
-  for _ in $(seq 1 40); do curl -s -m 3 -o /dev/null http://localhost:3000 && break; sleep 3; done
-  if curl -s -m 3 -o /dev/null http://localhost:3000; then
-    say "${G}✓${N} Open WebUI → http://localhost:3000"
+  # Open WebUI (service open-webui-host → $WEBUI_URL; the pod may still be starting)
+  for _ in $(seq 1 40); do curl -s -m 3 -o /dev/null "$WEBUI_URL" && break; sleep 3; done
+  if curl -s -m 3 -o /dev/null "$WEBUI_URL"; then
+    say "${G}✓${N} Open WebUI → $WEBUI_URL"
   else
-    say "${Y}!${N} Open WebUI not reachable yet — kubectl -n ai get pods,svc"
+    say "${Y}!${N} Open WebUI not reachable yet — ${KUBECTL[*]} -n ai get pods,svc"
   fi
 
   # web search (SearXNG in the cluster, namespace search) — create it if missing
-  if ! kubectl -n search get deploy searxng >/dev/null 2>&1; then
-    kubectl apply -f "$REPO/k8s/searxng.yaml" >/dev/null 2>&1
-    kubectl -n search get secret searxng-secret >/dev/null 2>&1 ||
-      kubectl -n search create secret generic searxng-secret --from-literal=secret="$(openssl rand -hex 32)" >/dev/null
+  if ! "${KUBECTL[@]}" -n search get deploy searxng >/dev/null 2>&1; then
+    "${KUBECTL[@]}" apply -f "$REPO/k8s/searxng.yaml" >/dev/null 2>&1
+    "${KUBECTL[@]}" -n search get secret searxng-secret >/dev/null 2>&1 ||
+      "${KUBECTL[@]}" -n search create secret generic searxng-secret --from-literal=secret="$(openssl rand -hex 32)" >/dev/null
   fi
-  if kubectl -n search rollout status deploy/searxng --timeout=120s >/dev/null 2>&1; then
+  if "${KUBECTL[@]}" -n search rollout status deploy/searxng --timeout=120s >/dev/null 2>&1; then
     say "${G}✓${N} Web search (SearXNG) ready"
   else
-    say "${Y}!${N} Web search (SearXNG) not ready — kubectl -n search get pods"
+    say "${Y}!${N} Web search (SearXNG) not ready — ${KUBECTL[*]} -n search get pods"
   fi
 
   # phone access (Tailscale serve) — only report, don't switch anything on
@@ -85,13 +87,13 @@ ready_banner() {
   done
   [[ $health == *'"daily": true'* ]] || missing+=("model/gateway")
   [[ $health == *'"memory": true'* ]] || missing+=("memory")
-  curl -s -m 3 -o /dev/null http://localhost:3000 || missing+=("Open WebUI")
-  [ "$(kubectl -n search get deploy searxng -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" -ge 1 ] 2>/dev/null ||
+  curl -s -m 3 -o /dev/null "$WEBUI_URL" || missing+=("Open WebUI")
+  [ "$("${KUBECTL[@]}" -n search get deploy searxng -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" -ge 1 ] 2>/dev/null ||
     missing+=("web search")
   local line="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━" took=$(( $(date +%s) - start ))
   if [ ${#missing[@]} -eq 0 ]; then
     say "${G}${line}${N}"
-    say "${G}✓ Local AI Platform operational${N} (${took} s) — http://localhost:3000 · terminal: ai-chat"
+    say "${G}✓ Local AI Platform operational${N} (${took} s) — $WEBUI_URL · terminal: ai-chat"
     say "${G}${line}${N}"
   else
     local IFS=", "

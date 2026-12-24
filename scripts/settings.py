@@ -9,6 +9,7 @@ file it is "dev", the everyday one (docker-desktop, port 3000). Example for a se
 
   python3 scripts/settings.py kubectl         kubectl options for shell scripts, one per line
   python3 scripts/settings.py webui-service   service type for Open WebUI
+  python3 scripts/settings.py webui-port      port of Open WebUI on this Mac
   python3 scripts/settings.py daily-job       launchd name of the daily run (daily-at: its time, host: yes | no)
 """
 from __future__ import annotations
@@ -64,6 +65,8 @@ def load_environment(path: Path = ENVIRONMENT_FILE) -> Environment:
         raise SystemExit(f"{path}: updates must be one of {', '.join(CHANNELS)}; another context needs its own name")
     if not re.fullmatch(r"[a-z0-9-]+", env.name) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", env.daily_time):
         raise SystemExit(f"{path}: name may contain a-z, 0-9 and -, daily_at must be HH:MM")
+    if type(env.webui_port) is not int or not 0 < env.webui_port < 65536 or not env.context:
+        raise SystemExit(f"{path}: webui_port must be a port number, context must not be empty")
     return env
 
 
@@ -88,6 +91,7 @@ def set_updates(value: str) -> None:
 
 if __name__ == "__main__":
     what = {"kubectl": ENVIRONMENT.kubectl, "webui-service": [ENVIRONMENT.webui_service],
+            "webui-port": [str(ENVIRONMENT.webui_port)],
             "daily-job": [ENVIRONMENT.daily_job], "daily-at": [ENVIRONMENT.daily_time],
             "host": ["yes" if ENVIRONMENT.host else "no"]}
     if len(sys.argv) != 2 or sys.argv[1] not in what:
