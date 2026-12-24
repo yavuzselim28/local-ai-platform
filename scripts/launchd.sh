@@ -12,9 +12,10 @@ launchd_render() {   # TEMPLATE [NAME] → plist on stdout; NAME defaults to the
 }
 
 launchd_gone() {   # LABEL — bootout returns before the job is gone; still listed it would pass for the new one
-  local _
+  local _ rc
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    launchctl print "gui/$(id -u)/$1" >/dev/null 2>&1 || return 0
+    rc=0; launchctl print "gui/$(id -u)/$1" >/dev/null 2>&1 || rc=$?
+    [ "$rc" = 113 ] && return 0   # "could not find service"; any other error says nothing about the job
     sleep 1
   done
   return 1

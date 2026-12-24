@@ -48,7 +48,8 @@ strict spending cap. The CLI cannot enforce account billing settings. Subscripti
    `POLICY` in `ops/agents/quality.py` is part of every approval. After raising it, update the Prod checkout as well, its agent
    compares the number.
 3. Fix high or critical findings, commit and repeat. Missing tools, failed tests, timeouts, malformed JSON and
-   incomplete reviews block release. Local fallback output never grants approval. Medium and low findings are advisory.
+   incomplete reviews block release. If a reviewer is not available (e.g. usage limit), the run ends right away and names the
+   reason; local Qwen does not step in. Run the same command again later: parts without a blocking finding are kept. Medium and low findings are advisory.
 4. Push a new immutable `vX.Y.Z` tag pointing at the reviewed commit. The hook reuses an existing approval or
    checks the actual tag target. The Prod agent independently verifies the remote tag and approval before deployment.
    Old tags without the gate cannot be approved by this workflow. Installing the gate does not redeploy an existing tag.

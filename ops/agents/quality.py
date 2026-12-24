@@ -22,23 +22,28 @@ CRITICAL = ("ops/agents/", "ops/lib.py", "ops/ops.py", "scripts/git-hooks/", "sc
             "scripts/settings.py", "scripts/sops", "scripts/update", "secrets/", "argocd/", "charts/", "k8s/",
             "terraform/", ".github/", ".codex/", "setup-mac.sh", "versions.json",
             # choose the cluster, stop processes, decide what is checked
-            "scripts/cluster.sh", "scripts/free_ports.py", "scripts/start.sh", "scripts/ai-start.sh", "scripts/ai-qwen",
+            "scripts/cluster.sh", "scripts/free_ports.py", "scripts/start.sh", "scripts/ai-start.sh", "scripts/start_lock.sh",
+            "scripts/ai-qwen",
             "scripts/launchd.sh", "scripts/quality-", "ops/install-", "ops/launchd/")
 ROLE = ".codex/agents/quality-reviewer.toml"
 PUSH_REVIEW_S, LOCAL_REVIEW_S = 90, 1800     # the push waits for the local review only this long; by hand it may take its time
 # Runs in the target commit: its release agent has to refuse a release without approval, and to accept it with one
 GATE_PROBE = """import sys, unittest.mock as m
 sys.path.insert(0, 'ops')
-import pathlib, tempfile
+import json, pathlib, tempfile
 from agents import quality, release
 quality.STORE = pathlib.Path(tempfile.mkdtemp())
 if quality.approved('a' * 40):
     sys.exit('approved() accepts a commit without any record')
 sha, tag, calls = 'a' * 40, 'v9.9.9', []
+clean = dict(complete=True, summary='x', findings=[])
+def record(*reviewers):
+    quality.save(quality.STORE / 'approved' / (sha + '.json'), dict(sha=sha, policy=quality.POLICY, mode='release', checks=True,
+                 critical=True, reviews={r: clean for r in reviewers}))
 def git(*a, **k):
     return {'tag': (0, tag), 'rev-parse': (0, sha), 'ls-remote': (0, sha + '\\trefs/tags/' + tag),
             'show': (0, '{"open-webui": "1.0.0"}' if 'versions.json' in a[-1] else 'image: open-webui/open-webui:1.0.0')}.get(a[0], (0, ''))
-def run(approved):
+def run():
     calls.clear()
     agent = m.MagicMock(dry_run=False)
     agent.r.checks = []
@@ -46,15 +51,20 @@ def run(approved):
     agent.webui_rollout.return_value = '1'
     agent.pinned_components.side_effect = lambda *a: calls.append('components')
     agent.backup_webui_db.side_effect = lambda *a: calls.append('backup') or m.MagicMock()
-    fakes = dict(git=git, approved=lambda s: approved and s == sha, load_state=lambda n: {}, save_state=lambda *a: None,
+    fakes = dict(git=git, load_state=lambda n: {}, save_state=lambda *a: None,
                  log_change=lambda *a, **k: None, run=lambda *a, **k: (0, ''), argo_revision=lambda: 'old',
                  argo_app=lambda n: {'revision': 'b' * 40}, _image_tag=lambda *a: '1.0.0', apps_ready=lambda *a: True,
                  set_argo_revision=lambda r: calls.append(r) or (True, ''), http_json=lambda *a, **k: {})
     with m.patch.multiple(release, **fakes):
         release.ReleaseSync(agent).run()
     return list(calls)
-refused, accepted = run(False), run(True)
-sys.exit(f'without approval: {refused}, with approval: {accepted}' if refused or sha not in accepted else 0)
+refused = run()
+record('codex')
+partly = run()
+record('codex', 'claude')
+accepted = run()
+sys.exit(f'without approval: {refused}, one reviewer missing: {partly}, with approval: {accepted}'
+         if refused or partly or sha not in accepted else 0)
 """
 ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError, IndexError)
 
@@ -142,9 +152,12 @@ def gate_works(sha):
 
 
 def report(record):
+    print(json.dumps(record, ensure_ascii=False, indent=2))     # first: saving can fail, e.g. disk full
     save(STORE / "reports" / (record["sha"] + "-" + record["mode"] + ".json"), record)
     save(STORE / "latest.json", record)
-    print(json.dumps(record, ensure_ascii=False, indent=2))
+    if record.get("missing"):
+        print(f"Prüfer ausgefallen — {record.get('error')}. Erneut versuchen: ai quality --release (fertige Teile bleiben)"
+              if record["mode"] == "release" else f"Prüfer ausgefallen — {record.get('error')}")
     if record["mode"] == "release":
         print("Release freigegeben" if approved(record["sha"]) else "Release gesperrt")
 
@@ -177,11 +190,7 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
                 result = ask(name, content, **options)
             except ERRORS as exc:
                 if name != "local" and not provider:
-                    record["missing"] = name
-                    try:
-                        record["reviews"]["local"] = ask("local", content, **options)
-                    except ERRORS:
-                        record["local_unavailable"] = True
+                    record["missing"] = name       # local Qwen cannot replace it, so end here and say why
                 raise RuntimeError(f"{name}: {exc}") from exc
             record["reviews"][name] = result
             if not valid_review(result):

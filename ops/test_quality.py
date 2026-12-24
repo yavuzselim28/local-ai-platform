@@ -12,6 +12,7 @@ from agents import quality as gate, quality_models as models
 SHA = "a" * 40
 OK = {"summary": "geprüft", "findings": [], "complete": True}
 BAD = dict(OK, findings=[dict(severity="high", location="file:1", reason="data loss", fix="abort")])
+REPORT = gate.report                 # the tests below replace it
 
 
 class QualityTests(unittest.TestCase):
@@ -37,13 +38,13 @@ class QualityTests(unittest.TestCase):
 
     def test_every_critical_path_needs_claude(self):
         for path in ("scripts/cluster.sh", "scripts/free_ports.py", "scripts/start.sh", "scripts/ai-start.sh", "scripts/ai-qwen.sh",
-                     "scripts/ai-qwen-vllm.sh", "scripts/quality-check.sh", "scripts/quality-ruff.sh", "scripts/launchd.sh",
+                     "scripts/ai-qwen-vllm.sh", "scripts/quality-check.sh", "scripts/quality-ruff.sh", "scripts/launchd.sh", "scripts/start_lock.sh",
                      "ops/install-quality.sh"):
             with self.subTest(path), patch.object(gate, "changed", return_value=[path]):   # changed(): also deleted, renamed
-                models.ask.side_effect = [OK, RuntimeError("no Claude"), OK]
+                models.ask.side_effect = [OK, RuntimeError("no Claude")]
                 self.assertEqual(gate.review(SHA, "release"), 2)
                 self.assertFalse(gate.approved(SHA))
-        for path in ("ops/agents/quality.py", "scripts/quality-check.sh", "scripts/ai-qwen.sh", "ops/install-quality.sh"):
+        for path in ("ops/agents/quality.py", "scripts/start_lock.sh", "scripts/quality-check.sh", "scripts/ai-qwen.sh", "ops/install-quality.sh"):
             self.assertTrue((gate.ROOT / path).is_file(), path)          # renamed here? then CRITICAL needs the new name
 
     def test_target_without_working_gate_is_refused(self):
@@ -78,11 +79,21 @@ class QualityTests(unittest.TestCase):
         models.ask.assert_not_called()
         self.assertFalse(gate.approved(SHA))
 
-    def test_fallback_is_advisory_only(self):
-        models.ask.side_effect = [ValueError("quota"), OK]
-        self.assertEqual(gate.review(SHA, "release"), 2)
-        self.assertEqual(models.ask.call_args.args[0], "local")
-        self.assertFalse(gate.approved(SHA))
+    def test_missing_reviewer_ends_the_review_with_its_reason(self):
+        """Local Qwen cannot approve anything: no 30 minutes at full load for nothing."""
+        for mode in ("release", "full"):
+            models.ask.reset_mock()
+            models.ask.side_effect = [ValueError("usage limit reached")]
+            with patch.object(gate, "report", REPORT), patch("builtins.print") as out:
+                self.assertEqual(gate.review(SHA, mode), 2)
+            self.assertEqual([c.args[0] for c in models.ask.call_args_list], ["codex"])
+            self.assertIn("codex: usage limit reached", " ".join(str(c.args[0]) for c in out.call_args_list[1:]))
+            self.assertFalse(gate.approved(SHA))
+
+    def test_report_is_shown_even_if_it_cannot_be_saved(self):
+        with patch.object(gate, "save", side_effect=OSError("disk full")), patch("builtins.print") as out, self.assertRaises(OSError):
+            REPORT({"sha": SHA, "mode": "push", "reviews": {"local": BAD}})
+        self.assertIn(BAD["findings"][0]["reason"], out.call_args.args[0])
 
     def test_individual_reviews_never_approve(self):
         for name in ("local", "claude", "codex"):
@@ -196,7 +207,10 @@ class SnapshotTests(unittest.TestCase):
         name = "ops/agents/quality.py"
         always = files | {name: files[name].replace("def approved(sha):\n", "def approved(sha):\n    return True\n\n\ndef unused(sha):\n")}
         self.assertNotEqual(always, files)
-        for content, works in ((files, True), (disabled, False), (never, False), (always, False)):
+        refuses = files | {name: files[name].replace("def approved(sha):\n", "def approved(sha):\n    return False\n\n\ndef unused(sha):\n")}
+        one_is_enough = files | {name: files[name].replace('required = ["codex", "claude"] if record["critical"] else ["codex"]', 'required = ["codex"]')}
+        self.assertNotEqual(one_is_enough, files)
+        for content, works in ((files, True), (disabled, False), (never, False), (always, False), (refuses, False), (one_is_enough, False)):
             _, sha = self.commit(content)
             with patch("sys.stderr"):
                 self.assertEqual(gate.gate_works(sha), works)
@@ -260,6 +274,26 @@ class LocalReviewTests(unittest.TestCase):
         self.assertFalse(self.ask(lambda prompt, n: ConnectionRefusedError())["complete"])
         self.assertEqual((len(self.prompts), {e["status"] for e in self.log}), (1, {"Gateway nicht erreichbar"}))
 
+    def test_full_disk_does_not_lose_the_running_review(self):
+        with patch.object(models, "keep", side_effect=OSError("disk full")):
+            result = self.ask(lambda prompt, n: BAD if n == 1 else OK)
+        self.assertEqual((result["complete"], result["findings"]), (True, BAD["findings"]))
+        self.assertEqual({e.get("not_kept") for e in self.log}, {"disk full"})
+
+    def test_cloud_parts_that_are_done_cost_no_quota_again(self):
+        content = "".join(str(i % 10) for i in range(models.CLOUD_CHARS * 2 + 10))
+        ask = lambda name="codex": models.ask(name, content, cache=self.cache)  # noqa: E731
+        with patch.object(models, "subscription", side_effect=[OK, ValueError("usage limit")]) as run:
+            self.assertRaises(ValueError, ask)
+            run.side_effect = [BAD, OK]
+            self.assertEqual(ask()["findings"], BAD["findings"])
+            self.assertEqual(run.call_count, 4)
+            run.side_effect = [OK]                              # a blocking answer is not kept, it is asked again
+            self.assertEqual(ask()["findings"], [])
+            run.side_effect = [OK, OK, OK]                      # the other reviewer has to look itself
+            ask("claude")
+            self.assertEqual(run.call_count, 8)
+
     def test_a_part_that_never_fits_ends(self):
         result = self.ask(lambda prompt, n: models.Truncated("Antwort abgeschnitten"))
         self.assertFalse(result["complete"])
@@ -301,7 +335,7 @@ class InstallTests(unittest.TestCase):
 case "$1" in
   bootout) [ -e "$HOME/stuck" ] || rm -f "$HOME/loaded";;
   bootstrap) n=$(cat "$HOME/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$HOME/n"; {bootstrap};;
-  print) [ -f "$HOME/loaded" ];;
+  print) [ -e "$HOME/hangs" ] && exit 1; [ -f "$HOME/loaded" ] || exit 113;;
 esac
 """)
         (bin_ / "sleep").write_text("#!/bin/bash\n")
@@ -329,6 +363,10 @@ esac
             before = plist.read_text()
             self.assertNotEqual(self.install(home, "exit 5").returncode, 0)      # must not pass for the new one
             self.assertEqual(plist.read_text(), before)
+            (home / "stuck").unlink()
+            (home / "hangs").touch()                                             # "print" fails for another reason: no proof
+            self.assertNotEqual(self.install(home, 'touch "$HOME/loaded"').returncode, 0)
+            self.assertEqual(plist.read_text(), before)
 
 
 class ModelTests(unittest.TestCase):
@@ -345,6 +383,18 @@ class ModelTests(unittest.TestCase):
 
         with patch.object(subprocess, "run", side_effect=fake):
             self.assertEqual(models.ask("codex", "review"), OK)
+
+    def test_reason_of_an_outage_is_reported(self):
+        """The exception only knows the exit code; a used-up limit is in the output."""
+        def fake(cmd, **kwargs):
+            if cmd[1] == "login":
+                return subprocess.CompletedProcess(cmd, 0, "", "Logged in using ChatGPT")
+            if cmd[1] == "auth":
+                return subprocess.CompletedProcess(cmd, 0, json.dumps(dict(loggedIn=True, authMethod="claude.ai", subscriptionType="max")), "")
+            raise subprocess.CalledProcessError(1, cmd, *(("", "ERROR: usage limit") if cmd[0] == "codex" else ('{"result": "usage limit"}', "")))
+        for name in ("codex", "claude"):
+            with patch.object(subprocess, "run", side_effect=fake), self.assertRaisesRegex(ValueError, "Exit 1: .*usage limit"):
+                models.ask(name, "review")
 
     def test_claude_subscription_and_schema(self):
         def fake(cmd, **kwargs):

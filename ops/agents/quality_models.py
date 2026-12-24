@@ -131,6 +131,15 @@ def subscription(name, prompt):
             return subprocess.run(args, cwd=d, env=clean_env(), input=data, text=True, capture_output=True,
                                   timeout=timeout, check=True)
 
+        def review(args):
+            try:
+                return run(args, prompt, 900)
+            except subprocess.CalledProcessError as e:      # the reason (e.g. usage limit) is in the output, not in the exception
+                said = " ".join(((e.stderr or "").strip() or (e.stdout or "").strip()).split())
+                raise ValueError(f"Exit {e.returncode}: {said[-300:] or 'ohne Meldung'}") from None
+            except subprocess.TimeoutExpired:
+                raise ValueError("keine Antwort nach 15 min") from None
+
         schema = json.dumps(SCHEMA)
         if name == "codex":
             status = run(["codex", "login", "status"])
@@ -139,9 +148,9 @@ def subscription(name, prompt):
             path = Path(d) / "schema.json"
             path.write_text(schema)
             answer = Path(d) / "answer.json"
-            run(["codex", "exec", "--ephemeral", "--ignore-user-config", "--no-subagents", "--web-search", "disabled",
-                 "--sandbox", "read-only", "--skip-git-repo-check", "--output-schema", str(path),
-                 "--output-last-message", str(answer), "-"], prompt, 900)
+            review(["codex", "exec", "--ephemeral", "--ignore-user-config", "--no-subagents", "--web-search", "disabled",
+                    "--sandbox", "read-only", "--skip-git-repo-check", "--output-schema", str(path),
+                    "--output-last-message", str(answer), "-"])
             return json.loads(answer.read_text())
         if name != "claude":
             raise ValueError("Unbekannter Reviewer")
@@ -152,8 +161,8 @@ def subscription(name, prompt):
         if (not isinstance(status, dict) or status.get("loggedIn") is not True or status.get("authMethod") != "claude.ai"
                 or str(status.get("subscriptionType")).lower() not in ("pro", "max", "ultra")):
             raise ValueError("Claude-Abo nicht bestätigt. Bitte mit claude auth login anmelden.")
-        reply = run(["claude", "-p", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-                     "--no-session-persistence", "--output-format", "json", "--json-schema", schema], prompt, 900)
+        reply = review(["claude", "-p", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+                        "--no-session-persistence", "--output-format", "json", "--json-schema", schema])
         envelope = json.loads(reply.stdout)
         if not isinstance(envelope, dict) or envelope.get("is_error") or envelope.get("subtype") != "success":
             raise ValueError("Claude konnte das Review nicht abschließen")
@@ -179,6 +188,32 @@ def keep(file, value):
     os.replace(out.name, file)
 
 
+def try_keep(file, value):
+    """keep(), but a full disk must not throw away the review that is running. Returns what to note in the log."""
+    try:
+        keep(file, value)
+        return {}
+    except OSError as e:
+        return {"not_kept": str(e)[:120]}
+
+
+def ask_cloud(name, prompt, content, cache):
+    """Part by part. Parts without a blocking finding are kept: after an outage only the open ones cost quota again."""
+    reports = []
+    for pos in range(0, len(content), CLOUD_CHARS):
+        text = prompt + content[max(0, pos - 1200):pos + CLOUD_CHARS]
+        file = cache / (hashlib.sha256((name + "\0" + text).encode()).hexdigest() + ".json") if cache else None
+        report = cached(file) if file else None
+        if report is None or report == TOO_LONG:
+            report = validate(subscription(name, text))
+            if file and report["complete"] and not any(f["severity"] in ("critical", "high") for f in report["findings"]):
+                try_keep(file, report)
+        reports.append(report)
+    return {"complete": bool(reports) and all(r["complete"] for r in reports),
+            "summary": "\n".join(r["summary"] for r in reports),
+            "findings": [f for r in reports for f in r["findings"]]}
+
+
 def ask_local(prompt, content, seconds, cache, log):
     """Part by part. What is done counts and is kept, also across calls; what is not makes the review incomplete."""
     deadline = time.monotonic() + seconds
@@ -202,7 +237,7 @@ def ask_local(prompt, content, seconds, cache, log):
             log.append({**entry, "status": str(e), "seconds": round(time.monotonic() - start, 1)})
             if len(text) >= 2 * LOCAL_MIN_CHARS:
                 if file:
-                    keep(file, TOO_LONG)
+                    log[-1].update(try_keep(file, TOO_LONG))
                 queue[:0] = [(f"{where} › {w}" if w != where else where, t) for w, t in split(text, len(text) // 2 + 200)]
             else:
                 reports.append(None)
@@ -217,7 +252,7 @@ def ask_local(prompt, content, seconds, cache, log):
         log.append({**entry, "status": "geprüft", "seconds": round(time.monotonic() - start, 1)})
         reports.append(result)
         if file and result["complete"]:
-            keep(file, result)
+            log[-1].update(try_keep(file, result))
     done, findings = [r for r in reports if r], []
     for finding in (f for r in done for f in r["findings"]):
         if finding not in findings:
@@ -241,8 +276,4 @@ def ask(name, content, role=None, seconds=90, cache=None, parts=None):
     if name == "local":
         prompt += "Report at most 5 findings, the most serious first, each field at most two sentences.\n"
         return ask_local(prompt, content, seconds, cache, parts if parts is not None else [])
-    reports = [validate(subscription(name, prompt + content[max(0, pos - 1200):pos + CLOUD_CHARS]))
-               for pos in range(0, len(content), CLOUD_CHARS)]
-    return {"complete": bool(reports) and all(r["complete"] for r in reports),
-            "summary": "\n".join(r["summary"] for r in reports),
-            "findings": [f for r in reports for f in r["findings"]]}
+    return ask_cloud(name, prompt, content, cache)
