@@ -172,6 +172,9 @@ class TestThinkBudget(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as ctx:
                 self.chat("qwen-vision", img_msg()["content"])
             ctx.exception.close()
+        end = time.time() + 5       # the client has its answer a moment before the request is over
+        while app.vision._active and time.time() < end:
+            time.sleep(0.01)
         self.assertEqual((ctx.exception.code, app.vision._active), (503, 0))
 
     def test_coder_that_may_not_be_used_gets_no_request(self):
