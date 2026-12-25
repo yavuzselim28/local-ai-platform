@@ -62,6 +62,19 @@ strict spending cap. The CLI cannot enforce account billing settings. Subscripti
    checks the actual tag target. The Prod agent independently verifies the remote tag and approval before deployment.
    Old tags without the gate cannot be approved by this workflow. Installing the gate does not redeploy an existing tag.
 
+## Known risks
+
+Findings of Codex and Claude also go into one list for all checkouts of this Mac (`risks.json` next to the reports). It never blocks.
+
+- `ai quality --risks` shows what is open and what was accepted, when, at which commit and why.
+- `ai quality --decide` goes through the open ones: accept with a reason, mark as fixed, or leave for later. It needs a terminal.
+  `ai quality --fixed 3 5` marks entries as fixed at HEAD. What `ai quality --accept` accepted is entered as well.
+- An acceptance has to be looked at again after 30 days, or as soon as one of the files it names has changed.
+  A more severe finding about the same defect, or one found again after it was fixed, opens the entry again.
+- The daily run only reminds: number of open risks and of those to look at again.
+- The same defect found twice is one entry if file, function and enough words of the reason match. In doubt there are two entries, so
+  that a new defect cannot vanish behind an old decision.
+
 ## Data handling
 
 Codex and Claude receive tracked text or diffs through their CLIs in temporary working directories.

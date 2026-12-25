@@ -125,10 +125,10 @@ class TestK8sUpdates(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "x.yaml"
             f.write_text(good)
-            for rc, out, ok in ((0, "Namespace|x|\nDeployment|c|side:1 r/c:v1.12.7@sha256:0", True), (1, "", False), (0, "Deployment|other|r/c:v1.12.7", False),
+            for rc, out, ok in ((0, "Namespace|x|\nDeployment|c|r/c:v1.12.7@sha256:0", True), (0, "Deployment|c|", False), (1, "", False), (0, "Deployment|other|r/c:v1.12.7", False),
                                 (0, "Deployment|c|r/c:v1.12.70", False), (0, "Deployment|c|r/c:v1.15.1\nDeployment|d|r/c:v1.12.7", False)):
                 with self.subTest(out=out), mock.patch.object(patch, "run", lambda *a, rc=rc, out=out, **k: (rc, out)):
-                    self.assertIs(patch.usable(f, "c", "v1.12.7"), ok)
+                    self.assertIs(patch.usable(f, "c", "main", "v1.12.7"), ok)
 
     def test_a_stack_that_stays_is_a_warning_after_all_components(self):
         done = []

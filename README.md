@@ -318,6 +318,7 @@ Run `ai quality` for a local Qwen review of the latest commit, `ai quality --ful
 tracked source files, and `ai quality --status` for the latest report and current HEAD approval.
 `ai quality --release` runs offline checks and required subscription reviews on a clean commit. `ai quality --accept` records why a
 critical finding is a tolerable risk. High findings are listed but do not block.
+`ai quality --risks` lists what is still open and what was accepted, `ai quality --decide` goes through it.
 Pushing a new `vX.Y.Z` tag runs the same gate automatically. See the [quality runbook](docs/runbooks/quality.md)
 for login, exclusions, weekly scheduling and the shared approval directory.
 

@@ -13,6 +13,7 @@ import shutil
 from lib import (ARGO_APPS, WEBUI_APP, WEBUI_NS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, ENVIRONMENT, OK, WEBUI_URL, WARN, REPO_DIR, Result, Update, argo_app, docker_desktop_update, http_json,
                  http_status, load_state, run, save_state, version_kind)
 from i18n import tr  # noqa: E402
+from agents import quality, risks  # noqa: E402
 
 DISK_WARN_GB, DISK_FAIL_GB = 50, 15
 SWAP_WARN_GB = 4
@@ -300,6 +301,19 @@ def check_secrets(r: Result) -> None:
     check_rotation_ready(r)
 
 
+def check_risks(r: Result) -> None:
+    """Only a reminder: known risks never block anything."""
+    items = risks.load(quality.STORE)
+    if not items or not ENVIRONMENT.host:       # one list for the whole Mac, so one reminder
+        return
+    todo = risks.to_decide(items, quality.git)
+    again = sum(bool(why) for _item, why in todo)
+    if not todo:
+        return r.add("Repo", tr("Known risks"), OK, tr("all decided"))
+    r.add("Repo", tr("Known risks"), INFO, tr("{open} open, {again} accepted ones to look at again: ai quality --risks",
+                                              open=len(todo) - again, again=again))
+
+
 def run_health(with_updates: bool = True) -> Result:
     r = Result(agent="health")
     k8s_ok = bool(_guarded(r, "Kubernetes", check_docker_k8s))
@@ -312,6 +326,7 @@ def run_health(with_updates: bool = True) -> Result:
     _guarded(r, "Secrets", check_secrets)
     _guarded(r, tr("Schedule"), check_watch)
     _guarded(r, "Repo", check_repo)
+    _guarded(r, tr("Known risks"), check_risks)
     if with_updates:
         _guarded(r, "Updates", check_updates, k8s_ok)
     return r

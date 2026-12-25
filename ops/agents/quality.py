@@ -16,6 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from i18n import tr  # noqa: E402
+sys.path.insert(0, str(ROOT / "ops"))
+from agents import risks  # noqa: E402
 STORE = Path.home() / "Library/Application Support/local-ai-platform/quality"
 POLICY = 2          # part of every approval: raise it when the rules get stricter, then older approvals no longer count
 # v1.5.0, already in operation: the release review starts here if nothing newer is approved. The commit, not the tag: a tag can be moved.
@@ -181,6 +183,10 @@ def report(record):
     print(json.dumps(record, ensure_ascii=False, indent=2))     # first: saving can fail, e.g. disk full
     save(STORE / "reports" / (record["sha"] + "-" + record["mode"] + ".json"), record)
     save(STORE / "latest.json", record)
+    try:
+        risks.record(STORE, record)
+    except ERRORS as exc:           # a list to look things up in, never a reason to stop
+        print(tr("The list of risks could not be updated: {error}", error=exc), file=sys.stderr)
     if record.get("missing"):
         print(tr("Reviewer failed — {error}. Try again: ai quality --release (finished parts are kept)",
                  error=record.get('error'))
@@ -237,6 +243,10 @@ def accept(sha):
     record.pop("blocked", None)
     record.update(accepted=accepted, accepted_at=int(time.time()))
     save(STORE / "approved" / (sha + ".json"), record)
+    try:
+        risks.accept(STORE, sha, [(name, f, a["reason"]) for (name, f), a in zip(findings, accepted)])  # noqa: B905 — same length
+    except ERRORS as exc:
+        print(tr("The list of risks could not be updated: {error}", error=exc), file=sys.stderr)
     print(tr("Release approved") if approved(sha) else tr("Release blocked"))
     return 0 if approved(sha) else 1
 
@@ -329,15 +339,16 @@ def build_parser():
     for name in ("local", "codex", "claude"):
         provider.add_argument("--" + name, dest="provider", action="store_const", const=name)
     mode = p.add_mutually_exclusive_group()
-    for name in ("full", "release", "accept", "status", "watch"):
+    for name in ("full", "release", "accept", "status", "watch", "risks", "decide"):
         mode.add_argument("--" + name, action="store_true")
+    mode.add_argument("--fixed", nargs="+", type=lambda n: int(n.lstrip("Rr")), metavar="NUMBER")
     mode.add_argument("--pre-push", action="store_true", help=argparse.SUPPRESS)
     return p
 
 
 def main(args=None):
     a = build_parser().parse_args(args)
-    if a.provider and (a.release or a.accept or a.status or a.watch or a.pre_push):
+    if a.provider and (a.release or a.accept or a.status or a.watch or a.risks or a.decide or a.fixed or a.pre_push):
         raise ValueError(tr("A reviewer can only be chosen for single reviews"))
     from agents import quality_watch
     if a.watch:
@@ -347,6 +358,14 @@ def main(args=None):
         print(f"HEAD {sha} · {tr('approved') if approved(sha) else tr('not approved')}")
         latest = STORE / "latest.json"
         print(latest.read_text() if latest.is_file() else tr("No review yet."))
+        return 0
+    if a.risks:
+        risks.show(STORE, git)
+        return 0
+    if a.decide:
+        return risks.decide(STORE, sha, git)
+    if a.fixed:
+        risks.fixed(STORE, a.fixed, sha)
         return 0
     if a.release and git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError(tr("Uncommitted changes. Only a clean commit can be approved."))

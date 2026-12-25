@@ -28,9 +28,9 @@ def _delete_ingress_admission_jobs() -> None:   # jobs are immutable → delete 
 # Kubernetes components installed from upstream manifests (no Helm): update = new manifest
 # apply, rollback = reapply the old manifest.
 K8S = {
-    "ArgoCD": {"ns": "argocd", "deploy": "argocd-server", "manifest": ARGOCD_MANIFEST,
+    "ArgoCD": {"ns": "argocd", "deploy": "argocd-server", "container": "argocd-server", "manifest": ARGOCD_MANIFEST,
                "repo": "argoproj/argo-cd", "tag_prefix": "", "prepare": None},
-    "ingress-nginx": {"ns": "ingress-nginx", "deploy": "ingress-nginx-controller", "manifest": INGRESS_MANIFEST,
+    "ingress-nginx": {"ns": "ingress-nginx", "deploy": "ingress-nginx-controller", "container": "controller", "manifest": INGRESS_MANIFEST,
                       "repo": "kubernetes/ingress-nginx", "tag_prefix": "controller-",
                       "prepare": _delete_ingress_admission_jobs},
 }
@@ -68,12 +68,12 @@ def download(url: str, dest: Path) -> bool:
     return rc == 0 and dest.is_file() and dest.stat().st_size > 0
 
 
-def usable(manifest: Path, deploy: str, version: str) -> bool:
+def usable(manifest: Path, deploy: str, container: str, version: str) -> bool:
     """Is it really the manifest of this version, complete and readable? An error page is a successful download too."""
     rc, out = run(["kubectl", "create", "--dry-run=client", "--validate=false", "-f", str(manifest), "-o",
-                   'jsonpath={.kind}|{.metadata.name}|{.spec.template.spec.containers[*].image}{"\\n"}'], timeout=120, stderr=False)
+                   f'jsonpath={{.kind}}|{{.metadata.name}}|{{.spec.template.spec.containers[?(@.name=="{container}")].image}}{{"\\n"}}'], timeout=120, stderr=False)
     found = [line.split("|")[2].split() for line in out.splitlines() if line.startswith(f"Deployment|{deploy}|")]
-    return rc == 0 and len(found) == 1 and any(image.split("@")[0].endswith(f":{version}") for image in found[0])
+    return rc == 0 and len(found) == 1 and [i.split("@")[0].rsplit(":", 1)[-1] for i in found[0]] == [version]
 
 
 class Kubernetes(Component):
@@ -155,7 +155,7 @@ class Kubernetes(Component):
         Both are downloaded before the first change: the way back must not depend on the network. None: nothing changed."""
         with tempfile.TemporaryDirectory() as d:
             files = {v: Path(d) / f"{n}.yaml" for n, v in enumerate((current, target))}
-            missing = [v for v, f in files.items() if not (download(K8S[name]["manifest"].format(v=v), f) and usable(f, K8S[name]["deploy"], v))]
+            missing = [v for v, f in files.items() if not (download(K8S[name]["manifest"].format(v=v), f) and usable(f, K8S[name]["deploy"], K8S[name]["container"], v))]
             if missing:
                 self.r.add(name, "Update", WARN, tr("{current} → {target} not started: manifest of {missing} not available or not usable",
                                                     current=current, target=target, missing=", ".join(missing)))
