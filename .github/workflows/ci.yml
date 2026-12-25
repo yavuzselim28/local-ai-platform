@@ -3,8 +3,13 @@ name: CI
 
 on:
   push:
+    branches: [main]      # a release tag is on a commit of main: it would only run a second time
   pull_request:
   workflow_dispatch:
+
+concurrency:                # macOS runners are scarce: only the newest commit waits for one
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
