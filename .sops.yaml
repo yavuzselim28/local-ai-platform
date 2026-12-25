@@ -1,6 +1,6 @@
 # SOPS: which keys encrypt which files. Only values under data/stringData are encrypted, names stay readable.
 # 7ACC…C939 = personal key "yavuz-personal (…)" with passphrase: editing on the Mac (sops asks for the passphrase).
-# 7F63…28AD = key "argocd-sops (…)" without passphrase: only the ArgoCD repo server (secret argocd/sops-gpg) and the
+# 6D78…1A23 = key "argocd-sops (…)" without passphrase: only the ArgoCD repo server (secret argocd/sops-gpg) and the
 #             password manager hold its private part, not the Mac's keyring (scripts/sops-setup.sh).
 # 9AF0…D41D = key "argocd-sops (prod)", the same for the second cluster (ops/README.md, several clusters).
 # The gateway key is the one secret both clusters need: they use the same gateway on the Mac. Hence a rule for exactly this
@@ -11,5 +11,5 @@ creation_rules:
     encrypted_regex: ^(data|stringData)$
     pgp: >-
       7ACCF525CC1E8B70B79BCBBB48B58109AA5DC939,
-      7F632EE196114AB90B12AA41B0C5A22BFF4B28AD,
+      6D789241A64F6DE07F888327C7BCEA17FFCD1A23,
       9AF05998614AFEE61AE3BF671E802D258C9CD41D
