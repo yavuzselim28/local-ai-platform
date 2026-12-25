@@ -3,7 +3,6 @@
 One message gives at most one answer of each. An answer never causes another one, so nothing runs up a bill on its own. Both use
 the subscriptions, see a copy of the committed files and nothing else, and cannot change anything."""
 import contextlib
-import io
 import json
 import os
 import shutil
@@ -39,11 +38,7 @@ The conversation as JSON, oldest message first:
 """
 
 
-def git(*args):
-    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, timeout=8, check=True).stdout
-
-
-def prompt_for(agent, messages, commit="HEAD"):
+def prompt_for(agent, messages, commits=""):
     kept, size = [], 0
     for m in reversed(messages):
         size += len(m["text"])
@@ -52,7 +47,7 @@ def prompt_for(agent, messages, commit="HEAD"):
         kept.insert(0, {k: m[k] for k in ("author", "kind", "text")})
     names = {"claude": "Claude", "codex": "Codex"}
     return PROMPT.format(me=names[agent], other=names[next(a for a in AGENTS if a != agent)],
-                         commits=git("log", "-15", "--format=%h %s", commit).decode(errors="replace").strip(),
+                         commits=commits.strip(),
                          messages=json.dumps(kept, ensure_ascii=False))
 
 
@@ -87,6 +82,7 @@ class Answers:
         self.lock = threading.Lock()
         self.waiting = {a: {} for a in AGENTS}      # topic: the message to answer. A newer one takes its place, one answer is enough
         self.busy, self.failed, self.running, self.threads = {}, {}, {}, {}
+        self.informed, self.own, self.over = set(), set(), set()   # who was sent which topic; IDs of its answers; topics that were closed
         self.closed = False
 
     def ask(self, topic, message, agents):
@@ -111,7 +107,21 @@ class Answers:
     def state(self, topic):
         with self.lock:
             return {"answering": [a for a in AGENTS if self.busy.get(a) == topic or topic in self.waiting[a]],
+                    "informed": [a for a in AGENTS if (a, topic) in self.informed],
                     "failed": [[a, why] for (a, where), why in self.failed.items() if where == topic]}
+
+    def cancel(self, topic):
+        """The topic was closed: an answer to it could not be written any more."""
+        with self.lock:
+            self.over.add(topic)
+            running = [proc for a, proc in self.running.items() if self.busy.get(a) == topic]
+            for agent in AGENTS:
+                self.waiting[agent].pop(topic, None)
+        for proc in running:
+            end(proc)
+
+    def stopped(self, agent):
+        return self.closed or self.busy.get(agent) in self.over
 
     def work(self, agent):
         while True:
@@ -140,17 +150,32 @@ class Answers:
         with tempfile.TemporaryDirectory() as d:
             folder, answer = Path(d).resolve() / "project", Path(d).resolve() / "answer.txt"
             folder.mkdir()
-            commit = git("rev-parse", "HEAD").decode().strip()          # somebody may commit meanwhile
-            with tarfile.open(fileobj=io.BytesIO(git("archive", "--format=tar", commit))) as tar:
-                tar.extractall(folder, filter="data")
+
             def check(args):
                 done = self.run(agent, args, "", folder, 20)
                 done.check_returncode()
                 return done
+
+            def git(*args):
+                return check(["git", "-C", str(ROOT), *args]).stdout.strip()
+
+            def member(info, path):
+                if self.stopped(agent):
+                    raise ValueError(tr("no answer"))
+                return tarfile.data_filter(info, path)
+            commit, archive = git("rev-parse", "HEAD"), Path(d).resolve() / "project.tar"      # somebody may commit meanwhile
+            git("archive", "--format=tar", "-o", str(archive), commit)
+            with tarfile.open(archive) as tar:
+                tar.extractall(folder, filter=member)
+            archive.unlink()
+            commits = git("log", "-15", "--format=%h %s", commit)
             signed_in(agent, check)
-            # what it said itself meanwhile belongs to it, otherwise it would answer the earlier question again
-            history = [m for m in view["messages"] if m["id"] <= message or m["author"] == agent]
-            done = self.run(agent, command(agent, answer), prompt_for(agent, sorted(history, key=lambda m: m["id"] == message), commit), folder, ANSWER_S)
+            # its answers from here that came meanwhile belong to it, otherwise it would answer the earlier question again
+            history = [m for m in view["messages"] if m["id"] <= message or m["id"] in self.own and m["author"] == agent]
+            prompt = prompt_for(agent, sorted(history, key=lambda m: m["id"] == message), commits)
+            with self.lock:
+                self.informed.add((agent, topic))
+            done = self.run(agent, command(agent, answer), prompt, folder, ANSWER_S)
             if done.returncode:
                 raise ValueError(f"Exit {done.returncode}: " + ((done.stderr.strip() or done.stdout.strip())[-250:] or tr("no message")))
             if agent == "claude":
@@ -163,11 +188,11 @@ class Answers:
         text = printable(text if isinstance(text, str) else "")
         if not text:
             raise ValueError(tr("no answer"))
-        self.room().post(topic, text, agent)
+        self.own.add(self.room().post(topic, text, agent))
 
     def run(self, agent, args, prompt, folder, seconds):
         with self.lock:
-            if self.closed:
+            if self.stopped(agent):
                 raise ValueError(tr("no answer"))
             proc = subprocess.Popen(args, cwd=folder, env=clean_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, errors="replace", start_new_session=True)

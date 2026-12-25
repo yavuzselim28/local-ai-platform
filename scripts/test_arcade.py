@@ -67,7 +67,7 @@ class TestArcade(unittest.TestCase):
 
     def test_meeting_is_shown(self):
         with tempfile.TemporaryDirectory() as d, patch.object(arcade, "room_file", lambda: Path(d) / "room.sqlite"):
-            self.assertEqual(arcade.meeting(), {"id": 0, "open": False, "topics": 0, "messages": [], "answering": [], "failed": []})
+            self.assertEqual(arcade.meeting(), {"id": 0, "open": False, "topics": 0, "messages": [], "answering": [], "informed": [], "failed": []})
             self.assertFalse(arcade.room_file().exists())
             room = arcade.Room(arcade.room_file())
             topic = room.start("one")
@@ -103,18 +103,21 @@ class TestArcade(unittest.TestCase):
                     code, reply = post(bad)
                     self.assertEqual((code, bool(json.loads(reply)["error"])), (409, True))
             self.assertEqual([m[3] for m in arcade.meeting()["messages"]], ["one", "two"])
-            self.assertEqual(post({"action": "stop", "topic": 1})[0], 200)
+            with patch.object(arcade.answers, "cancel") as cancel:
+                self.assertEqual(post({"action": "stop", "topic": 1})[0], 200)
+            cancel.assert_called_once_with(1)
             self.assertFalse(arcade.meeting()["open"])
 
     def test_nobody_keeps_a_connection_by_sending_slowly(self):
         with self.running() as port, patch.object(arcade, "REQUEST_S", 0.5), contextlib.closing(socket.create_connection(("127.0.0.1", port), timeout=5)) as conn:
-            conn.sendall(b"POST /meeting HTTP/1.1\r\nContent-Length: 9999\r\n\r\n")
+            arcade.Handler.token = "good"
+            conn.sendall(f"POST /meeting HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nX-Arcade-Token: good\r\nContent-Length: 9999\r\n\r\n".encode())
             start = time.monotonic()
             with self.assertRaises(OSError):
                 while time.monotonic() - start < 5:
                     conn.sendall(b"x")
                     time.sleep(0.05)
-            self.assertLess(time.monotonic() - start, 5)
+            self.assertTrue(0.4 < time.monotonic() - start < 5)
 
     def test_who_answers(self):
         asked = []          # the room is the temporary one of setUp

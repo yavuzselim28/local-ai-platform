@@ -43,8 +43,10 @@ if [ "$(limits)" = "$DEFAULT" ]; then
   if [ "$(limits)" = "$DEFAULT" ]; then
     echo "⚠️  The limits of kindnet could not be raised (500m CPU, 200Mi), it runs as before" >&2
   elif ! rolled_out; then
-    # not "rollout undo", and only from our own values: nobody else's change is taken back
-    { [ "$(limits)" = "$RAISED" ] && kindnet set resources daemonset/kindnet -c kindnet-cni --limits=cpu=100m,memory=50Mi && rolled_out; } ||
+    # not "rollout undo", and in one step only from our own values: nobody else's change is taken back
+    AT=/spec/template/spec/containers/0
+    { kindnet patch daemonset kindnet --type=json -p "[{\"op\":\"test\",\"path\":\"$AT/name\",\"value\":\"kindnet-cni\"},\
+{\"op\":\"test\",\"path\":\"$AT/resources/limits\",\"value\":$RAISED},{\"op\":\"replace\",\"path\":\"$AT/resources/limits\",\"value\":$DEFAULT}]" && rolled_out; } ||
       { echo "✗ The network (kindnet) does not come up again, ArgoCD was not changed. See: ${KUBECTL[*]} -n kube-system get pods" >&2; exit 1; }
     echo "⚠️  kindnet did not start with higher limits and has its old ones again" >&2
   fi

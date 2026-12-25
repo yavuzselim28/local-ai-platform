@@ -61,12 +61,12 @@ class TestAnswers(unittest.TestCase):
         topic = self.room.start("What does {this} do?")
         self.ask(topic, ["claude", "codex"])
         self.assertEqual(self.answers.state(topic)["answering"], ["claude", "codex"])
-        self.assertEqual(self.answers.state(topic + 1), {"answering": [], "failed": []})
+        self.assertEqual(self.answers.state(topic + 1), {"answering": [], "informed": [], "failed": []})
         wait(self.idle)
         self.assertEqual(sorted(self.said()), [("claude", "I am Claude"), ("codex", "I am Codex"), ("user", "What does {this} do?")])
         time.sleep(0.2)
         self.assertEqual((self.calls("claude"), self.calls("codex")), (1, 1), "an answer must not cause another one")
-        self.assertEqual(self.answers.state(topic), {"answering": [], "failed": []})
+        self.assertEqual(self.answers.state(topic), {"answering": [], "informed": ["claude", "codex"], "failed": []})
         self.assertIn("What does {this} do?", (self.dir / "codex.prompt").read_text())
         folder = Path((self.dir / "claude.calls").read_text().strip())
         self.assertFalse(folder.exists(), "the copy of the project is gone")
@@ -108,8 +108,11 @@ class TestAnswers(unittest.TestCase):
             wait(self.idle)
             self.assertIn("claude", dict(self.answers.state(topic)["failed"]), reply)
         with patch.object(meeting_answers, "signed_in", side_effect=FileNotFoundError("codex")):
-            self.ask(topic, ["codex"])
+            other = self.room.start("two")
+            self.ask(other, ["codex"])
             wait(self.idle)
+            self.assertEqual(self.answers.state(other)["informed"], [], "it was not sent anything")
+            self.room.stop(other)
         self.assertEqual(self.said(), [("user", "one")])
         self.script("codex", "pathlib.Path(sys.argv[2]).write_text('back')")
         self.ask(topic, ["codex"])
@@ -125,11 +128,13 @@ class TestAnswers(unittest.TestCase):
         second = self.room.start("two")
         self.ask(second, ["codex", "codex"])            # waits
         self.room.post(second, "for nobody")
+        self.room.post(second, "from a session", "codex")
         (self.dir / "go").touch()
         wait(self.idle)
         prompt = (self.dir / "codex.prompt").read_text()
         self.assertIn('"two"', prompt)
         self.assertNotIn("for nobody", prompt)
+        self.assertNotIn("from a session", prompt)
         self.assertEqual(self.calls("codex"), 2)
 
     def test_failures_belong_to_their_topic(self):
@@ -150,7 +155,7 @@ class TestAnswers(unittest.TestCase):
         self.assertEqual(len(self.answers.state(topic)["failed"]), 1)
         with patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")):
             self.ask(topic, ["codex"])
-        self.assertEqual(self.answers.state(topic), {"answering": [], "failed": [["codex", "no thread"]]})
+        self.assertEqual(self.answers.state(topic), {"answering": [], "informed": [], "failed": [["codex", "no thread"]]})
         self.ask(topic, ["codex"])
         wait(self.idle)
         self.assertEqual(self.said()[-1], ("codex", "I am Codex"))
@@ -161,6 +166,38 @@ class TestAnswers(unittest.TestCase):
         self.ask(topic, ["codex"])
         wait(self.idle)
         self.assertEqual(self.calls("codex"), 0)
+
+    def test_closing_a_topic_ends_its_answers_only(self):
+        self.script("codex", "time.sleep(0 if 'second' in prompt else 60)\npathlib.Path(sys.argv[2]).write_text('done')")
+        first, second = self.room.start("first"), self.room.start("second")
+        self.ask(first, ["codex"])
+        wait(lambda: self.calls("codex") == 1)
+        self.ask(second, ["codex"])
+        self.room.stop(first)
+        self.answers.cancel(first)
+        wait(self.idle)
+        self.assertEqual(self.said(), [("user", "second"), ("codex", "done")])
+        self.answers.cancel(second)
+        self.ask(second, ["codex"])
+        wait(self.idle)
+        self.assertEqual(self.calls("codex"), 2, "over before it began")
+
+    def test_end_while_the_project_is_copied(self):
+        begun, go = threading.Event(), threading.Event()
+        extract = meeting_answers.tarfile.data_filter
+
+        def slow(info, path):
+            begun.set()
+            go.wait(10)
+            return extract(info, path)
+        topic = self.room.start("one")
+        with patch.object(meeting_answers.tarfile, "data_filter", slow), patch.object(meeting_answers.tempfile, "tempdir", str(self.dir)):
+            before = set(self.dir.iterdir())
+            self.ask(topic, ["codex"])
+            self.assertTrue(begun.wait(15))
+            threading.Timer(0.3, go.set).start()
+            self.answers.close()
+            self.assertEqual((self.idle(), {p for p in self.dir.iterdir() if p.is_dir()} - before, self.calls("codex")), (True, set(), 0))
 
     def test_end_of_the_dashboard_ends_everything(self):
         self.script("codex", "p = subprocess.Popen(['sleep', '60'])\n(here / 'child').write_text(str(p.pid))\ntime.sleep(60)")

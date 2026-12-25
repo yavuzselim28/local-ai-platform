@@ -37,7 +37,7 @@ minute, and see the conversation so far.
   files they look up.
 - They read a temporary copy of the last commit. Uncommitted work, your home folder and the running services stay out of reach, and
   they cannot change anything. For work on the project use a normal session.
-- An answer may take five minutes. The end of the dashboard also ends the answers that are still being written.
+- An answer may take five minutes. The end of the dashboard ends the answers that are still being written, closing a topic on the page those to it.
 
 ## Interactive clients
 

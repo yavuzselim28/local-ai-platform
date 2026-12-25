@@ -235,6 +235,7 @@ def write_meeting(data):
         answers.ask(topic, room.post(topic, data.get("text")), agents)
     elif action == "stop" and type(topic) is int and 0 <= topic < 2**63:
         room.stop(topic)
+        answers.cancel(topic)
     else:
         raise ValueError(tr("Invalid meeting message."))
 
