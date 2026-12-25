@@ -356,3 +356,5 @@ Yavuz — Cloud Platform Engineer
 ## License
 
 © 2026 Yavuz Selim Topcu. [All rights reserved.](LICENSE)
+
+Software and models of others keep their own licenses: [docs/third-party.md](docs/third-party.md).
