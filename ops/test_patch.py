@@ -86,11 +86,21 @@ class TestPatchModes(unittest.TestCase):
                 self.assertEqual(patch_base.pipx_install("x", "2.0", "py"), ["pipx", "install", "--force", "--python", "py", "x==2.0"])
                 self.assertEqual(json.loads(record.read_text()), {"main_package": {"package": "x", "preinstall_packages": after}})
                 self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+            record.write_text(json.dumps({"main_package": {}}))
+            with mock.patch.object(patch_base.os, "replace", side_effect=OSError("disk full")):
+                patch_base.pipx_install("x", "2.0")
+            self.assertEqual([p.name for p in Path(d).rglob("*")], ["x", record.name])        # nothing left behind
             for broken in ("[]", "{"):
                 record.write_text(broken)
                 self.assertEqual(patch_base.pipx_install("x", "2.0")[-1], "x==2.0")
                 self.assertEqual(record.read_text(), broken)
             self.assertEqual(patch_base.pipx_install("missing", "2.0")[-1], "missing==2.0")
+
+    def test_a_stack_that_cannot_be_ended_is_reported(self):
+        with mock.patch.multiple(patch_base, model_ready=lambda: False, wait_until=lambda *a: True, end_group=lambda proc: False), \
+                mock.patch.object(patch_base.subprocess, "Popen"), self.assertRaises(ChildProcessError):
+            with patch_base.ai_stack():
+                pass
 
     def test_waiting(self):
         answers = iter([False, False, True])

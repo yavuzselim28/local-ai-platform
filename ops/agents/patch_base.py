@@ -7,8 +7,10 @@ import os
 import shutil
 import signal
 import subprocess
+import tempfile
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import lib
 from agents.scout import model_ready
@@ -37,10 +39,11 @@ def pipx_install(package: str, version: str, python: str = "") -> list[str]:
         data = json.loads(record.read_text())
         if "preinstall_packages" not in data["main_package"]:
             data["main_package"]["preinstall_packages"] = []
-            tmp = record.with_suffix(".tmp")
-            shutil.copy2(record, tmp)              # keeps the permissions
-            tmp.write_text(json.dumps(data, indent=4, sort_keys=True))
-            os.replace(tmp, record)
+            with tempfile.TemporaryDirectory(dir=record.parent.parent, prefix=".record-") as d:      # same volume, own name
+                new = Path(d) / record.name
+                shutil.copy2(record, new)          # keeps the permissions
+                new.write_text(json.dumps(data, indent=4, sort_keys=True))
+                os.replace(new, record)
     except (OSError, ValueError, KeyError, TypeError):
         pass                                       # pipx decides, its answer is reported
     return ["pipx", "install", "--force", *(["--python", python] if python else []), f"{package}=={version}"]
@@ -53,12 +56,9 @@ def k8s_ready() -> bool:
 def end_group(proc: subprocess.Popen, patience: float = 60) -> bool:
     """End a process started with start_new_session and everything it started: asked first, then forced."""
     def gone() -> bool:
-        proc.poll()                       # collects the exit code: until then it still counts as a member
-        try:
-            os.killpg(proc.pid, 0)
-        except (ProcessLookupError, PermissionError):      # macOS: PermissionError if only finished ones are left
-            return True
-        return False
+        rc, out = run(["ps", "-A", "-o", "pgid=,stat="], timeout=10)
+        alive = rc != 0 or any(int(pgid) == proc.pid and stat[0] != "Z" for pgid, stat in map(str.split, out.splitlines()))
+        return not alive and proc.poll() is not None      # poll collects the exit code
     proc.terminate()                      # the launcher ends its servers itself
     if wait_until(gone, patience, 0.2):
         return True
@@ -82,7 +82,8 @@ def ai_stack(log_name: str = "ai-qwen-test.log"):
     try:
         yield wait_until(model_ready, 180, 5)
     finally:
-        end_group(proc)
+        if not end_group(proc):
+            raise ChildProcessError(tr("the stack started for a test could not be ended, please check: ai ops status"))
 
 
 class Job:

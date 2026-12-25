@@ -815,6 +815,7 @@
   "{red}{count} NOT confirmed as deleted, please check: ai memory list{reset}": "{red}{count} NICHT als gelöscht bestätigt, bitte prüfen: ai memory list{reset}",
   "the service could not be started": "der Dienst ließ sich nicht starten",
   "version {detail} answers": "es antwortet Version {detail}",
-  "{current} → {target} not started: manifest of {missing} cannot be downloaded": "{current} → {target} nicht begonnen: Manifest von {missing} lässt sich nicht laden",
-  "{t:%Y-%m-%d %H:%M}": "{t:%d.%m.%Y %H:%M}"
+  "{t:%Y-%m-%d %H:%M}": "{t:%d.%m.%Y %H:%M}",
+  "{current} → {target} not started: manifest of {missing} not available or not usable": "{current} → {target} nicht begonnen: Manifest von {missing} nicht ladbar oder unbrauchbar",
+  "the stack started for a test could not be ended, please check: ai ops status": "die für einen Test gestarteten Modelle ließen sich nicht beenden, bitte prüfen: ai ops status"
 }

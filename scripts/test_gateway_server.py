@@ -190,8 +190,15 @@ class TestThinkBudget(unittest.TestCase):
         self.addCleanup(model.server_close)
         self.addCleanup(model.shutdown)
         threading.Thread(target=model.serve_forever, args=(0.02,), daemon=True).start()
+
+        def rows():
+            if not os.path.exists(self.stats):
+                return []
+            with open(self.stats) as f:
+                return [line for line in f.read().splitlines(True) if line.endswith("\n")]
         with mock.patch.dict(config.TARGETS, {"daily": dataclasses.replace(config.DAILY, port=model.server_address[1])}):
             for name, (raw, _) in replies.items():
+                before = len(rows())
                 broken = name.startswith("cut")
                 req = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/chat/completions",
                                              json.dumps({"model": "qwen-fast", "messages": [{"role": "user", "content": name}]}).encode(),
@@ -205,17 +212,16 @@ class TestThinkBudget(unittest.TestCase):
                     self.assertEqual(status, 502 if broken else 200)
                     if not broken:
                         self.assertEqual(got, raw)
-                    deadline = time.time() + 2
-                    while time.time() < deadline and not os.path.exists(self.stats):
+                    deadline = time.monotonic() + 5
+                    while len(rows()) == before and time.monotonic() < deadline:
                         time.sleep(0.01)
-                    time.sleep(0.05)
-                    with open(self.stats) as f:
-                        row = json.loads(f.readlines()[-1])
+                    self.assertEqual(len(rows()), before + 1)
+                    row = json.loads(rows()[-1])
                     self.assertEqual((row["status"], bool(row["error"]), row["chars"]), (status, broken, 2 if name == "good" else 0))
 
     def test_triage_does_not_collect_without_end(self):
         from gateway import stream
-        endless = iter(lambda: b'data: {"choices": [{"delta": {"reasoning": "hm"}}]}\n', None)
+        endless = iter([b'data: {"choices": [{"delta": {"reasoning": "hm"}}]}\n'] * 10_000)
         with mock.patch.object(stream, "TRIAGE_MAX_BYTES", 1000):
             decision, buffered = stream.triage_peek(endless)
         self.assertEqual(decision, "direkt")

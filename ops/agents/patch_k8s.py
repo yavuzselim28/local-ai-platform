@@ -4,6 +4,7 @@ Patches always; minor/major versions automatically if the scout read the release
 otherwise queued for "ai ops approve"."""
 from __future__ import annotations
 
+import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -68,8 +69,21 @@ def download(url: str, dest: Path) -> bool:
     return rc == 0 and dest.is_file() and dest.stat().st_size > 0
 
 
+def usable(manifest: Path, deploy: str, version: str) -> bool:
+    """Is it really the manifest of this version, complete and readable? An error page is a successful download too."""
+    rc, out = run(["kubectl", "create", "--dry-run=client", "--validate=false", "-o", "name", "-f", str(manifest)], timeout=120, stderr=False)
+    return (rc == 0 and f"deployment.apps/{deploy}" in out.split()
+            and bool(re.search(rf"image:.*:{re.escape(version)}(?![\w.-])", manifest.read_text(errors="replace"))))
+
+
 class Kubernetes(Component):
     def update(self) -> None:
+        try:
+            self._update()
+        except ChildProcessError as e:      # raised at the very end: the updates themselves are done
+            self.r.add(tr("Release scout"), tr("Model"), WARN, str(e))
+
+    def _update(self) -> None:
         if not self.dry_run and not model_ready() and self.needs_model():
             self.act(tr("started the Daily model briefly so that the scout can read the release notes"))
             with ai_stack("ai-qwen-scout.log") as up:
@@ -141,9 +155,9 @@ class Kubernetes(Component):
         Both are downloaded before the first change: the way back must not depend on the network. None: nothing changed."""
         with tempfile.TemporaryDirectory() as d:
             files = {v: Path(d) / f"{n}.yaml" for n, v in enumerate((current, target))}
-            missing = [v for v, f in files.items() if not download(K8S[name]["manifest"].format(v=v), f)]
+            missing = [v for v, f in files.items() if not (download(K8S[name]["manifest"].format(v=v), f) and usable(f, K8S[name]["deploy"], v))]
             if missing:
-                self.r.add(name, "Update", WARN, tr("{current} → {target} not started: manifest of {missing} cannot be downloaded",
+                self.r.add(name, "Update", WARN, tr("{current} → {target} not started: manifest of {missing} not available or not usable",
                                                     current=current, target=target, missing=", ".join(missing)))
                 return None
             return self._apply(name, current, target, trigger, assessment, files)

@@ -1,4 +1,6 @@
 """Tests for updates of ArgoCD and ingress-nginx."""
+import re
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -8,6 +10,10 @@ import agents.patch_k8s as patch
 from agents.patch import PatchAgent
 import lib
 from agents.scout import heuristic
+
+
+def manifest(url: str) -> str:
+    return f"kind: Deployment\n        image: registry.k8s.io/ingress-nginx/controller:{re.search(r'v[0-9.]+[0-9]', url)[0]}@sha256:abc\n"
 
 
 class TestK8sUpdates(unittest.TestCase):
@@ -76,7 +82,9 @@ class TestK8sUpdates(unittest.TestCase):
 
                 def run(cmd, applied=applied, apply_back=apply_back, get=get, ready=ready, **k):
                     if cmd[0] == "curl":
-                        Path(cmd[cmd.index("-o") + 1]).write_text(cmd[-1])
+                        Path(cmd[cmd.index("-o") + 1]).write_text(manifest(cmd[-1]))
+                    elif "create" in cmd:
+                        return 0, "deployment.apps/ingress-nginx-controller"
                     elif "apply" in cmd:
                         applied.append(Path(cmd[-1]).read_text())
                         return (1, "kaputt") if len(applied) == 1 else (apply_back, "")
@@ -97,14 +105,28 @@ class TestK8sUpdates(unittest.TestCase):
                 commands.append(cmd[0])
                 if lost in cmd[-1]:
                     return 22, ""
-                Path(cmd[cmd.index("-o") + 1]).write_text("x")
-                return 0, ""
+                if cmd[0] == "curl":
+                    Path(cmd[cmd.index("-o") + 1]).write_text(manifest(cmd[-1]))
+                    return 0, ""
+                self.assertIn("--dry-run=client", cmd)
+                return 0, "deployment.apps/ingress-nginx-controller"
             a = self.agent({"source": "daily model", "affects_setup": False, "summary": ""})
             del a.apply                                    # the real one
             with self.subTest(lost), mock.patch.object(patch, "run", run):
                 a.component("ingress-nginx")
-                self.assertEqual((set(commands), lib.pending_approvals()), ({"curl"}, {}))
+                self.assertEqual((set(commands), lib.pending_approvals()), ({"curl", "kubectl"}, {}))
                 self.assertIn(f"Manifest von {lost}", a.r.checks[-1].message)
+
+    def test_a_download_is_not_yet_a_manifest(self):
+        good = manifest("v1.12.7")
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "x.yaml"
+            for text, rc, names, ok in ((good, 0, "namespace/x\ndeployment.apps/c", True), ("<html>v1.12.7</html>", 1, "", False),
+                                        (good, 0, "deployment.apps/other", False), (manifest("v1.12.70"), 0, "deployment.apps/c", False),
+                                        (manifest("v1.15.1"), 0, "deployment.apps/c", False)):
+                f.write_text(text)
+                with self.subTest(text=text, names=names), mock.patch.object(patch, "run", lambda *a, rc=rc, names=names, **k: (rc, names)):
+                    self.assertIs(patch.usable(f, "c", "v1.12.7"), ok)
 
     def test_dry_run_changes_nothing(self):
         a = self.agent({"source": "daily model", "affects_setup": True, "summary": ""})

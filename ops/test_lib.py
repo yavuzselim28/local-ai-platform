@@ -60,14 +60,17 @@ class TestClusterSelection(unittest.TestCase):
         def shell_commands(source):
             """Every text (not list) that a call of …run( or …sh( gets, also through a variable or spread over lines."""
             tree = ast.parse(source)
-            values = {t.id: n.value for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+            values = {}                    # everything a name ever stands for, in whatever function
+            for n in ast.walk(tree):
+                for t in n.targets if isinstance(n, ast.Assign) else ():
+                    if isinstance(t, ast.Name):
+                        values.setdefault(t.id, []).append(n.value)
             for n in ast.walk(tree):
                 if isinstance(n, ast.Call) and n.args and getattr(n.func, "attr", getattr(n.func, "id", "")) in ("run", "sh", "Popen"):
-                    arg = n.args[0]
-                    arg = values.get(arg.id, arg) if isinstance(arg, ast.Name) else arg
-                    if not isinstance(arg, (ast.List, ast.Tuple, ast.ListComp)):
-                        yield "".join(str(c.value) for c in ast.walk(arg) if isinstance(c, ast.Constant))
-        for bad in ('run("kubectl get x")', 'run(\n  f"cd {d} && kubectl get x")', 'c = "kubectl get x"\nlib.run(c)'):
+                    for arg in values.get(n.args[0].id, []) if isinstance(n.args[0], ast.Name) else [n.args[0]]:
+                        if not isinstance(arg, (ast.List, ast.Tuple, ast.ListComp)):
+                            yield "".join(str(c.value) for c in ast.walk(arg) if isinstance(c, ast.Constant))
+        for bad in ('run("kubectl get x")', 'run(\n  f"cd {d} && kubectl get x")', 'c = "kubectl get x"\nlib.run(c)', 'c = "kubectl get x"\nrun(c)\nc = []'):
             self.assertTrue([c for c in shell_commands(bad) if "kubectl " in c], bad)
         for path in lib.OPS_DIR.rglob("*.py"):
             if not path.name.startswith("test_"):
