@@ -89,6 +89,8 @@ class TestScoutDecision(unittest.TestCase):
 
             def run(cmd, **k):
                 asked.append(cmd)
+                if "version" in cmd:
+                    return 0, '{"serverVersion": {"gitVersion": "v1"}}'
                 return (0, kinds) if "api-resources" in cmd else (0, json.dumps({"items": [{"kind": "Gateway", "apiVersion": "g/v1", "spec": spec}]}))
             with mock.patch.object(scout, "run", run):
                 return self.saved["setup_context"]("Envoy Gateway"), asked
@@ -96,7 +98,9 @@ class TestScoutDecision(unittest.TestCase):
         self.assertIn('Gateway (g/v1) {"tls": {"mode": "Passthrough"}}', text)
         self.assertIn("securitypolicies.x", asked[-1][2])                       # also what somebody added by hand
         self.assertNotEqual(text, said({"tls": {"mode": "Terminate"}})[0])        # another setup is assessed again
-        self.assertIn(scout.UNKNOWN, said({}, kinds="")[0])
+        self.assertNotIn(scout.UNKNOWN, text)
+        self.assertIn(f"complete: {scout.UNKNOWN}", said({}, kinds="")[0])
+        self.assertTrue([c for c in asked if "--api-group=gateway.networking.x-k8s.io" in c])
 
     def test_missing_release_notes_are_marked(self):
         def notes(*releases):

@@ -95,8 +95,9 @@ class TestScan(unittest.TestCase):
 
     def test_exceptions_only_for_what_was_looked_at(self):
         self.assertEqual(sorted(s.EXCEPTIONS.values()), sorted(f.name for f in s.CONFIGS.glob("*.yaml") if f.name != "base.yaml"))
-        with mock.patch.object(Path, "is_dir", return_value=True):
-            self.assertIn(next(k for k in s.EXCEPTIONS if k.startswith("dir:")), s.programs())
+        for host in (True, False):
+            with mock.patch.object(Path, "is_dir", return_value=True), mock.patch.object(s, "ENVIRONMENT", mock.Mock(host=host)):
+                self.assertEqual(next(k for k in s.EXCEPTIONS if k.startswith("dir:")) in s.programs(), host)
         for source, more in (*s.EXCEPTIONS.items(), ("ghcr.io/open-webui/open-webui@sha256:1", "open-webui.yaml"),
                              ("evil.io/x/open-webui@sha256:1", None), ("dir:/x/mempalace", None), ("x.io/mempalace", None)):
             with self.subTest(source), mock.patch.object(s, "run", return_value=(0, '{"matches": []}')) as run:

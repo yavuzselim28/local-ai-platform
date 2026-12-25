@@ -111,6 +111,10 @@ def _gateway_objects() -> str:
         if rc or not out.split():
             return UNKNOWN
         kinds += out.split()
+    rc, out = run(["kubectl", "api-resources", "--api-group=gateway.networking.x-k8s.io", "--verbs=list", "-o", "name"], timeout=15, stderr=False)
+    if rc:
+        return UNKNOWN
+    kinds += out.split()        # experimental kinds, need not be there
     rc, out = run(["kubectl", "get", ",".join(kinds), "-A", "-o", "json"], timeout=30, stderr=False)
     try:
         used = sorted(f"{i['kind']} ({i['apiVersion']}) {json.dumps(i['spec'], sort_keys=True)}" for i in json.loads(out)["items"]) if rc == 0 else [UNKNOWN]

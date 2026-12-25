@@ -148,6 +148,19 @@ class TestTrials(RecoveryCase):
             rec.Recovery(self.job).update()
             m["trials"].assert_called_once()
 
+    def test_damaged_notes_stay_while_a_kind_cannot_be_tried(self):
+        """Otherwise the new notes would say that there is no proven backup of it, and pruning would start again."""
+        self.database()
+        (self.folder / "mempalace-2026-12-01_093000.tar.gz").write_text("x")
+        self.state = None
+        trials = (("webui", ".db", "Open WebUI", lambda *a: "fine"), ("mempalace", ".tar.gz", "MemPalace", lambda *a: self.fail("not installed")))
+        with mock.patch.multiple(rec, TRIALS=trials, MEMPALACE_PY=self.folder / "missing"), mock.patch.object(rec.Recovery, "backup"):
+            rec.Recovery(self.job).update()
+            self.assertIsNone(self.state)
+            self.state = {}                                     # readable notes: the others count
+            rec.Recovery(self.job).update()
+        self.assertIn("webui", self.state["good"])
+
     def test_only_a_refusal_proves_the_password(self):
         self.assertIsNone(rec.post_status(f"http://127.0.0.1:{rec.free_port()}/mcp", {}))        # nobody there is no refusal
 

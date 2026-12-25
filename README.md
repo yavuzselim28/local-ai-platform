@@ -163,12 +163,15 @@ before the bootstrap; Envoy Gateway also brings the CRDs of the Gateway API:
 **A cluster from before v1.11.0** still has ingress-nginx, which is no longer maintained. Before the new version arrives there:
 
 1. Install Envoy Gateway as above and wait: `kubectl -n envoy-gateway-system rollout status deploy/envoy-gateway`
-2. Look at what is in the old namespace. The next step deletes all of it, also what you added yourself: `kubectl -n ingress-nginx get all,cm,secret,pvc`
-3. Free the ports 80 and 443 (kind: `provider/kind`):
-   `kubectl delete -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/cloud/deploy.yaml`
+2. Remove only the controller, its webhook and its service, so that ports 80 and 443 are free. The namespace stays, with everything
+   else in it: `kubectl -n ingress-nginx delete deploy/ingress-nginx-controller svc/ingress-nginx-controller` and
+   `kubectl delete validatingwebhookconfiguration/ingress-nginx-admission ingressclass/nginx`
 
-ArgoCD does the rest with the new version. Until then only Open WebUI on its own port answers (`http://localhost:3000`). The way
-back is the same manifest with `kubectl apply -f`.
+ArgoCD does the rest with the new version. Until then only Open WebUI on its own port answers (`http://localhost:3000`).
+**The way back:** if ArgoCD already has the new version, first `git revert` it and push (or go back to the old tag), then delete the
+gateway: `kubectl -n argocd delete application gateway` and `kubectl -n gateway delete gateway main`. After that, install the old
+controller again: `kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/cloud/deploy.yaml`
+(kind: `provider/kind`).
 
 > Open WebUI stores its model connections in its database; change them under Admin Settings → Connections.
 

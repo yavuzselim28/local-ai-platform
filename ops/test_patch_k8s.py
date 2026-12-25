@@ -19,17 +19,16 @@ def manifest(url: str) -> str:
 
 
 def gateway_state(gateways, proxies):
-    """run() for a cluster with {gateway: (programmed, class)} and {gateway: image of its Envoy}; None: the query fails."""
-    classes = [{"kind": "GatewayClass", "metadata": {"name": n}, "spec": {"controllerName": c}} for n, c in (("envoy", patch.ENVOY_CONTROLLER), ("other", "x/y"))]
-    found = [{"kind": "Gateway", "metadata": {"name": n, "namespace": "g"}, "spec": {"gatewayClassName": c},
-              "status": {"conditions": [{"type": "Programmed", "status": str(up)}]}} for n, (up, c) in (gateways or {}).items()]
+    """run() for a cluster with {gateway: programmed} and {gateway: image of its Envoy}; None: the query fails."""
+    found = [{"metadata": {"name": n, "namespace": "g"}, "status": {"conditions": [{"type": "Programmed", "status": str(up)}]}}
+             for n, up in (gateways or {}).items()]
     label = "gateway.envoyproxy.io/owning-gateway-"
     running = [{"metadata": {"labels": {label + "name": n, label + "namespace": "g"}},
                 "spec": {"template": {"spec": {"containers": [{"name": "envoy", "image": "e:v9"}, *([{"name": "shutdown-manager", "image": i}] if i else [])]}}}}
                for n, i in (proxies or {}).items()]
 
     def run(cmd, **k):
-        state, items = (proxies, running) if "deploy" in cmd else (gateways, classes + found)
+        state, items = (proxies, running) if "deploy" in cmd else (gateways, found)
         return int(state is None), "" if state is None else json.dumps({"items": items})
     return run
 
@@ -108,7 +107,7 @@ class TestK8sUpdates(unittest.TestCase):
                         applied.append(Path(cmd[-1]).read_text())
                         return (1, "kaputt") if len(applied) == 1 else (apply_back, "")
                     if "json" in cmd:                     # the gateways and their Envoy
-                        return gateway_state({"main": (True, "envoy")}, {"main": "envoyproxy/gateway:v1.12.7"})(cmd)
+                        return gateway_state({"main": True}, {"main": "envoyproxy/gateway:v1.12.7"})(cmd)
                     return (get, "deployment.apps/x") if "get" in cmd else (ready, "timed out") if "rollout" in cmd else (0, "")
                 patch.run, patch._image_tag = run, lambda ns, d, tag=tag: tag
                 a = PatchAgent("daily").k8s
@@ -117,19 +116,26 @@ class TestK8sUpdates(unittest.TestCase):
                 self.assertEqual(lib.load_changes()[-1]["result"], "rolled back" if ok else "failed")
                 self.assertEqual("NICHT bestätigt" in a.r.checks[-1].message, not ok)
 
-    def test_the_envoy_of_the_gateways_must_follow(self):
-        one = {"main": (True, "envoy")}
-        for gateways, proxies, ok in ((one, {"main": "a/b:v1@sha256:0"}, True), ({}, {}, True), ({**one, "x": (False, "other")}, {"main": "a/b:v1"}, True),
-                                      (one, {}, False), (one, {"main": None}, False), (one, {"other": "a/b:v1"}, False), (one, {"main": "a/b:v0"}, False),
-                                      (one, {"main": "a/b:v11"}, False), ({"main": (False, "envoy")}, {"main": "a/b:v1"}, False),
-                                      ({**one, "two": (True, "envoy")}, {"main": "a/b:v1", "two": "a/b:v0"}, False), (None, {}, False), (one, None, False)):
+    def test_the_gateways_that_work(self):
+        for gateways, proxies, want in (({"a": True, "b": False, "foreign": True}, {"a": "x/y:v1@sha256:0", "b": "x/y:v1"}, {("g", "a"): "v1"}),
+                                        ({}, {}, {}), ({"a": True}, {"a": None}, {("g", "a"): ""}), (None, {}, None), ({"a": True}, None, None)):
             with self.subTest((gateways, proxies)), mock.patch.object(patch, "run", gateway_state(gateways, proxies)):
-                self.assertIs(patch._proxies_follow("v1"), ok)
-        cfg, ready = patch.K8S["Envoy Gateway"], mock.Mock(side_effect=[(True, ""), (False, "proxy down")])
-        with mock.patch.multiple(patch, rollout_ok=ready, wait_until=lambda check, *a: check(), run=gateway_state({"main": (True, "envoy")}, {"main": "x:v1"})):
-            self.assertEqual(patch.Kubernetes._ready(cfg, "v1"), (False, "proxy down"))      # looked at again after the switch
-            ready.side_effect = [(True, "")]
-            self.assertFalse(patch.Kubernetes._ready(cfg, "v2")[0])
+                self.assertEqual(patch._gateways(), want)
+
+    def test_what_ran_before_must_run_again_on_the_new_version(self):
+        a, b = ("g", "a"), ("g", "b")
+        for before, now, ok in (({a: "v0"}, {a: "v1", b: "v0"}, True), ({a: "v0", b: "v0"}, {a: "v1"}, False), ({a: "v0"}, {a: "v0"}, False),
+                                ({a: "v0"}, {}, False), ({a: "v0"}, None, False), ({}, {}, True)):
+            with self.subTest((before, now)), mock.patch.multiple(patch, rollout_ok=lambda ns: (True, ""), wait_until=lambda check, *a: check()):
+                self.assertIs(patch.Kubernetes._ready({"ns": "x", "runs": lambda now=now: now}, "v1", before)[0], ok)
+        with mock.patch.multiple(patch, rollout_ok=mock.Mock(side_effect=[(True, ""), (False, "proxy down")]), wait_until=lambda check, *a: check()):
+            self.assertEqual(patch.Kubernetes._ready({"ns": "x", "runs": lambda: {a: "v1"}}, "v1", {a: "v0"}), (False, "proxy down"))
+
+    def test_nothing_starts_if_it_is_unknown_what_runs(self):
+        a = PatchAgent("daily").k8s
+        with mock.patch.multiple(patch, download=lambda *x: True, usable=lambda *x: True), mock.patch.dict(patch.K8S["Envoy Gateway"], runs=lambda: None):
+            self.assertIsNone(a.apply("Envoy Gateway", "v1.10.0", "v1.10.1", "auto"))
+        self.assertEqual(a.r.checks[-1].level, lib.WARN)
 
     def test_queue_of_a_retired_component_is_cleared(self):
         lib.save_state("pending", {"ingress-nginx": {"target": "v1.15.1"}, "ArgoCD": {"target": "v4.0.0"}})

@@ -216,6 +216,8 @@ class Recovery(Component):
         good = dict(known or {})
         for kind, suffix, label, trial in TRIALS:
             if kind == "mempalace" and not (ENVIRONMENT.host and MEMPALACE_PY.exists()):
+                if known is None and newest(kind, suffix):       # nobody knows which of them is the proven one
+                    complete = False
                 continue
             source = newest(kind, suffix)
             if not source:

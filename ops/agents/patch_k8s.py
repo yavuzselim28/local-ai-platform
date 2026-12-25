@@ -16,7 +16,7 @@ from i18n import tr
 from lib import FAIL, INFO, OK, WARN, Update, load_state, log_change, parse_version, run, save_state, version_kind
 
 ARGOCD_MANIFEST = "https://raw.githubusercontent.com/argoproj/argo-cd/{v}/manifests/install.yaml"
-ENVOY, ENVOY_CONTROLLER = "envoy-gateway-system", "gateway.envoyproxy.io/gatewayclass-controller"
+ENVOY = "envoy-gateway-system"
 ENVOY_MANIFEST = "https://github.com/envoyproxy/gateway/releases/download/{v}/install.yaml"      # with the CRDs of the Gateway API
 
 
@@ -24,36 +24,34 @@ def _delete_certgen_job() -> None:   # jobs are immutable → delete before appl
     run(["kubectl", "delete", "job", "-n", ENVOY, "eg-gateway-helm-certgen", "--ignore-not-found"], timeout=60)
 
 
-def _proxies_follow(version: str) -> bool:
-    """Envoy Gateway replaces the Envoy of every gateway itself, a moment after its own start. Their second container has
-    its version, so it shows whether that has happened."""
+def _gateways() -> dict[tuple[str, str], str] | None:
+    """{gateway: version of its Envoy} for all that work and are run by Envoy Gateway, None if that cannot be told.
+    Envoy Gateway replaces their Envoy itself, a moment after its own start. Its second container has the version."""
     replies = [run(["kubectl", "get", *what, "-o", "json"], timeout=20, stderr=False) for what in (
-        ("gatewayclasses,gateways", "-A"), ("deploy", "-n", ENVOY, "-l", "app.kubernetes.io/managed-by=envoy-gateway"))]
-    if any(rc for rc, _ in replies):
-        return False
+        ("gateways.gateway.networking.k8s.io", "-A"), ("deploy", "-n", ENVOY, "-l", "app.kubernetes.io/managed-by=envoy-gateway"))]
+    owner = "gateway.envoyproxy.io/owning-gateway-"
     try:
-        objects, proxies = (json.loads(out)["items"] for _, out in replies)
-        ours = {o["metadata"]["name"] for o in objects if o["kind"] == "GatewayClass" and o["spec"]["controllerName"] == ENVOY_CONTROLLER}
-        owner = "gateway.envoyproxy.io/owning-gateway-"
-        images = {(p["metadata"]["labels"].get(owner + "namespace"), p["metadata"]["labels"].get(owner + "name")):
-                  [c["image"].split("@")[0] for c in p["spec"]["template"]["spec"]["containers"] if c["name"] == "shutdown-manager"] for p in proxies}
-        for g in (o for o in objects if o["kind"] == "Gateway" and o["spec"]["gatewayClassName"] in ours):     # others may run some too
-            programmed = any(c["type"] == "Programmed" and c["status"] == "True" for c in g.get("status", {}).get("conditions", []))
-            image = images.get((g["metadata"]["namespace"], g["metadata"]["name"]))
-            if not programmed or not image or not image[0].endswith(f":{version}"):
-                return False
+        gateways, proxies = (json.loads(out)["items"] if rc == 0 else None for rc, out in replies)
+        working = {(g["metadata"]["namespace"], g["metadata"]["name"]) for g in gateways
+                   if any(c["type"] == "Programmed" and c["status"] == "True" for c in g.get("status", {}).get("conditions", []))}
+        found = {}
+        for p in proxies:
+            name = (p["metadata"]["labels"].get(owner + "namespace"), p["metadata"]["labels"].get(owner + "name"))
+            image = next((c["image"] for c in p["spec"]["template"]["spec"]["containers"] if c["name"] == "shutdown-manager"), "")
+            if name in working:
+                found[name] = image.split("@")[0].rsplit(":", 1)[-1]
+        return found
     except (ValueError, KeyError, TypeError):
-        return False
-    return True
+        return None
 
 
 # Kubernetes components installed from upstream manifests (no Helm): update = new manifest
 # apply, rollback = reapply the old manifest.
 K8S = {
     "ArgoCD": {"ns": "argocd", "deploy": "argocd-server", "container": "argocd-server", "manifest": ARGOCD_MANIFEST,
-               "repo": "argoproj/argo-cd", "tag_prefix": "", "prepare": None, "follow": None},
+               "repo": "argoproj/argo-cd", "tag_prefix": "", "prepare": None, "runs": None},
     "Envoy Gateway": {"ns": ENVOY, "deploy": "envoy-gateway", "container": "envoy-gateway", "manifest": ENVOY_MANIFEST,
-                      "repo": "envoyproxy/gateway", "tag_prefix": "", "prepare": _delete_certgen_job, "follow": _proxies_follow},
+                      "repo": "envoyproxy/gateway", "tag_prefix": "", "prepare": _delete_certgen_job, "runs": _gateways},
 }
 
 
@@ -187,16 +185,21 @@ class Kubernetes(Component):
                 self.r.add(name, "Update", WARN, tr("{current} → {target} not started: manifest of {missing} not available or not usable",
                                                     current=current, target=target, missing=", ".join(missing)))
                 return None
-            return self._apply(name, current, target, trigger, assessment, files)
+            runs = K8S[name]["runs"]
+            if (before := runs() if runs else {}) is None:
+                self.r.add(name, "Update", WARN, tr("{current} → {target} not started: what runs now cannot be determined", current=current, target=target))
+                return None
+            return self._apply(name, current, target, trigger, assessment, files, before)
 
-    def _apply(self, name: str, current: str, target: str, trigger: str, assessment: dict | None, files: dict[str, Path]) -> bool:
+    def _apply(self, name: str, current: str, target: str, trigger: str, assessment: dict | None, files: dict[str, Path],
+               before: dict) -> bool:
         cfg = K8S[name]
         ns, prepare = cfg["ns"], cfg["prepare"]
         if prepare:
             prepare()
         rc, out = run(["kubectl", "apply", "-n", ns, "--server-side", "--force-conflicts", "-f",
                        str(files[target])], timeout=600)
-        ok, detail = self._ready(cfg, target) if rc == 0 else (False, out[-200:])
+        ok, detail = self._ready(cfg, target, before) if rc == 0 else (False, out[-200:])
         if ok and _image_tag(ns, cfg["deploy"]) == target:
             self.r.add(name, "Update", OK, tr("{current} → {target}, all pods ready", current=current, target=target))
             log_change(name, current, target, trigger, "ok", tr("all pods ready"), assessment)
@@ -205,7 +208,7 @@ class Kubernetes(Component):
             prepare()
         rc, out = run(["kubectl", "apply", "-n", ns, "--server-side", "--force-conflicts", "-f",
                        str(files[current])], timeout=600)
-        back, why = self._ready(cfg, current) if rc == 0 else (False, out[-150:])
+        back, why = self._ready(cfg, current, before) if rc == 0 else (False, out[-150:])
         if back and (now := _image_tag(ns, cfg["deploy"])) != current:   # healthy, but is it the old version?
             back, why = False, tr("installed is {now}", now=now or tr("unknown"))
         self.r.add(name, "Update", FAIL, tr("{target} not healthy → ", target=target) + (tr("back to {current}", current=current) if back else
@@ -214,11 +217,12 @@ class Kubernetes(Component):
         return False
 
     @staticmethod
-    def _ready(cfg: dict, version: str) -> tuple[bool, str]:
+    def _ready(cfg: dict, version: str, before: dict) -> tuple[bool, str]:
+        """All pods ready, and everything it ran before runs again, on this version."""
         ok, why = rollout_ok(cfg["ns"])
-        if not ok or not cfg["follow"]:
+        if not ok or not before:
             return ok, why
-        if not wait_until(lambda: cfg["follow"](version), 120, 3):
+        if not wait_until(lambda: (now := cfg["runs"]()) is not None and all(now.get(k) == version for k in before), 120, 3):
             return False, tr("what it runs is not on {version}", version=version)
         return rollout_ok(cfg["ns"])
 

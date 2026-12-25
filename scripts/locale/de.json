@@ -908,5 +908,6 @@
   "the notes about proven backups cannot be read. No old backup is deleted until all newest ones have passed a trial": "die Notizen über geprüfte Backups sind nicht lesbar. Kein altes Backup wird gelöscht, bis alle neuesten die Probe bestanden haben",
   "nothing can be compared: all tasks are other ones": "nichts vergleichbar: Alle Aufgaben sind andere",
   "compared: {n} of {all} tasks, the others were changed": "verglichen: {n} von {all} Aufgaben, die anderen wurden geändert",
-  "what it runs is not on {version}": "was es betreibt, ist nicht auf {version}"
+  "what it runs is not on {version}": "was es betreibt, ist nicht auf {version}",
+  "{current} → {target} not started: what runs now cannot be determined": "{current} → {target} nicht gestartet: was jetzt läuft, lässt sich nicht feststellen"
 }
