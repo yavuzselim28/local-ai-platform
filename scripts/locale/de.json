@@ -1023,6 +1023,8 @@
   "{n} open topics": "{n} offene Themen",
   "Models show whether they can be reached, not how busy they are.": "Bei den Modellen steht, ob sie erreichbar sind, nicht wie ausgelastet.",
   "Topic #{n} is closed. To read it again: ai meeting history {n}": "Thema #{n} ist geschlossen. Nachlesen: ai meeting history {n}",
+  "{name} will also read what was written in topic #{n} so far. Send?": "{name} liest dann auch, was bisher in Thema #{n} steht. Senden?",
+  "Whoever answers reads the whole topic.": "Wer antwortet, liest das ganze Thema mit.",
   "Nothing yet.": "Noch nichts.",
   "New topic": "Neues Thema",
   "Message to Claude and Codex": "Nachricht an Claude und Codex",

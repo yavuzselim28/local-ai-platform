@@ -51,6 +51,7 @@ p{font:14px/1.5 system-ui;color:#bdc8e3}
 #room b{color:var(--sky)}
 #compose{margin-top:14px;justify-content:flex-start}
 #draft{flex:1 0 100%;min-width:0;resize:vertical;padding:10px;background:#070c1e;color:inherit;border:1px solid #354366;border-radius:8px;font:inherit}
+#meeting .hint{font-size:12px;margin-top:10px;color:var(--dim)}
 #roomError{color:var(--gold)}
 button:disabled{opacity:.5}
 [hidden]{display:none!important}
@@ -81,6 +82,7 @@ footer{margin-top:15px;line-height:1.7;font-size:12px}
 <form id="compose" class="row"><textarea id="draft" maxlength="4000" rows="2" required></textarea>
 <select id="who"><option value="claude,codex" data-t>Claude and Codex answer</option><option value="claude" data-t>Claude answers</option><option value="codex" data-t>Codex answers</option><option value="" data-t>Nobody answers</option></select>
 <button id="send"></button><button type="button" id="newTopic" data-t>New topic</button><button type="button" id="closeTopic"></button></form>
+<p class="hint" data-t>Whoever answers reads the whole topic.</p>
 <p id="roomError" role="status"></p></div>
 <aside>
 <section><span class="cap">02 &nbsp; <span data-t>Agent in focus</span></span>
@@ -283,20 +285,22 @@ function render(data){
 }
 const people={user:T('You'),claude:'Claude',codex:'Codex'};
 const kinds={topic:T('Topic'),proposal:T('Proposal'),review:T('Review'),decision:T('Decision')};
-let shown='',topic=0,sending=false,writes=0;      // writes: an answer that was asked for before one is out of date
+let shown='',topic=0,knows=[],sending=false,writes=0;      // writes: an answer that was asked for before one is out of date
 function otherRoom(){      // maybe of another clone, where the numbers mean something else
- writes++;topic=0;shown='';$('answering').textContent='';$('room').replaceChildren();$('roomState').textContent='';$('send').textContent=T('Open topic');$('newTopic').hidden=$('closeTopic').hidden=true;
+ writes++;topic=0;knows=[];shown='';$('answering').textContent='';$('room').replaceChildren();$('roomState').textContent='';$('send').textContent=T('Open topic');$('newTopic').hidden=$('closeTopic').hidden=true;
  if($('draft').value)$('roomError').textContent=T('This may be another room. Check the text before you send it.');
 }
 $('draft').placeholder=T('Message to Claude and Codex');
 $('draft').setAttribute('aria-label',$('draft').placeholder);
 async function write(action){
  if(sending||demo)return;
+ const asked=$('who').value.split(',').filter(Boolean),fresh=asked.filter(a=>!knows.includes(a));
+ if(action==='send'&&fresh.length&&!confirm(T('{name} will also read what was written in topic #{n} so far. Send?',{name:fresh.map(a=>people[a]).join(', '),n:topic})))return;
  sending=true;$('roomError').textContent='';
  const text=$('draft').value,mine=++writes;
  try{
   const res=await fetch('/meeting',{method:'POST',headers:{'X-Arcade-Token':sessionStorage.getItem('token')||'','Content-Type':'application/json'},
-   body:JSON.stringify({action,topic,text,agents:$('who').value.split(',').filter(Boolean)}),signal:AbortSignal.timeout(7000)});
+   body:JSON.stringify({action,topic,text,agents:asked}),signal:AbortSignal.timeout(7000)});
   if(res.status!==200&&res.status!==409)throw Error();
   const reply=await res.json();
   if(mine!==writes){sending=false;return}
@@ -316,6 +320,7 @@ $('closeTopic').onclick=()=>write('stop');
 $('draft').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('compose').requestSubmit()}};
 function renderRoom(room){
  if(!$('draft').value)topic=room?.open?room.id:0;      // what is being written keeps its destination
+ if(topic&&room?.id===topic)knows=[...room.messages.map(m=>m[1]),...room.answering,...room.failed.map(f=>f[0])];      // who was sent this topic before
  $('compose').hidden=demo||!room;
  $('send').textContent=topic?T('Send to #{n}',{n:topic}):T('Open topic');
  $('closeTopic').textContent=T('Close #{n}',{n:topic});

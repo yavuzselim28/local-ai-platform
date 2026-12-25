@@ -117,8 +117,10 @@ class TestMeeting(unittest.TestCase):
             meeting_mcp.call(self.room, "claude", "room_send", {"topic": topic, "text": "test", "author": "user"})
 
     def test_wrong_params_are_answered(self):
-        reply = meeting_mcp.dispatch({"id": 7, "method": "tools/call", "params": ["x"]}, self.room, "claude")
-        self.assertEqual((reply["id"], reply["error"]["code"]), (7, -32602))
+        for params in (["x"], [], "", 0, False):
+            reply = meeting_mcp.dispatch({"id": 7, "method": "ping", "params": params}, self.room, "claude")
+            self.assertEqual((reply["id"], reply["error"]["code"]), (7, -32602))
+        self.assertEqual(meeting_mcp.dispatch({"id": 7, "method": "ping"}, self.room, "claude")["result"], {})
 
     def test_two_stdio_clients(self):
         home = self.root / "home"

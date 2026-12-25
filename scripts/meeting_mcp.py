@@ -52,7 +52,7 @@ def dispatch(request, room, agent):
     if not isinstance(request, dict) or "id" not in request:
         return None
     response = {"jsonrpc": "2.0", "id": request["id"]}
-    method, params = request.get("method"), request.get("params") or {}
+    method, params = request.get("method"), request.get("params", {})
     if not isinstance(params, dict):
         return {**response, "error": {"code": -32602, "message": "Invalid params"}}
     if method == "initialize":
