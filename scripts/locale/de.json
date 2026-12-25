@@ -1042,5 +1042,6 @@
   "{name} could not answer: {why}": "{name} konnte nicht antworten: {why}",
   "not installed": "nicht installiert",
   "no answer": "keine Antwort",
-  "no answer after {n} min": "keine Antwort nach {n} min"
+  "no answer after {n} min": "keine Antwort nach {n} min",
+  "Codex lies in a folder with other files, which it could read. Install it with its own installer.": "Codex liegt in einem Ordner mit anderen Dateien, die es lesen könnte. Installiere es mit seinem eigenen Installer."
 }

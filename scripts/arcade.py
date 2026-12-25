@@ -338,11 +338,11 @@ def main(argv=None):
                 with contextlib.suppress(KeyboardInterrupt):
                     server.serve_forever()
             finally:
-                answers.close()
                 # whoever gets the port next must not pass for this dashboard
                 with contextlib.suppress(OSError):
                     if token_file().read_text() == token:
                         token_file().unlink()
+                answers.close()
     return 0
 
 

@@ -89,7 +89,8 @@ class TestAnswers(unittest.TestCase):
         (self.dir / "go").touch()
         wait(self.idle)
         self.assertEqual(self.calls("codex"), 2)
-        self.assertIn("three", (self.dir / "codex.prompt").read_text())
+        said = json.loads((self.dir / "codex.prompt").read_text().split("oldest message first:\n")[1])
+        self.assertEqual([m["text"] for m in said], ["one", "two", "done", "three"], "it knows its own answer, and the question comes last")
 
     def test_failures_are_shown_and_end_with_the_next_question(self):
         topic = self.room.start("one")
@@ -147,8 +148,9 @@ class TestAnswers(unittest.TestCase):
             self.ask(topic, ["codex"])
             wait(self.idle)
         self.assertEqual(len(self.answers.state(topic)["failed"]), 1)
-        with patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")), self.assertRaises(RuntimeError):
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")):
             self.ask(topic, ["codex"])
+        self.assertEqual(self.answers.state(topic), {"answering": [], "failed": [["codex", "no thread"]]})
         self.ask(topic, ["codex"])
         wait(self.idle)
         self.assertEqual(self.said()[-1], ("codex", "I am Codex"))
@@ -192,12 +194,23 @@ class TestAnswers(unittest.TestCase):
 
 class TestCommand(unittest.TestCase):
     def test_nobody_can_write_or_leave_the_folder(self):
-        claude, codex = (meeting_answers.command(a, Path("/x/answer")) for a in ("claude", "codex"))
+        with tempfile.TemporaryDirectory() as d, patch.object(meeting_answers, "clean_env", lambda: {"PATH": d + "/bin"}):
+            program = Path(d).resolve() / "packages/1.0/codex"
+            for folder in (program.parent, Path(d) / "bin"):
+                folder.mkdir(parents=True)
+            program.touch(mode=0o755)
+            (Path(d) / "bin/codex").symlink_to(program)
+            claude, codex = (meeting_answers.command(a, Path("/x/answer")) for a in ("claude", "codex"))
+            with patch.object(Path, "home", lambda: program.parent), self.assertRaises(ValueError):
+                meeting_answers.command("codex", Path("/x/answer"))
+            program.unlink()
+            with self.assertRaises(FileNotFoundError):
+                meeting_answers.command("codex", Path("/x/answer"))
         self.assertEqual(claude[claude.index("--tools") + 1], "Read,Grep,Glob")
         self.assertIn("--restricted", claude)
         rights = next(a for a in codex if a.startswith("permissions."))
-        self.assertNotIn("write", rights)
-        self.assertNotIn(json.dumps(str(Path.home())), rights)
+        self.assertEqual(rights.split("=", 1)[1], f'{{":minimal"="read",":workspace_roots"={{"."="read"}},"{program.parent}"="read"}}')
+        self.assertEqual(codex[0], str(program))
         self.assertNotIn("--sandbox", codex, "it would open the whole disk for reading")
         self.assertIn('default_permissions="room"', codex)
         self.assertFalse(set(meeting_answers.clean_env()) & {k for k in os.environ if "KEY" in k or "TOKEN" in k})

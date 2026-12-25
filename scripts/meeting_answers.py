@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,7 +25,7 @@ ANSWER_S = 300
 HISTORY_CHARS = 40000
 LENGTH = 4000       # of a message in the room
 PROMPT = """You are {me}, one of three participants of the meeting room of a software project: the user, Claude and Codex.
-Answer what the user has written since your last message, in the language the user writes in. {other} may be answering it at the same time.
+Answer the last message below, which is from the user, in the language the user writes in. {other} may be answering it at the same time.
 The current folder is a copy of the committed project files. Look things up there instead of guessing, and name the file.
 You can only read and talk here: you cannot change files, run the project or see its live state. Say so if that is what is asked.
 Be honest and concrete, disagree where you have a reason. Plain text, at most 1500 characters. Return only the answer itself.
@@ -39,7 +40,7 @@ The conversation as JSON, oldest message first:
 
 
 def git(*args):
-    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, timeout=30, check=True).stdout
+    return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, timeout=8, check=True).stdout
 
 
 def prompt_for(agent, messages):
@@ -59,10 +60,14 @@ def command(agent, answer):
     if agent == "claude":       # --restricted keeps the file tools inside the folder
         return ["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--permission-mode", "dontAsk", "--strict-mcp-config",
                 "--setting-sources", "", "--no-session-persistence", "--output-format", "json"]
-    # --sandbox read-only could read the whole home folder with its keys. Codex needs its own program in there: these two hold programs only.
-    readable = {":minimal": "read", ":workspace_roots": {".": "read"},
-                **{str(Path.home() / p): "read" for p in (".codex/packages", ".local/bin")}}
-    return ["codex", "exec", "--ephemeral", "--ignore-user-config", "--no-subagents", "--web-search", "disabled", "--skip-git-repo-check",
+    # --sandbox read-only could read the whole home folder with its keys. Only the folder of the program itself is needed from there.
+    program = Path(shutil.which("codex", path=clean_env().get("PATH")) or "codex").resolve()
+    if not program.is_file():
+        raise FileNotFoundError("codex")
+    if program.parent in (Path.home(), Path.home() / ".local/bin", Path.home() / "bin"):
+        raise ValueError(tr("Codex lies in a folder with other files, which it could read. Install it with its own installer."))
+    readable = {":minimal": "read", ":workspace_roots": {".": "read"}, str(program.parent): "read"}
+    return [str(program), "exec", "--ephemeral", "--ignore-user-config", "--no-subagents", "--web-search", "disabled", "--skip-git-repo-check",
             "-c", 'default_permissions="room"', "-c", "permissions.room.filesystem=" + toml(readable), "-o", str(answer), "-"]
 
 
@@ -97,7 +102,12 @@ class Answers:
                 if agent in self.busy:          # it goes on with this one afterwards
                     continue
                 thread = threading.Thread(target=self.work, args=(agent,), daemon=True)
-                thread.start()                  # waits for the lock
+                try:
+                    thread.start()              # waits for the lock
+                except RuntimeError as error:
+                    del self.waiting[agent][topic]
+                    self.failed[agent, topic] = str(error)
+                    continue
                 self.threads[agent], self.busy[agent] = thread, topic
 
     def state(self, topic):
@@ -134,10 +144,18 @@ class Answers:
             folder.mkdir()
             with tarfile.open(fileobj=io.BytesIO(git("archive", "--format=tar", "HEAD"))) as tar:
                 tar.extractall(folder, filter="data")
-            signed_in(agent, lambda args: subprocess.run(args, cwd=folder, env=clean_env(), capture_output=True, text=True, timeout=20, check=True))
-            out = self.run(agent, command(agent, answer), prompt_for(agent, [m for m in view["messages"] if m["id"] <= message]), folder)
+            def check(args):
+                done = self.run(agent, args, "", folder, 20)
+                done.check_returncode()
+                return done
+            signed_in(agent, check)
+            # what it said itself meanwhile belongs to it, otherwise it would answer the earlier question again
+            history = [m for m in view["messages"] if m["id"] <= message or m["author"] == agent]
+            done = self.run(agent, command(agent, answer), prompt_for(agent, sorted(history, key=lambda m: m["id"] == message)), folder, ANSWER_S)
+            if done.returncode:
+                raise ValueError(f"Exit {done.returncode}: " + ((done.stderr.strip() or done.stdout.strip())[-250:] or tr("no message")))
             if agent == "claude":
-                reply = json.loads(out)
+                reply = json.loads(done.stdout)
                 if not isinstance(reply, dict) or reply.get("is_error") or reply.get("subtype") != "success":
                     raise ValueError(tr("no answer"))
                 text = reply.get("result")
@@ -148,7 +166,7 @@ class Answers:
             raise ValueError(tr("no answer"))
         self.room().post(topic, text, agent)
 
-    def run(self, agent, args, prompt, folder):
+    def run(self, agent, args, prompt, folder, seconds):
         with self.lock:
             if self.closed:
                 raise ValueError(tr("no answer"))
@@ -156,18 +174,16 @@ class Answers:
                                     text=True, errors="replace", start_new_session=True)
             self.running[agent] = proc
         try:
-            out, err = proc.communicate(prompt, timeout=ANSWER_S)
+            out, err = proc.communicate(prompt, timeout=seconds)
         except subprocess.TimeoutExpired:
-            raise ValueError(tr("no answer after {n} min", n=ANSWER_S // 60)) from None
+            raise ValueError(tr("no answer after {n} min", n=f"{seconds / 60:.0f}")) from None
         finally:
             with self.lock:
                 self.running.pop(agent, None)
             end(proc)
             for pipe in (proc.stdout, proc.stderr):
                 pipe.close()
-        if proc.returncode:
-            raise ValueError(f"Exit {proc.returncode}: " + ((err.strip() or out.strip())[-250:] or tr("no message")))
-        return out
+        return subprocess.CompletedProcess(args, proc.returncode, out, err)
 
     def close(self):
         """The dashboard ends: nobody would see the answers, so nothing goes on in the background."""
@@ -177,7 +193,7 @@ class Answers:
         for proc in running:
             end(proc)
         for thread in threads:          # they remove their copies of the project
-            thread.join(timeout=10)
+            thread.join(timeout=20)
 
 
 def end(proc):
