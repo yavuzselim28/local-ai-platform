@@ -1032,5 +1032,15 @@
   "more: ai meeting history {n}": "weiter: ai meeting history {n}",
   "This may be another room. Check the text before you send it.": "Das ist vielleicht ein anderer Raum. Prüfe den Text, bevor du ihn sendest.",
   "Message, end with Ctrl-D:": "Nachricht, Ende mit Ctrl-D:",
-  "[MESSAGE]": "[NACHRICHT]"
+  "[MESSAGE]": "[NACHRICHT]",
+  "Claude and Codex answer": "Claude und Codex antworten",
+  "Claude answers": "Claude antwortet",
+  "Codex answers": "Codex antwortet",
+  "Nobody answers": "Niemand antwortet",
+  "Who answers": "Wer antwortet",
+  "{name} is answering …": "{name} antwortet …",
+  "{name} could not answer: {why}": "{name} konnte nicht antworten: {why}",
+  "not installed": "nicht installiert",
+  "no answer": "keine Antwort",
+  "no answer after {n} min": "keine Antwort nach {n} min"
 }

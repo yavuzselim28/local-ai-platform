@@ -132,6 +132,22 @@ def clean_env():
     return {k: os.environ[k] for k in ("HOME", "PATH", "USER", "LANG", "TMPDIR", "LOGNAME") if k in os.environ}
 
 
+def signed_in(name, run):
+    """Only with the subscription, never with an API key that is billed per request."""
+    if name == "codex":
+        status = run(["codex", "login", "status"])
+        if "logged in using chatgpt" not in (status.stdout + status.stderr).lower():
+            raise ValueError(tr("ChatGPT login required"))
+        return
+    try:
+        status = json.loads(run(["claude", "auth", "status", "--json"]).stdout)
+    except subprocess.CalledProcessError as e:
+        raise ValueError(tr("Claude subscription not confirmed. Please log in with claude auth login.")) from e
+    if (not isinstance(status, dict) or status.get("loggedIn") is not True or status.get("authMethod") != "claude.ai"
+            or str(status.get("subscriptionType")).lower() not in ("pro", "max", "ultra")):
+        raise ValueError(tr("Claude subscription not confirmed. Please log in with claude auth login."))
+
+
 def subscription(name, prompt):
     with tempfile.TemporaryDirectory() as d:
         def run(args, data="", timeout=20):
@@ -149,9 +165,7 @@ def subscription(name, prompt):
 
         schema = json.dumps(SCHEMA)
         if name == "codex":
-            status = run(["codex", "login", "status"])
-            if "logged in using chatgpt" not in (status.stdout + status.stderr).lower():
-                raise ValueError(tr("ChatGPT login required"))
+            signed_in(name, run)
             path = Path(d) / "schema.json"
             path.write_text(schema)
             answer = Path(d) / "answer.json"
@@ -161,13 +175,7 @@ def subscription(name, prompt):
             return json.loads(answer.read_text())
         if name != "claude":
             raise ValueError(tr("Unknown reviewer"))
-        try:
-            status = json.loads(run(["claude", "auth", "status", "--json"]).stdout)
-        except subprocess.CalledProcessError as e:
-            raise ValueError(tr("Claude subscription not confirmed. Please log in with claude auth login.")) from e
-        if (not isinstance(status, dict) or status.get("loggedIn") is not True or status.get("authMethod") != "claude.ai"
-                or str(status.get("subscriptionType")).lower() not in ("pro", "max", "ultra")):
-            raise ValueError(tr("Claude subscription not confirmed. Please log in with claude auth login."))
+        signed_in(name, run)
         reply = review(["claude", "-p", "--tools", "", "--strict-mcp-config", "--setting-sources", "",
                         "--no-session-persistence", "--output-format", "json", "--json-schema", schema])
         envelope = json.loads(reply.stdout)

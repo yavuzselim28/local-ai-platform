@@ -1,4 +1,4 @@
-"""Read-only local dashboard. Run ai dashboard or open arcade.html for a simulation."""
+"""Local dashboard: shows what runs, and the meeting room where the user can write. Run ai dashboard or open arcade.html for a simulation."""
 import argparse
 import contextlib
 import errno
@@ -22,7 +22,9 @@ from arcade_sessions import observe
 from gateway import config
 from gateway.stats import ACTIVITIES
 from i18n import catalog, lang, tr
+from meeting import AGENTS as PEOPLE
 from meeting import Room, database
+from meeting_answers import Answers
 
 ROOT = Path(__file__).resolve().parents[1]
 QUALITY = Path.home() / "Library/Application Support/local-ai-platform/quality"
@@ -154,6 +156,7 @@ def activity(raw):
 
 
 room_file = lru_cache(maxsize=1)(database)
+answers = Answers(lambda: Room(room_file()))
 
 
 def token_file():
@@ -165,8 +168,8 @@ def token_file():
 def meeting():
     """The latest messages of the meeting room: what was written there on purpose, for everybody who takes part."""
     with contextlib.suppress(OSError, sqlite3.Error, subprocess.SubprocessError):
-        view = Room(room_file()).read(last=5)
-        return {"id": view["id"], "open": bool(view["open"]), "topics": len(view["topics"]),
+        view = Room(room_file()).read(last=30)
+        return {**answers.state(view["id"]), "id": view["id"], "open": bool(view["open"]), "topics": len(view["topics"]),
                 "messages": [[m["ts"], m["author"], m["kind"], m["text"] if len(m["text"]) <= 1500 else m["text"][:1500] + " … [" + tr("more: ai meeting history {n}", n=view["id"]) + "]"] for m in view["messages"]]}
     return None
 
@@ -213,11 +216,14 @@ def open_page(url):
 
 def write_meeting(data):
     """What the user writes on the page. Decisions stay with ai meeting decide."""
-    room, action, topic = Room(room_file()), data.get("action"), data.get("topic")
+    room, action, topic, agents = Room(room_file()), data.get("action"), data.get("topic"), data.get("agents", [])
+    if not isinstance(agents, list) or any(a not in PEOPLE for a in agents):
+        raise ValueError(tr("Invalid meeting message."))
     if action == "start":
-        room.start(data.get("text"))
+        answers.ask(room.start(data.get("text")), agents)
     elif action == "send":
         room.post(topic, data.get("text"))
+        answers.ask(topic, agents)
     elif action == "stop" and type(topic) is int and 0 <= topic < 2**63:
         room.stop(topic)
     else:
@@ -328,7 +334,9 @@ def main(argv=None):
             try:
                 with contextlib.suppress(KeyboardInterrupt):
                     server.serve_forever()
-            finally:        # whoever gets the port next must not pass for this dashboard
+            finally:
+                answers.close()
+                # whoever gets the port next must not pass for this dashboard
                 with contextlib.suppress(OSError):
                     if token_file().read_text() == token:
                         token_file().unlink()

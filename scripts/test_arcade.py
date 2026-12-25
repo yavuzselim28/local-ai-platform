@@ -64,14 +64,14 @@ class TestArcade(unittest.TestCase):
 
     def test_meeting_is_shown(self):
         with tempfile.TemporaryDirectory() as d, patch.object(arcade, "room_file", lambda: Path(d) / "room.sqlite"):
-            self.assertEqual(arcade.meeting(), {"id": 0, "open": False, "topics": 0, "messages": []})
+            self.assertEqual(arcade.meeting(), {"id": 0, "open": False, "topics": 0, "messages": [], "answering": [], "failed": []})
             self.assertFalse(arcade.room_file().exists())
             room = arcade.Room(arcade.room_file())
             topic = room.start("one")
-            for i in range(6):
+            for i in range(31):
                 room.post(topic, f"<b>{i}</b>", "codex")
             view = arcade.meeting()
-            self.assertEqual((view["id"], view["open"], [m[3] for m in view["messages"]]), (topic, True, [f"<b>{i}</b>" for i in range(1, 6)]))
+            self.assertEqual((view["id"], view["open"], [m[3] for m in view["messages"]]), (topic, True, [f"<b>{i}</b>" for i in range(1, 31)]))
             arcade.room_file().write_text("damaged" * 1000)
             self.assertIsNone(arcade.meeting())
 
@@ -101,6 +101,20 @@ class TestArcade(unittest.TestCase):
                     self.assertEqual((code, bool(json.loads(reply)["error"])), (409, True))
             self.assertEqual(post({"action": "stop", "topic": 1})[0], 200)
             self.assertFalse(arcade.meeting()["open"])
+
+    def test_who_answers(self):
+        asked = []
+        with patch.object(arcade.answers, "ask", lambda topic, agents: asked.append((topic, agents))):
+            arcade.write_meeting({"action": "start", "text": "one", "agents": ["claude", "codex"]})
+            arcade.write_meeting({"action": "send", "topic": 1, "text": "two", "agents": ["codex"]})
+            arcade.write_meeting({"action": "send", "topic": 1, "text": "three"})
+            for agents in ("claude", ["user"], [["claude"]], [1], None):
+                with self.assertRaises(ValueError):
+                    arcade.write_meeting({"action": "send", "topic": 1, "text": "no", "agents": agents})
+            with self.assertRaises(ValueError):
+                arcade.write_meeting({"action": "send", "topic": 7, "text": "no such topic", "agents": ["codex"]})
+        self.assertEqual(asked, [(1, ["claude", "codex"]), (1, ["codex"]), (1, [])])
+        self.assertEqual([m[3] for m in arcade.meeting()["messages"]], ["one", "two", "three"])
 
     def test_events_do_not_expose_raw_logs(self):
         lines = ['{"ts":123,"event":"ocr","seconds":1.2,"error":"private text"}', '{"ts":1', '[]',

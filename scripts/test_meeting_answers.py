@@ -1,0 +1,166 @@
+"""Offline checks of the background answers: a small program stands in for Claude and Codex."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import meeting_answers
+from meeting import Room
+from meeting_answers import Answers
+
+
+def wait(condition, seconds=15):
+    end = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > end:
+            raise AssertionError("nothing happened")
+        time.sleep(0.02)
+
+
+class TestAnswers(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.room = Room(self.dir / "room.sqlite")
+        self.answers = Answers(lambda: self.room)
+        self.addCleanup(self.answers.close)
+        self.script("claude", "print(json.dumps({'subtype': 'success', 'result': 'I am Claude'}))")
+        self.script("codex", "pathlib.Path(sys.argv[2]).write_text('I am Codex')")
+        for name, value in (("command", lambda agent, answer: [sys.executable, str(self.dir / agent), str(self.dir), str(answer)]),
+                            ("signed_in", lambda agent, run: None)):
+            p = patch.object(meeting_answers, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def script(self, agent, body):
+        (self.dir / agent).write_text(f"import json, os, pathlib, subprocess, sys, time\nhere = pathlib.Path(sys.argv[1])\n"
+                                      f"prompt = sys.stdin.read()\nwith (here / '{agent}.calls').open('a') as f: print(os.getcwd(), file=f)\n"
+                                      f"(here / '{agent}.prompt').write_text(prompt)\n{body}\n")
+
+    def calls(self, agent):
+        file = self.dir / (agent + ".calls")
+        return len(file.read_text().splitlines()) if file.exists() else 0
+
+    def said(self):
+        return [(m["author"], m["text"]) for m in self.room.read()["messages"]]
+
+    def idle(self):
+        return not self.answers.busy
+
+    def test_one_answer_of_each_and_no_more(self):
+        topic = self.room.start("What does {this} do?")
+        self.answers.ask(topic, ["claude", "codex"])
+        self.assertEqual(self.answers.state(topic)["answering"], ["claude", "codex"])
+        self.assertEqual(self.answers.state(topic + 1), {"answering": [], "failed": []})
+        wait(self.idle)
+        self.assertEqual(sorted(self.said()), [("claude", "I am Claude"), ("codex", "I am Codex"), ("user", "What does {this} do?")])
+        time.sleep(0.2)
+        self.assertEqual((self.calls("claude"), self.calls("codex")), (1, 1), "an answer must not cause another one")
+        self.assertEqual(self.answers.state(topic), {"answering": [], "failed": []})
+        self.assertIn("What does {this} do?", (self.dir / "codex.prompt").read_text())
+        folder = Path((self.dir / "claude.calls").read_text().strip())
+        self.assertFalse(folder.exists(), "the copy of the project is gone")
+
+    def test_only_who_was_asked(self):
+        topic = self.room.start("one")
+        self.answers.ask(topic, [])
+        self.answers.ask(topic, ["codex"])
+        wait(self.idle)
+        self.assertEqual((self.calls("claude"), self.calls("codex")), (0, 1))
+
+    def test_written_meanwhile_gives_one_more_answer(self):
+        self.script("codex", "while not (here / 'go').exists(): time.sleep(0.02)\npathlib.Path(sys.argv[2]).write_text('done')")
+        topic = self.room.start("one")
+        self.answers.ask(topic, ["codex"])
+        wait(lambda: self.calls("codex") == 1)
+        for text in ("two", "three"):
+            self.room.post(topic, text)
+            self.answers.ask(topic, ["codex"])
+        (self.dir / "go").touch()
+        wait(self.idle)
+        self.assertEqual(self.calls("codex"), 2)
+        self.assertIn("three", (self.dir / "codex.prompt").read_text())
+
+    def test_failures_are_shown_and_end_with_the_next_question(self):
+        topic = self.room.start("one")
+        for body, why in (("sys.exit('usage limit reached')", "usage limit reached"), ("", "no answer"), ("time.sleep(60)", "no answer after")):
+            with self.subTest(why), patch.object(meeting_answers, "ANSWER_S", 1), patch.object(meeting_answers, "tr", lambda text, **k: text):
+                self.script("codex", body)
+                self.answers.ask(topic, ["codex"])
+                wait(self.idle)
+                (agent, reason), = self.answers.state(topic)["failed"]
+                self.assertEqual(agent, "codex")
+                self.assertIn(why, reason)
+        for reply in ("[]", "{", '{"subtype": "error", "result": "x"}', '{"subtype": "success", "is_error": true, "result": "x"}', '{"subtype": "success"}'):
+            self.script("claude", f"print({reply!r})")
+            self.answers.ask(topic, ["claude"])
+            wait(self.idle)
+            self.assertIn("claude", dict(self.answers.state(topic)["failed"]), reply)
+        with patch.object(meeting_answers, "signed_in", side_effect=FileNotFoundError("codex")):
+            self.answers.ask(topic, ["codex"])
+            wait(self.idle)
+        self.assertEqual(self.said(), [("user", "one")])
+        self.script("codex", "pathlib.Path(sys.argv[2]).write_text('back')")
+        self.answers.ask(topic, ["codex"])
+        wait(self.idle)
+        self.assertNotIn("codex", dict(self.answers.state(topic)["failed"]))
+        self.assertEqual(self.said()[-1], ("codex", "back"))
+
+    def test_closed_topic_costs_nothing(self):
+        topic = self.room.start("one")
+        self.room.stop(topic)
+        self.answers.ask(topic, ["codex"])
+        wait(self.idle)
+        self.assertEqual(self.calls("codex"), 0)
+
+    def test_end_of_the_dashboard_ends_everything(self):
+        self.script("codex", "p = subprocess.Popen(['sleep', '60'])\n(here / 'child').write_text(str(p.pid))\ntime.sleep(60)")
+        topic = self.room.start("one")
+        self.answers.ask(topic, ["codex"])
+        wait(lambda: (self.dir / "child").exists() and (self.dir / "child").read_text())
+        self.answers.close()
+        wait(self.idle)
+
+        def gone():
+            state = subprocess.run(["ps", "-o", "stat=", "-p", (self.dir / "child").read_text()], capture_output=True, text=True).stdout.strip()
+            return not state or state.startswith("Z")
+        wait(gone)
+        self.answers.ask(topic, ["claude"])
+        self.assertEqual((self.said(), self.calls("claude"), threading.active_count()), ([("user", "one")], 0, 1))
+
+    def test_text_of_an_answer(self):
+        self.assertEqual(meeting_answers.printable(" a\u00a0b\tc\r\nd\x1b[2J\u202e \U0001f468\u200d\U0001f4bb "), "a b c\nd[2J \U0001f468\u200d\U0001f4bb")
+        long = meeting_answers.printable("x" * 5000)
+        self.assertEqual(len(long), 4000)
+        self.room.post(self.room.start("one"), long, "codex")
+
+    def test_long_history_keeps_the_newest(self):
+        messages = [{"author": "user", "kind": "message", "text": f"{i}:" + "x" * 3990} for i in range(20)]
+        prompt = meeting_answers.prompt_for("claude", messages)
+        self.assertIn('"19:x', prompt)
+        self.assertNotIn('"3:x', prompt)
+        self.assertLess(len(prompt), 45000)
+
+
+class TestCommand(unittest.TestCase):
+    def test_nobody_can_write_or_leave_the_folder(self):
+        claude, codex = (meeting_answers.command(a, Path("/x/answer")) for a in ("claude", "codex"))
+        self.assertEqual(claude[claude.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertIn("--restricted", claude)
+        rights = next(a for a in codex if a.startswith("permissions."))
+        self.assertNotIn("write", rights)
+        self.assertNotIn(json.dumps(str(Path.home())), rights)
+        self.assertNotIn("--sandbox", codex, "it would open the whole disk for reading")
+        self.assertIn('default_permissions="room"', codex)
+        self.assertFalse(set(meeting_answers.clean_env()) & {k for k in os.environ if "KEY" in k or "TOKEN" in k})
+
+
+if __name__ == "__main__":
+    unittest.main()

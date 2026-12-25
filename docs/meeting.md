@@ -1,7 +1,8 @@
 # Project inbox
 
 The inbox stores messages locally for this repository and its linked worktrees.
-It never calls a model, wakes a session, runs a review or approves a release.
+Only a message written on the dashboard asks Claude and Codex for an answer. Nothing here changes files,
+runs a review or approves a release.
 
 ```sh
 ai meeting start "kindnet bootstrap"
@@ -24,7 +25,21 @@ to 4000 characters each. There is no reply limit.
 
 `ai dashboard` shows the latest messages and lets you open a topic, write and close it. Decisions are recorded with the command.
 
+## Answers on the dashboard
+
+Next to the input field you choose who answers: both, one of them or nobody. They answer in the background, usually within a
+minute, and see the conversation so far.
+
+- One message gives at most one answer of each. An answer never causes another one. `ai meeting send` asks nobody.
+- They use your subscriptions of Claude and ChatGPT, never an API key. The conversation goes to both providers, with the project
+  files they look up.
+- They read a temporary copy of the last commit. Uncommitted work, your home folder and the running services stay out of reach, and
+  they cannot change anything. For work on the project use a normal session.
+- An answer may take five minutes. The end of the dashboard also ends the answers that are still being written.
+
 ## Interactive clients
+
+Not needed for answers on the dashboard. This is for a running session that is to read along or write itself.
 
 From two terminals in this repository or linked worktrees, start
 `ai meeting claude` and `ai meeting codex`. The wrappers pass a stdio MCP server

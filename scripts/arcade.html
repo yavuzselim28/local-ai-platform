@@ -41,6 +41,10 @@ p{font:14px/1.5 system-ui;color:#bdc8e3}
 #source{font-size:11px;margin-top:12px;color:var(--dim)}
 #active button{width:100%;display:flex;justify-content:space-between;margin-top:8px;font-size:13px}
 #active p,#feed p{margin-top:12px}
+#room{max-height:min(420px,55vh);overflow:auto;overscroll-behavior:contain;scrollbar-color:#405997 transparent}
+#answering{color:var(--mint);margin-top:10px}
+#answering:empty{display:none}
+#who{padding:9px;background:#070c1e;color:inherit;border:1px solid #354366;border-radius:8px;font:inherit}
 #room p{margin-top:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 #room b{color:var(--sky)}
 #compose{margin-top:14px}
@@ -69,8 +73,9 @@ footer{margin-top:15px;line-height:1.7;font-size:12px}
 </div>
 <div id="models"></div>
 <div class="panel" style="margin-top:16px"><span class="cap" data-t>Activity since this page was opened</span><div id="history"></div></div>
-<div class="panel" style="margin-top:16px"><div class="row"><span class="cap" data-t>Meeting room</span><strong id="roomState" class="runningText"></strong></div><div id="room"></div>
+<div class="panel" style="margin-top:16px"><div class="row"><span class="cap" data-t>Meeting room</span><strong id="roomState" class="runningText"></strong></div><div id="room"></div><p id="answering" role="status"></p>
 <form id="compose" class="row"><textarea id="draft" maxlength="4000" rows="2" required></textarea>
+<select id="who"><option value="claude,codex" data-t>Claude and Codex answer</option><option value="claude" data-t>Claude answers</option><option value="codex" data-t>Codex answers</option><option value="" data-t>Nobody answers</option></select>
 <button id="send"></button><button type="button" id="newTopic" data-t>New topic</button><button type="button" id="closeTopic"></button></form>
 <p id="roomError" role="status"></p></div>
 </div>
@@ -274,9 +279,9 @@ function render(data){
 }
 const people={user:T('You'),claude:'Claude',codex:'Codex'};
 const kinds={topic:T('Topic'),proposal:T('Proposal'),review:T('Review'),decision:T('Decision')};
-let topic=0,sending=false,writes=0;      // writes: an answer that was asked for before one is out of date
+let shown='',topic=0,sending=false,writes=0;      // writes: an answer that was asked for before one is out of date
 function otherRoom(){      // maybe of another clone, where the numbers mean something else
- writes++;topic=0;$('room').replaceChildren();$('roomState').textContent='';$('send').textContent=T('Open topic');$('newTopic').hidden=$('closeTopic').hidden=true;
+ writes++;topic=0;shown='';$('answering').textContent='';$('room').replaceChildren();$('roomState').textContent='';$('send').textContent=T('Open topic');$('newTopic').hidden=$('closeTopic').hidden=true;
  if($('draft').value)$('roomError').textContent=T('This may be another room. Check the text before you send it.');
 }
 $('draft').placeholder=T('Message to Claude and Codex');
@@ -287,7 +292,7 @@ async function write(action){
  const text=$('draft').value,mine=++writes;
  try{
   const res=await fetch('/meeting',{method:'POST',headers:{'X-Arcade-Token':sessionStorage.getItem('token')||'','Content-Type':'application/json'},
-   body:JSON.stringify({action,topic,text}),signal:AbortSignal.timeout(7000)});
+   body:JSON.stringify({action,topic,text,agents:$('who').value.split(',').filter(Boolean)}),signal:AbortSignal.timeout(7000)});
   if(res.status!==200&&res.status!==409)throw Error();
   const reply=await res.json();
   if(mine!==writes){sending=false;return}
@@ -297,6 +302,10 @@ async function write(action){
  }catch{$('roomError').textContent=T('No answer. Check above whether it arrived. The text is still here.')}
  sending=false;
 }
+$('who').setAttribute('aria-label',T('Who answers'));
+$('who').value=localStorage.getItem('who')??'claude,codex';
+if($('who').selectedIndex<0)$('who').selectedIndex=0;
+$('who').onchange=()=>localStorage.setItem('who',$('who').value);
 $('compose').onsubmit=e=>{e.preventDefault();write(topic?'send':'start')};
 $('newTopic').onclick=()=>{if($('compose').reportValidity())write('start')};
 $('closeTopic').onclick=()=>write('stop');
@@ -308,13 +317,20 @@ function renderRoom(room){
  $('closeTopic').textContent=T('Close #{n}',{n:topic});
  $('newTopic').hidden=$('closeTopic').hidden=!topic;
  $('roomState').textContent=room?.id?'#'+room.id+' · '+(room.open?T('open'):T('closed'))+(room.topics>1?' · '+T('{n} open topics',{n:room.topics}):''):'';
- $('room').replaceChildren(...(room?.messages||[]).map(([ts,author,kind,text])=>{
+ $('answering').textContent=[...(room?.answering||[]).map(a=>T('{name} is answering …',{name:people[a]})),
+  ...(room?.failed||[]).map(([a,why])=>T('{name} could not answer: {why}',{name:people[a],why}))].join(' · ');
+ const shows=JSON.stringify([room?.id,room?.messages]);
+ if(shows===shown)return;           // keeps the place while reading, and what is selected
+ const box=$('room'),follow=box.scrollHeight-box.scrollTop-box.clientHeight<40||!shown;
+ shown=shows;
+ box.replaceChildren(...(room?.messages||[]).map(([ts,author,kind,text])=>{
   const row=document.createElement('p'),who=document.createElement('b');
   who.textContent=people[author]||'?';
   row.append(clock(ts*1000)+' · ',who,(kinds[kind]?' · '+kinds[kind]:'')+': '+text);     // text only, never as HTML
   return row;
  }));
- if(!room?.messages?.length){const p=document.createElement('p');p.textContent=T('Nothing yet.');$('room').append(p)}
+ if(!room?.messages?.length){const p=document.createElement('p');p.textContent=T('Nothing yet.');box.append(p)}
+ if(follow)box.scrollTop=box.scrollHeight;
 }
 function animate(t){
  const paused=reducedMotion.matches;
