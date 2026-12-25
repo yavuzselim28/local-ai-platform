@@ -415,10 +415,14 @@ class TestMigrated(unittest.TestCase):
             for path, sql in ((good, "create table alembic_version(version_num); insert into alembic_version values ('a1')"), (old, "create table x(y)")):
                 with contextlib.closing(sqlite3.connect(path)) as c:
                     c.executescript(sql)
-            for backup, pod, answer, want in ((good, "p", (0, '["ok", ["a1"]]'), False), (good, "p", (0, '["ok", ["b2"]]'), True),
-                                              (good, "p", (0, '["row missing", ["a1"]]'), None), (good, "p", (0, '["ok", []]'), None),
-                                              (good, "p", (1, "Error"), None), (good, "p", (0, "warning"), None), (good, "?", (0, '["ok", ["a1"]]'), None),
-                                              (old, "p", (0, '["ok", ["a1"]]'), None), (Path(d) / "none.db", "p", (0, '["ok", ["a1"]]'), None)):
+            with contextlib.closing(sqlite3.connect(good)) as c:
+                layout = json.dumps([list(r) for r in c.execute(db.LAYOUT)])
+            ok = lambda version, layout=layout: (0, f'["ok", {version}, {layout}]')  # noqa: E731
+            for backup, pod, answer, want in ((good, "p", ok('["a1"]'), False), (good, "p", ok('["b2"]'), True),
+                                              (good, "p", ok('["a1"]', '[["table", "half", "create table half(x)"]]'), True),      # stopped halfway
+                                              (good, "p", (0, f'["row missing", ["a1"], {layout}]'), None), (good, "p", ok("[]"), None),
+                                              (good, "p", (1, "Error"), None), (good, "p", (0, "warning"), None), (good, "?", ok('["a1"]'), None),
+                                              (old, "p", ok('["a1"]'), None), (Path(d) / "none.db", "p", ok('["a1"]'), None)):
                 with self.subTest(backup=backup.name, pod=pod, answer=answer), \
                         mock.patch.multiple(db, run=lambda *a, answer=answer, **k: answer, _pods=lambda pod=pod: [pod]):
                     self.assertIs(db.migrated(backup), want)

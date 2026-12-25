@@ -163,6 +163,18 @@ class TestThinkBudget(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 502)
         ctx.exception.close()
 
+    def test_nothing_after_the_end_of_an_answer_counts(self):
+        import io
+        from gateway.stream import relay_stream
+
+        def model(*end):
+            yield b'data: {"choices": [{"delta": {"content": "51"}}]}\n'
+            yield b"\n"
+            yield from end
+            raise ConnectionResetError("after the end")
+        for end in ((b"data: [DONE]\n",), (b"data:[DONE]\r\n", b"\r\n")):
+            self.assertEqual(relay_stream(io.BytesIO(), model(*end), "daily", "m"), ("51", False))
+
     def test_client_that_goes_away_stops_the_model(self):
         from gateway.forward import Forwarder
         gone = mock.Mock(**{"wfile.write.side_effect": BrokenPipeError()})
@@ -232,8 +244,10 @@ class TestThinkBudget(unittest.TestCase):
                     time.sleep(0.01)
             t = threading.Thread(target=watch)
             t.start()
-            _, _, row = self.chat("qwen-daily")
-            done.set(); t.join()
+            try:
+                _, _, row = self.chat("qwen-daily")
+            finally:
+                done.set(); t.join()
             self.assertEqual((row["target"], max(seen)), ("coder", 1))
             deadline = time.time() + 2
             while app.coder._active and time.time() < deadline:

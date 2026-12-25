@@ -79,11 +79,13 @@ def relay_stream(out, resp, target: str, model: str, timing: dict | None = None,
         try:
             raw = next(source, None)
         except UpstreamError as e:
+            if done:            # nothing is missing
+                break
             raise UpstreamError(str(e), content) from e
         if raw is None:
             break
         line = raw.decode("utf-8", "replace")
-        done = done or line.strip() == "data: [DONE]"
+        done = done or line.replace(" ", "").strip() == "data:[DONE]"
         if think_budget_s > 0 and timing.get("answer_s") is None:
             piece = reasoning_delta(line)
             if piece:
@@ -107,6 +109,8 @@ def relay_stream(out, resp, target: str, model: str, timing: dict | None = None,
         content += content_delta(line)
         if raw in (b"\n", b"\r\n"):  # end of an SSE event → flush and check
             out.flush()
+            if done:            # do not wait for the model to close the connection
+                break
             if len(content) - checked_at >= CHECK_EVERY:
                 checked_at = len(content)
                 reason = detect_loop(content)
