@@ -118,6 +118,7 @@ class TestReleaseChannel(unittest.TestCase):
             if self.component_fails:
                 a.r.add("mlx-lm", "Update", FAIL, "kaputt")
         a.pinned_components = components
+        a.recovery.update = a.scan.update = lambda: None
         a.brew.update = a.docker.update = lambda: self.fail("release channel must not update unpinned software")
         return a.run()
 
@@ -319,6 +320,7 @@ class TestReleaseChannel(unittest.TestCase):
         for name in ("rollout", "revision"):
             with self.subTest(name):
                 a = PatchAgent("daily", channel="release")
+                a.recovery.update = a.scan.update = lambda: None
                 a.k8s_ready, a.webui.backup = (lambda: True), lambda: self.fail("no backup needed")
                 a.webui.rollout = lambda name=name: "" if name == "rollout" else "1"
                 saved = self.release.argo_app

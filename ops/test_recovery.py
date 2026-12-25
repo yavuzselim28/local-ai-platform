@@ -90,8 +90,9 @@ class TestSchedule(RecoveryCase):
 
     def test_a_crash_does_not_cost_the_report(self):
         a = PatchAgent("daily")
-        with mock.patch.object(a, "updates"), mock.patch.object(a.recovery, "update", side_effect=KeyError("x")):
+        with mock.patch.object(a, "updates"), mock.patch.object(a.recovery, "update", side_effect=KeyError("x")), mock.patch.object(a.scan, "update") as scan:
             self.assertEqual(a.run().level, lib.FAIL)
+            scan.assert_called_once()
 
 
 class TestTrials(RecoveryCase):

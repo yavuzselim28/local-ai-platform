@@ -16,5 +16,16 @@ _STATE_TMP = tempfile.TemporaryDirectory()
 lib.STATE_DIR = Path(_STATE_TMP.name)
 lib.PIPX_VENVS = lib.STATE_DIR / "no-pipx"          # nor touch the installed programs
 lib.BACKUP_DIR = lib.STATE_DIR / "backups"          # nor the backups
+real_run = lib.run          # for the tests of run() itself
+
+
+def _guarded(cmd, *args, **kwargs):
+    """Nor reach the clusters and services of this Mac: a test has to replace run() for these."""
+    if os.path.basename(cmd[0]) in ("kubectl", "docker", "grype", "launchctl", "pipx", "brew", "helm"):
+        raise AssertionError(f"a test would really start: {' '.join(map(str, cmd))[:200]}")
+    return real_run(cmd, *args, **kwargs)
+
+
+lib.run = _guarded
 from agents import quality                   # noqa: E402
 quality.STORE = lib.STATE_DIR / "quality"           # nor see the reviews of this Mac

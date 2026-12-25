@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import testing  # noqa: F401  (first: language, state folder)
+import testing  # first: language, state folder
 import lib
 from lib import version_kind
 
@@ -49,8 +49,8 @@ class TestClusterSelection(unittest.TestCase):
         saved, lib.subprocess.run = lib.subprocess.run, lambda cmd, **k: seen.append(cmd) or \
             lib.subprocess.CompletedProcess(cmd, 0, "", "")
         try:
-            lib.run(["kubectl", "get", "pods"])
-            lib.run(["git", "status"])
+            testing.real_run(["kubectl", "get", "pods"])
+            testing.real_run(["git", "status"])
         finally:
             lib.subprocess.run = saved
         self.assertEqual(seen, [["kubectl", *lib.ENVIRONMENT.kubectl, "get", "pods"], ["git", "status"]])
