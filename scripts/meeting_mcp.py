@@ -53,6 +53,8 @@ def dispatch(request, room, agent):
         return None
     response = {"jsonrpc": "2.0", "id": request["id"]}
     method, params = request.get("method"), request.get("params") or {}
+    if not isinstance(params, dict):
+        return {**response, "error": {"code": -32602, "message": "Invalid params"}}
     if method == "initialize":
         version = params.get("protocolVersion")
         result = {"protocolVersion": version if version in VERSIONS else "2025-06-18",

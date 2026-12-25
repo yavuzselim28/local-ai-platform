@@ -99,6 +99,7 @@ class TestMeeting(unittest.TestCase):
             meeting.main(["status"])
         lines = "\n".join(str(c.args[0]) for c in out.call_args_list).split("\n")
         self.assertEqual([line for line in lines if "decision" in line and not line.startswith("    | ")], [])
+        self.assertEqual(len([line for line in lines if line.startswith("    | #")]), 2)
         self.assertNotIn("\r", "".join(lines))
 
     def test_user_decides(self):
@@ -114,6 +115,10 @@ class TestMeeting(unittest.TestCase):
         topic = self.room.start("test")
         with self.assertRaises(ValueError):
             meeting_mcp.call(self.room, "claude", "room_send", {"topic": topic, "text": "test", "author": "user"})
+
+    def test_wrong_params_are_answered(self):
+        reply = meeting_mcp.dispatch({"id": 7, "method": "tools/call", "params": ["x"]}, self.room, "claude")
+        self.assertEqual((reply["id"], reply["error"]["code"]), (7, -32602))
 
     def test_two_stdio_clients(self):
         home = self.root / "home"

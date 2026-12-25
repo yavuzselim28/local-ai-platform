@@ -140,8 +140,11 @@ class TestThinkBudget(unittest.TestCase):
                 return {}, {"pages": 1, "ocr_pages": asks}
             request = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/layout-parsing", b"{}", {"Content-Type": "application/json"})
             with mock.patch("gateway.server.layout_parsing", layout), mock.patch("gateway.server.target_up", return_value=True), \
-                    self.assertRaises(urllib.error.HTTPError) if fails else contextlib.nullcontext():
+                    self.assertRaises(urllib.error.HTTPError) if fails else contextlib.nullcontext() as refused:
                 urllib.request.urlopen(request, timeout=5).close()
+            if fails:
+                refused.exception.close()
+                self.assertEqual(refused.exception.code, 500)
         for asks, fails in ((0, False), (3, False), (2, True)):
             recognize(asks, fails)
         self.assertEqual((seen, self.gateway.app.activity.snapshot()["active"]), ([{}, {"ocr": 1}, {"ocr": 1}], {}))

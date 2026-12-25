@@ -34,6 +34,7 @@ OPS = {"health", "patch", "rotate", "scan", "recovery"}
 STEPS = {"release", "brew", "docker", "webui", "kubernetes", "mlx", "mempalace"}      # of a patch run, besides the agents
 AGENTS = {"health", "rotate", "scan", "recovery", "eval"}
 HEALTH_S = 3
+REQUEST_S = 30        # whatever the browser asks for
 PORT = 8787
 HTML = Path(__file__).with_suffix(".html")
 
@@ -129,19 +130,26 @@ def hang_up(sock):
         sock.shutdown(socket.SHUT_RDWR)
 
 
+@contextlib.contextmanager
+def at_most(seconds, sock):
+    """The timeout of a socket starts again with every byte, this one does not."""
+    end = threading.Timer(seconds, hang_up, [sock])
+    end.daemon = True
+    end.start()
+    try:
+        yield
+    finally:
+        end.cancel()
+
+
 def health():
     with contextlib.suppress(OSError, http.client.HTTPException, ValueError, AttributeError):
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", config.GATEWAY_PORT, timeout=1.5)) as conn:
             conn.connect()
-            end = threading.Timer(HEALTH_S, hang_up, [conn.sock])      # the timeout starts again with every byte
-            end.daemon = True
-            end.start()
-            try:
+            with at_most(HEALTH_S, conn.sock):
                 conn.request("GET", "/health", headers=config.dashboard_headers())      # a proof, never the key itself
                 response = conn.getresponse()
                 data = json.loads(response.read(8192)) if response.status == 200 else None
-            finally:
-                end.cancel()
             return data if isinstance(data, dict) else None
     return None
 
@@ -235,6 +243,10 @@ class Handler(BaseHTTPRequestHandler):
     token = ""
     timeout = 10        # a connection that says nothing must not stay
 
+    def handle(self):
+        with at_most(REQUEST_S, self.connection), contextlib.suppress(ConnectionError):
+            super().handle()
+
     def host_ok(self):
         return self.headers.get("Host") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
 
@@ -304,8 +316,10 @@ def already_running(token):
     nonce = secrets.token_hex(16)
     with contextlib.suppress(OSError, http.client.HTTPException):
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)) as conn:
-            conn.request("GET", "/alive/" + nonce)
-            return bool(token) and hmac.compare_digest(conn.getresponse().read(100), answer(token, nonce))
+            conn.connect()
+            with at_most(HEALTH_S, conn.sock):
+                conn.request("GET", "/alive/" + nonce)
+                return bool(token) and hmac.compare_digest(conn.getresponse().read(100), answer(token, nonce))
     return False
 
 

@@ -13,12 +13,12 @@ class TestSessions(unittest.TestCase):
     def test_only_live_interactive_sessions(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            table = {i: (1, "claude") for i in range(10, 15)}
-            for pid, status in enumerate(("busy", "idle", "waiting", "unknown", "busy", "busy"), 10):
+            table = {i: (1, "claude") for i in (*range(10, 15), 16)}
+            for pid, status in enumerate(("busy", "idle", "waiting", "busy", "busy", "busy", "unknown"), 10):
                 data = {"pid": pid, "kind": "interactive" if pid != 14 else "other", "status": status, "name": "private"}
                 (root / f"{pid}.json").write_text(json.dumps(data))
             (root / "13.json").write_text("{")
-            self.assertEqual(claude_sessions(root, table), {"count": 3, "busy": 1, "idle": 1, "waiting": 1, "tools": []})
+            self.assertEqual(claude_sessions(root, table), {"count": 4, "busy": 1, "idle": 1, "waiting": 1, "tools": []})
             self.assertEqual(claude_sessions(root, {})["count"], 0)
 
     def test_codex_uses_only_open_files_and_never_reads_them(self):
@@ -32,7 +32,7 @@ class TestSessions(unittest.TestCase):
                 if i < 2:
                     lines.extend([f"n{path}"] * 2)
             lines.extend(["p88", f"n{path}"])
-            with patch.object(Path, "open", side_effect=AssertionError):
+            with patch.object(Path, "open", side_effect=AssertionError), patch("builtins.open", side_effect=AssertionError), patch("os.open", side_effect=AssertionError):
                 self.assertEqual(codex_sessions(root, {35: (1, "codex")}, lines, 100),
                                  {"count": 2, "recent": 1, "tools": []})
 
