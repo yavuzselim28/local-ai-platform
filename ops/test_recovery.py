@@ -142,6 +142,12 @@ class TestTrials(RecoveryCase):
         self.assertEqual([level for _, level in self.checks()], [lib.WARN, lib.OK])
         self.assertIn("webui", self.state["good"])
 
+    def test_damaged_notes_are_renewed_at_once(self):
+        self.state = None
+        with mock.patch.multiple(rec.Recovery, backup=mock.DEFAULT, trials=mock.DEFAULT) as m, mock.patch.object(rec, "load_state", return_value={"trial": rec.time.time()}):
+            rec.Recovery(self.job).update()
+            m["trials"].assert_called_once()
+
     def test_only_a_refusal_proves_the_password(self):
         self.assertIsNone(rec.post_status(f"http://127.0.0.1:{rec.free_port()}/mcp", {}))        # nobody there is no refusal
 

@@ -135,3 +135,19 @@ class TestNoPersonalPaths(unittest.TestCase):
             self.assertNotIn(b"@HOME@", out)
             self.assertNotIn(b"@REPO@", out)
             self.assertNotIn(b"@NAME@", out)
+
+
+class TestPrivateFile(unittest.TestCase):
+    def test_only_leftovers_of_the_same_automatic_backup_go(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            stay = (".webui-manual-export.part", ".webui-2026-12-01_093000-before-x.db.part", ".mempalace-2026-12-01_093000.tar.gz.part",
+                    ".webui-2026-12-01_093000.db", "webui-2026-12-01_093000.db", "webui-2026-12-01_093000.db.part", ".webui-x-2026-12-01_093000.db.part")
+            for name in (*stay, ".webui-2026-12-01_093000.db.part", ".webui-2026-12-01_093000-2.db.part"):
+                (folder / name).write_text("x")
+            with lib.private_file(folder / "webui-by-hand.db") as part:
+                part.write_text("new")
+            self.assertEqual(len(list(folder.iterdir())), 10)                   # another name: nothing is cleared up
+            with lib.private_file(folder / "webui-2026-12-02_093000.db") as part:
+                part.write_text("new")
+            self.assertEqual({f.name for f in folder.iterdir()}, {*stay, "webui-by-hand.db", "webui-2026-12-02_093000.db"})

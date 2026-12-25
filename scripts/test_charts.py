@@ -55,8 +55,11 @@ class TestOpenWebuiChart(unittest.TestCase):
         parent = r"parentRefs: \[\{group: gateway.networking.k8s.io, kind: Gateway, name: main, namespace: \S+, sectionName: \S+\}\]\n"
         everything = r"matches: \[\{path: \{type: PathPrefix, value: /\}\}\]\n"
         backend = r'backendRefs: \[\{group: "", kind: Service, name: %s, port: \d+, weight: 1\}\]\n'
-        routes = {re.search(r"^  name: (\S+)", d, re.M)[1]: d for d in render("charts/gateway").split("\n---\n") if re.search(r"^kind: \w+Route$", d, re.M)}
-        self.assertEqual(sorted(routes), ["argocd", "argocd-to-https", "open-webui"])
+        found = [(re.search(r"^kind: (\w+)", d, re.M)[1], re.search(r"^  name: (\S+)", d, re.M)[1], d)
+                 for d in render("charts/gateway").split("\n---\n") if re.search(r"^kind: \w+Route$", d, re.M)]
+        self.assertEqual(sorted(f[:2] for f in found), [("HTTPRoute", "argocd-to-https"), ("HTTPRoute", "open-webui"), ("TLSRoute", "argocd")])
+        routes = {name: d for _, name, d in found}
+        self.assertIn("requestRedirect: {scheme: https, port: 443,", routes["argocd-to-https"])
         for name, needs in (("argocd", (parent, backend % "argocd-server")), ("argocd-to-https", (parent, everything)),
                             ("open-webui", (parent, everything, backend % "open-webui"))):
             for need in needs:

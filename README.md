@@ -159,11 +159,16 @@ ArgoCD at the `origin` of this checkout, so a fork or clone follows its own repo
 Envoy Gateway and ArgoCD itself are upstream manifests, kept up to date by the patch agent. In a new cluster both must be there
 before the bootstrap; Envoy Gateway also brings the CRDs of the Gateway API:
 `kubectl apply --server-side -f https://github.com/envoyproxy/gateway/releases/download/VERSION/install.yaml` (version: `versions.json`).
-A cluster from before v1.11.0 still has ingress-nginx, which is no longer maintained. Before the new version arrives there: install
-Envoy Gateway as above, then remove the old one with the manifest it came from, so that ports 80 and 443 are free:
-`kubectl delete -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/cloud/deploy.yaml`
-(kind: `provider/kind`). ArgoCD does the rest. Until
-then only `http://localhost:3000` answers.
+
+**A cluster from before v1.11.0** still has ingress-nginx, which is no longer maintained. Before the new version arrives there:
+
+1. Install Envoy Gateway as above and wait: `kubectl -n envoy-gateway-system rollout status deploy/envoy-gateway`
+2. Look at what is in the old namespace. The next step deletes all of it, also what you added yourself: `kubectl -n ingress-nginx get all,cm,secret,pvc`
+3. Free the ports 80 and 443 (kind: `provider/kind`):
+   `kubectl delete -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/cloud/deploy.yaml`
+
+ArgoCD does the rest with the new version. Until then only Open WebUI on its own port answers (`http://localhost:3000`). The way
+back is the same manifest with `kubectl apply -f`.
 
 > Open WebUI stores its model connections in its database; change them under Admin Settings → Connections.
 

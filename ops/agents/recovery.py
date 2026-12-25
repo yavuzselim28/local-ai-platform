@@ -186,11 +186,12 @@ TRIALS = (("webui", ".db", "Open WebUI", try_webui), ("mempalace", ".tar.gz", "M
 class Recovery(Component):
     def update(self) -> None:
         """The part of the daily run."""
-        if proven_backups() is None:
+        damaged = proven_backups() is None
+        if damaged:
             self.r.add(tr("Backups"), tr("Backup trial"), WARN, tr("the notes about proven backups cannot be read. No old backup is deleted "
                                                                   "until all newest ones have passed a trial"))
         self.backup()
-        if time.time() - load_state("recovery").get("trial", 0) > TRIAL_EVERY:
+        if damaged or time.time() - load_state("recovery").get("trial", 0) > TRIAL_EVERY:
             self.act(tr("try out the newest backups with a copy"))
             if not self.dry_run and self.trials():
                 save_state("recovery", {**load_state("recovery"), "trial": time.time()})

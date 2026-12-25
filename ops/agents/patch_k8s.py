@@ -4,6 +4,7 @@ Patches always; minor/major versions automatically if the scout read the release
 otherwise queued for "ai ops approve"."""
 from __future__ import annotations
 
+import json
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from i18n import tr
 from lib import FAIL, INFO, OK, WARN, Update, load_state, log_change, parse_version, run, save_state, version_kind
 
 ARGOCD_MANIFEST = "https://raw.githubusercontent.com/argoproj/argo-cd/{v}/manifests/install.yaml"
-ENVOY = "envoy-gateway-system"
+ENVOY, ENVOY_CONTROLLER = "envoy-gateway-system", "gateway.envoyproxy.io/gatewayclass-controller"
 ENVOY_MANIFEST = "https://github.com/envoyproxy/gateway/releases/download/{v}/install.yaml"      # with the CRDs of the Gateway API
 
 
@@ -26,14 +27,24 @@ def _delete_certgen_job() -> None:   # jobs are immutable → delete before appl
 def _proxies_follow(version: str) -> bool:
     """Envoy Gateway replaces the Envoy of every gateway itself, a moment after its own start. Their second container has
     its version, so it shows whether that has happened."""
-    gateways, proxies = (run(["kubectl", "get", *what], timeout=20, stderr=False) for what in (
-        ("gateway", "-A", "-o", 'jsonpath={range .items[*]}{.metadata.name}|{.status.conditions[?(@.type=="Programmed")].status}{"\\n"}{end}'),
-        ("deploy", "-n", ENVOY, "-l", "app.kubernetes.io/managed-by=envoy-gateway", "-o",
-         'jsonpath={range .items[*]}{.metadata.name}|{.spec.template.spec.containers[?(@.name=="shutdown-manager")].image}{"\\n"}{end}')))
-    if gateways[0] or proxies[0]:
+    replies = [run(["kubectl", "get", *what, "-o", "json"], timeout=20, stderr=False) for what in (
+        ("gatewayclasses,gateways", "-A"), ("deploy", "-n", ENVOY, "-l", "app.kubernetes.io/managed-by=envoy-gateway"))]
+    if any(rc for rc, _ in replies):
         return False
-    ready, images = ([line.split("|")[1] for line in out.split()] for _, out in (gateways, proxies))
-    return len(images) >= len(ready) and all(r == "True" for r in ready) and all(i.split("@")[0].endswith(f":{version}") for i in images)
+    try:
+        objects, proxies = (json.loads(out)["items"] for _, out in replies)
+        ours = {o["metadata"]["name"] for o in objects if o["kind"] == "GatewayClass" and o["spec"]["controllerName"] == ENVOY_CONTROLLER}
+        owner = "gateway.envoyproxy.io/owning-gateway-"
+        images = {(p["metadata"]["labels"].get(owner + "namespace"), p["metadata"]["labels"].get(owner + "name")):
+                  [c["image"].split("@")[0] for c in p["spec"]["template"]["spec"]["containers"] if c["name"] == "shutdown-manager"] for p in proxies}
+        for g in (o for o in objects if o["kind"] == "Gateway" and o["spec"]["gatewayClassName"] in ours):     # others may run some too
+            programmed = any(c["type"] == "Programmed" and c["status"] == "True" for c in g.get("status", {}).get("conditions", []))
+            image = images.get((g["metadata"]["namespace"], g["metadata"]["name"]))
+            if not programmed or not image or not image[0].endswith(f":{version}"):
+                return False
+    except (ValueError, KeyError, TypeError):
+        return False
+    return True
 
 
 # Kubernetes components installed from upstream manifests (no Helm): update = new manifest

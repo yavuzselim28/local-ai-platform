@@ -188,11 +188,18 @@ def new_backup(folder: Path, prefix: str, suffix: str) -> Path:
     return path
 
 
+BACKUPS = {"webui": ".db", "mempalace": ".tar.gz"}      # kind → suffix
+
+
+def automatic_name(name: str, prefix: str, suffix: str) -> re.Match | None:
+    """Only names new_backup() gives (until 2026-12-24 without seconds) count, not those with a name added by hand
+    (webui-…-before-x.db)."""
+    return re.fullmatch(rf"{re.escape(prefix)}-(\d{{4}}-\d\d-\d\d_\d{{4}})(?:(\d\d)(?:-(\d+))?)?{re.escape(suffix)}", name)
+
+
 def automatic_backups(folder: Path, prefix: str, suffix: str) -> list[Path]:
-    """Oldest first. Only names new_backup() gives (until 2026-12-24 without seconds) count, not those with a name added by
-    hand (webui-…-before-x.db)."""
-    auto = re.compile(rf"{re.escape(prefix)}-(\d{{4}}-\d\d-\d\d_\d{{4}})(?:(\d\d)(?:-(\d+))?)?{re.escape(suffix)}")
-    found = [(m[1], m[2] or "00", int(m[3] or 1), p) for p in folder.glob("*") if (m := auto.fullmatch(p.name))]
+    """Oldest first."""
+    found = [(m[1], m[2] or "00", int(m[3] or 1), p) for p in folder.glob("*") if (m := automatic_name(p.name, prefix, suffix))]
     return [p for *_, p in sorted(found)]
 
 
@@ -200,7 +207,7 @@ def proven_backups() -> dict[str, str] | None:
     """The last backup per kind that passed a trial (agents/recovery.py), None if the notes about it are damaged."""
     state = read_state("recovery")
     good = (state or {}).get("good", {})
-    if state is None or not isinstance(good, dict) or not all(re.fullmatch(rf"{re.escape(k)}-\d{{4}}-\d\d-\d\d_\d{{4}}[\w.-]*", str(v)) for k, v in good.items()):
+    if state is None or not isinstance(good, dict) or not all(k in BACKUPS and automatic_name(str(v), k, BACKUPS[k]) for k, v in good.items()):
         return None
     return good
 
@@ -221,8 +228,11 @@ def private_file(dest: Path):
     """A new file for the block, only for the owner. It gets its name only once the block is through: an interrupted backup
     must not look like one."""
     part = dest.with_name(f".{dest.name}.part")
-    for old in dest.parent.glob(f".{dest.name.split('-')[0]}-*.part"):        # of a run that was killed; runs never overlap
-        old.unlink(missing_ok=True)
+    for kind, suffix in BACKUPS.items():
+        if automatic_name(dest.name, kind, suffix):
+            for old in dest.parent.glob(".*.part"):       # of a run that was killed; runs never overlap
+                if automatic_name(old.name[1:].removesuffix(".part"), kind, suffix):
+                    old.unlink(missing_ok=True)
     try:
         part.unlink(missing_ok=True)
         part.touch(0o600)
