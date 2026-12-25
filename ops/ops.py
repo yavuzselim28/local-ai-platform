@@ -11,6 +11,7 @@
   python3 ops/ops.py patch               # update everything: Brew (incl. Docker Desktop), Open WebUI, ArgoCD,
                                          # ingress-nginx, mlx-lm, MemPalace — then a health check
   python3 ops/ops.py patch --dry-run     # only show what would happen
+  python3 ops/ops.py recovery            # start Open WebUI and MemPalace with copies of their newest backups
   python3 ops/ops.py admin-key           # check the Open WebUI admin key on the clipboard and store it
   python3 ops/ops.py rotate              # rotate the gateway key now, without downtime (otherwise every 90 days in the
                                          # patch run; --dry-run only checks the requirements)
@@ -34,10 +35,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import time                                    # noqa: E402
 import traceback                               # noqa: E402 — imported up front: a crash can come from a vanished stdlib
 from datetime import datetime, timedelta       # noqa: E402
-from lib import (ENVIRONMENT, FAIL, HOST_LOCK, LEVEL_ORDER, REPORT_DIR, WARN, Lock, git, load_state,  # noqa: E402
+from lib import (ENVIRONMENT, FAIL, HOST_LOCK, LEVEL_ORDER, REPORT_DIR, WARN, Lock, Result, git, load_state,  # noqa: E402
                  notify, pending_approvals, run, save_state)
 from agents.health import run_health          # noqa: E402
 from agents.patch import PatchAgent           # noqa: E402
+from agents.patch_base import Job              # noqa: E402
+from agents.recovery import Recovery          # noqa: E402
 from agents.reporter import report            # noqa: E402
 from agents.rotate import run_rotation        # noqa: E402
 from agents.scout import run_scout            # noqa: E402
@@ -196,6 +199,10 @@ def main() -> int:
         elif a.command == "rotate":
             results = [run_rotation(force=True, dry_run=a.dry_run)]
             name = "rotate" + ("-dryrun" if a.dry_run else "")
+        elif a.command == "recovery":
+            job = Job(Result(agent="recovery"))
+            Recovery(job).trials()
+            results, name = [job.r], "recovery"
         else:
             results = [run_health(with_updates=not a.no_updates)]
             name = "health"

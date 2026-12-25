@@ -30,6 +30,10 @@ COMMANDS = {
               N_("Brew (incl. Docker Desktop), Open WebUI, ArgoCD, ingress-nginx, mlx-lm, MemPalace and — when\n"
                  "due — the gateway key rotation. Every step with rollback. Runs daily at 9:30 by itself."),
               [DRY_RUN, NO_AI, QUIET, ("--auto", N_("only run if today's scheduled run has not happened (launchd)"))]),
+    "recovery": (N_("try out the newest backups with a copy"),
+                 N_("Starts Open WebUI and MemPalace with copies of their newest backups, without touching the running system.\n"
+                    "The daily run does this once a week by itself and backs up Open WebUI every day."),
+                 [NO_AI, QUIET]),
     "approve": (N_("review and approve queued major updates"),
                 N_("Minor/major versions where the scout found something relevant wait here for your y/n."),
                 [("--yes", N_("apply all queued updates without asking")), DRY_RUN, NO_AI]),
@@ -49,6 +53,6 @@ COMMANDS = {
 # overview of "ops --help", grouped by task
 GROUPS = (
     (N_("Look"), ("status", "report")),
-    (N_("Check and update"), ("health", "patch", "approve", "versions")),
+    (N_("Check and update"), ("health", "patch", "recovery", "approve", "versions")),
     (N_("Secrets"), ("rotate", "admin-key")),
 )

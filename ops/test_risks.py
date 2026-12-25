@@ -52,6 +52,12 @@ class TestRisks(unittest.TestCase):
         for text in (F["reason"], F["fix"], "requests hang.", "use with"):      # everything is shown before a decision
             self.assertIn(text, shown)
 
+    def test_same_reason_with_another_fix_is_kept(self):
+        for name, fix in (("codex", "close it"), ("claude", "use with"), ("claude", "use with")):
+            risks.record(self.store, review(dict(F, fix=fix), name=name), unchanged)
+        item, = self.items()
+        self.assertEqual([a["fix"] for a in item["also"]], ["use with"])      # the other one once, not twice
+
     def test_different_findings_stay_apart(self):
         risks.record(self.store, review(F, OTHER, dict(F, location="ops/b.py: load_all()"), dict(F, location="ops/a.py: save_all()")), unchanged)
         self.assertEqual([i["id"] for i in self.items()], [1, 2, 3, 4])

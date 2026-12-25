@@ -1,4 +1,5 @@
 """Tests for the order of a patch run."""
+import contextlib
 import json
 import subprocess
 import tempfile
@@ -19,18 +20,18 @@ class TestPatchModes(unittest.TestCase):
     def calls(self, k8s=True):
         a = PatchAgent("daily", dry_run=True)
         seen = []
-        for name in ("brew", "docker", "webui", "k8s", "mlxlm", "mempalace"):
+        for name in ("brew", "docker", "webui", "k8s", "mlxlm", "mempalace", "recovery"):
             getattr(a, name).update = lambda n=name: seen.append(n)
         a.k8s_ready, a.rotation = (lambda: k8s), lambda: seen.append("rotation")
         a.run()
         return seen, a.r
 
     def test_daily_runs_everything(self):
-        self.assertEqual(self.calls()[0], ["brew", "docker", "webui", "k8s", "rotation", "mlxlm", "mempalace"])
+        self.assertEqual(self.calls()[0], ["brew", "docker", "webui", "k8s", "rotation", "mlxlm", "mempalace", "recovery"])
 
     def test_without_k8s_skips_k8s_parts_as_info(self):
         seen, r = self.calls(k8s=False)
-        self.assertEqual(seen, ["brew", "docker", "mlxlm", "mempalace"])
+        self.assertEqual(seen, ["brew", "docker", "mlxlm", "mempalace", "recovery"])
         self.assertEqual(r.level, lib.INFO)
 
     def test_docker_desktop_never_via_brew(self):
@@ -50,7 +51,7 @@ class TestPatchModes(unittest.TestCase):
         a.pins = {"mlx-lm": "2.0"}
         run = lambda cmd, **kw: (0, "1.0") if cmd[0] != "pipx" else (installed.append(cmd[-1]), (0, ""))[1]  # noqa: E731
         with mock.patch.multiple(host, run=run, http_status=lambda url: None, log_change=lambda *x, **k: None,
-                                 ai_stack=mock.Mock(side_effect=OSError("no such file"))):
+                                 ai_stack=mock.Mock(side_effect=OSError("no such file"))), mock.patch.object(a.mlxlm, "_evaluate", lambda: None):
             a.mlxlm.update()
         self.assertEqual((installed, a.r.level), (["mlx-lm==2.0", "mlx-lm==1.0"], lib.FAIL))
         self.assertIn("no such file", a.r.checks[-1].message)
@@ -60,9 +61,39 @@ class TestPatchModes(unittest.TestCase):
         a.pins = {"mlx-lm": "2.0"}
         run = lambda cmd, **kw: (0, "1.0") if cmd[0] != "pipx" else (1 if cmd[-1] == "mlx-lm==1.0" else 0, "")  # noqa: E731
         with mock.patch.multiple(host, run=run, http_status=lambda url: None, log_change=lambda *x, **k: log.append(x[4]),
-                                 ai_stack=mock.Mock(side_effect=OSError("no such file"))):
+                                 ai_stack=mock.Mock(side_effect=OSError("no such file"))), mock.patch.object(a.mlxlm, "_evaluate", lambda: None):
             a.mlxlm.update()
         self.assertEqual((log, a.r.level), (["failed"], lib.FAIL))
+
+    def mlx_update(self, evaluate, stack=lambda *a: contextlib.nullcontext(True)):
+        """(installed versions, [(name, level)] of the report) of an update that passes the live test."""
+        installed, a = [], PatchAgent("daily")
+        a.pins = {"mlx-lm": "2.0"}
+        run = lambda cmd, **kw: (0, "1.0") if cmd[0] != "pipx" else (installed.append(cmd[-1]), (0, ""))[1]  # noqa: E731
+        with mock.patch.multiple(host, run=run, http_status=lambda url: None, log_change=lambda *x, **k: None, ai_stack=stack), \
+                mock.patch.object(a.mlxlm, "_test_ai_stack", lambda: (True, "")), \
+                mock.patch.multiple(host.evaluation, evaluate=evaluate, save=lambda r: None):
+            a.mlxlm.update()
+        return installed, [(c.name, c.level) for c in a.r.checks]
+
+    def test_mlx_lm_quality_is_only_advice(self):
+        def result(speed, *lost):
+            return {"tasks": {i: {"ok": i not in lost, "print": "x", "group": "code"} for i in "abc"},
+                    "speed": {"qwen-fast": {"tokens_s": speed, "memory_gb": 16.0}}}
+        for after, level in ((result(17), lib.OK), (result(17, "a"), lib.OK), (result(17, "a", "b"), lib.WARN), (result(9), lib.WARN)):
+            with self.subTest(after=after):
+                answers = iter([result(17), after])
+                self.assertEqual(self.mlx_update(answers.__next__), (["mlx-lm==2.0"], [("Update", lib.OK), ("ai eval", level)]))
+
+    def test_mlx_lm_update_does_not_depend_on_the_questions(self):
+        self.assertEqual(self.mlx_update(mock.Mock(side_effect=KeyError("x"))), (["mlx-lm==2.0"], [("ai eval", lib.WARN), ("Update", lib.OK)]))
+
+    def test_mlx_lm_is_not_replaced_while_it_runs(self):
+        @contextlib.contextmanager
+        def stays(*a):
+            yield True
+            raise patch_base.StackLeft("still there")
+        self.assertEqual(self.mlx_update(lambda: {}, stays), ([], [("Update", lib.WARN)]))
 
     def test_a_stack_started_for_a_test_leaves_nothing_behind(self):
         """Also if the launcher dies without ending its servers, or does not listen."""

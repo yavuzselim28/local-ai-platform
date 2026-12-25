@@ -15,5 +15,6 @@ import lib                                   # noqa: E402
 _STATE_TMP = tempfile.TemporaryDirectory()
 lib.STATE_DIR = Path(_STATE_TMP.name)
 lib.PIPX_VENVS = lib.STATE_DIR / "no-pipx"          # nor touch the installed programs
+lib.BACKUP_DIR = lib.STATE_DIR / "backups"          # nor the backups
 from agents import quality                   # noqa: E402
 quality.STORE = lib.STATE_DIR / "quality"           # nor see the reviews of this Mac

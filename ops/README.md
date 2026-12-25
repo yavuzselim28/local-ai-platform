@@ -20,6 +20,8 @@ work; the local LLM only summarizes and assesses release notes (where a mistake 
 | Health | `agents/health.py` | Docker/K8s, pods (container status + restarts since the last run), disk/swap/RAM, AI stack incl. a real 1-token request to the Daily model and memory (MemPalace), ArgoCD sync, repo, available updates. Changes nothing. |
 | Patch | `agents/patch.py` (order), `agents/patch_*.py` (one per component) | One daily run updates everything: Homebrew, Docker Desktop (its own updater, no sudo — Docker/Kubernetes are awaited afterwards), Open WebUI via GitOps (DB backup → commit + push of `charts/open-webui/values.yaml` → ArgoCD rolls out → version check → on failure `git revert` + push; skipped if Kubernetes isn't up), mlx-lm (only while the AI stack is off; test stack + `test_gateway.py --live`, otherwise back), MemPalace (backup on every run with the service briefly stopped; update → check service/integrity/search, otherwise roll back version **and** data), ArgoCD/ingress-nginx: patches always, **minor/major versions automatically if the scout gives the green light**, otherwise queued for `ai ops approve` (rollback to the old version on failure). Every change → `ops/state/changes.jsonl`. Agent commits: `chore: … (Ops-Agent)`. |
 | Scout | `agents/scout.py` | Release notes between installed and newest (for jumps: the `.0` release of every minor version + patches of the target version) → security update? Breaking changes? **Does it affect this setup?** (matched against the ingress annotations, ConfigMaps and K8s version in use). Daily model, otherwise keyword search; only model assessments are cached. |
+| Recovery | `agents/recovery.py` | Backs up Open WebUI every day, also without an update. Once a week, or with `ai ops recovery`, it starts Open WebUI (container without network) and MemPalace (read-only, own port) with **copies** of their newest backups: do they start, are accounts and chats there, does the search answer? Never touches the running system. |
+| Evaluation | `agents/evaluation.py` | `ai eval`: 30 fixed tasks, speed and memory of the local models; also before and after an mlx-lm update. Advice only, see [below](#do-the-models-still-answer-as-well). |
 | Reporter | `agents/reporter.py` | Markdown report `ops/reports/latest.md` + macOS notification; LLM summary only if Daily is already running |
 
 ## Usage
@@ -31,6 +33,7 @@ python3 ops/ops.py approve                    # review queued major updates, app
 python3 ops/ops.py health                     # check state + updates
 python3 ops/ops.py patch                     # what runs automatically every day
 python3 ops/ops.py patch --dry-run           # show what the run would do
+python3 ops/ops.py recovery                  # start copies of the newest backups (ai ops recovery)
 python3 ops/ops.py versions                  # installed versions vs. versions.json (--write: record them)
 python3 ops/ops.py rotate                    # rotate the gateway key now, no downtime (--dry-run: check only)
 python3 ops/ops.py admin-key                 # store the Open WebUI admin key from the clipboard (keychain)
@@ -132,7 +135,21 @@ Limits of the rollback: manifests are reapplied, but CRD changes and newly added
 detects "not running", not subtly changed behaviour. Open WebUI rolls back via `git revert`, including its
 database (`agents/webui_db.py`).
 
+## Do the models still answer as well?
+`ai eval` asks the local models 30 fixed, invented tasks (about 2½ minutes): questions with one right answer, programs that are
+run against tests, one picture. Programs of the model run in a sandbox without network, without writing and without access to the
+home folder. Every programming task has a sample solution that must pass its own tests (`ops/test_evaluation.py`).
+
+- The result is compared with the last one, `ai eval --last` shows it again. The mlx-lm update does the same before and after.
+- It **only advises**: no update is rolled back and no release is blocked because of it.
+- A warning needs two more unsolved than newly solved tasks, 25 % less speed or 20 % more memory.
+- Measured noise (2026-12-25, two unchanged runs): the same 28 of 30 tasks both times, Daily 17.2 and 17.1 tokens/s, Coder 90 and
+  77 tokens/s (test suites ran during the second one), the same memory. With a temperature of 1.6 instead of 0, 10 of the first 13
+  tasks failed. Smaller losses than that have not been measured.
+- Do not chat and do not run anything heavy meanwhile: both change the speed.
+
 ## Deliberately NOT automatic
+- Deleting a backup that failed its trial, or restoring one: a person decides
 - macOS updates, Kubernetes itself (it comes with Docker Desktop)
 - mlx-lm while the AI stack is running (updated on the next run)
 
@@ -144,5 +161,5 @@ repo; ingress-nginx 1.12.8 → 1.15.1 via `ai ops approve`.
 ArgoCD 3.3.8 → 3.3.19, ingress-nginx 1.12.0 → 1.12.8; run under launchd.
 
 Logs: `~/Library/Logs/ops-daily*.log`, `ops-watch.log`. Backups: `~/Backups/webui-*.db`,
-`~/Backups/mempalace-*.tar.gz` (last 5 each; files with a name added by hand, `webui-…-before-x.db`, are never deleted). State: `ops/state/` (restart counters, scout cache, approvals
+`~/Backups/mempalace-*.tar.gz` (last 14 and 5; files with a name added by hand, `webui-…-before-x.db`, are never deleted). State: `ops/state/` (restart counters, scout cache, approvals
 `pending.json`, change log `changes.jsonl`, lock). Reports and state are not in git.

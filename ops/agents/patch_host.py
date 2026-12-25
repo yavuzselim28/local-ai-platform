@@ -5,7 +5,8 @@ import json
 import subprocess
 from pathlib import Path
 
-from agents.patch_base import Component, ai_stack, pipx_install
+from agents import evaluation
+from agents.patch_base import Component, StackLeft, ai_stack, pipx_install
 from i18n import tr
 from lib import FAIL, INFO, OK, REPO_DIR, WARN, docker_desktop_update, http_status, log_change, run, version_kind
 
@@ -86,13 +87,18 @@ class MlxLm(Component):
                     current=current, latest=latest))
         if self.dry_run:
             return
+        try:
+            before = self._evaluate()
+        except StackLeft as e:          # never replace a program that is still running
+            return self.r.add("mlx-lm", "Update", WARN, str(e))
         rc, out = run(pipx_install("mlx-lm", latest), timeout=900)
         ok, detail = rc == 0, out[-200:]
         if ok:
             ok, detail = self._test_ai_stack()
         if ok:
             log_change("mlx-lm", current, latest, "auto", "ok", tr("ai test --live passed"))
-            return self.r.add("mlx-lm", "Update", OK, tr("{current} → {latest}, ai test --live passed", current=current, latest=latest))
+            self.r.add("mlx-lm", "Update", OK, tr("{current} → {latest}, ai test --live passed", current=current, latest=latest))
+            return self._quality(before)
         rc, out = run(pipx_install("mlx-lm", current), timeout=900)
         if rc != 0:
             detail = tr("{latest} faulty ({detail}), reinstalling {current} failed: {out}",
@@ -101,6 +107,33 @@ class MlxLm(Component):
             return self.r.add("mlx-lm", "Update", FAIL, detail)
         log_change("mlx-lm", current, latest, "auto", "rolled back", detail)
         self.r.add("mlx-lm", "Update", FAIL, tr("{latest} faulty → back to {current}. {detail}", latest=latest, current=current, detail=detail))
+
+    def _evaluate(self) -> dict | None:
+        """The fixed questions of ai eval. Whatever goes wrong with them: no result, the update does not depend on it."""
+        try:
+            with ai_stack("ai-qwen-eval.log") as up:
+                if not up:
+                    raise evaluation.NotReady(tr("the stack did not start (log: {log})", log="ops/state/ai-qwen-eval.log"))
+                result = evaluation.evaluate()
+            evaluation.save(result)
+            return result
+        except StackLeft:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.r.add("mlx-lm", "ai eval", WARN, tr("not evaluated: {error}", error=f"{type(e).__name__}: {e}"[:300]))
+            return None
+
+    def _quality(self, before: dict | None) -> None:
+        """Only advice: a few fixed questions are no reason to undo an update by themselves."""
+        try:
+            after = self._evaluate() if before else None
+        except StackLeft as e:
+            return self.r.add("mlx-lm", "ai eval", WARN, str(e))
+        if not before or not after:
+            return
+        worse, other = evaluation.compare(before, after)
+        text = "; ".join([*worse, *other]) or tr("no clear difference")
+        self.r.add("mlx-lm", "ai eval", WARN if worse else OK, f"{text} ({evaluation.summary(after)})")
 
     @staticmethod
     def _test_ai_stack() -> tuple[bool, str]:

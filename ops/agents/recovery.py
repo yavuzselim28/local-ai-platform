@@ -1,0 +1,183 @@
+"""Recovery agent: a daily backup of Open WebUI, and once a week the proof that the newest backups can be used.
+
+The trial starts the real programs with a copy: Open WebUI in a container without network, MemPalace read-only on a free
+port. Nothing of the running system is touched, and the copies are deleted afterwards. A backup is never deleted here
+because a trial failed: a person decides.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import re
+import shutil
+import socket
+import subprocess
+import tarfile
+import tempfile
+import time
+import uuid
+import zlib
+from pathlib import Path
+
+from agents import webui_db
+from agents.patch_base import Component, end_group, wait_until
+from agents.versions import _image_tag
+from i18n import tr
+from lib import BACKUP_DIR, ENV, ENVIRONMENT, FAIL, INFO, MEMPALACE_PY, OK, WARN, WEBUI_APP, WEBUI_NS, http_json, http_status, load_state, run, save_state
+
+DAY = 86400
+BACKUP_EVERY, TRIAL_EVERY = 0.8 * DAY, 6.5 * DAY       # a bit less than a day and a week: the run does not start to the second
+IMAGE = "ghcr.io/open-webui/open-webui"
+START_S, PULL_S = 180, 1200
+# In the container: does it answer, and are the accounts and chats there?
+COUNT_PY = """import json, sqlite3, urllib.request
+assert json.load(urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5))['status']
+db = sqlite3.connect('file:/app/backend/data/webui.db?mode=ro', uri=True)
+print(json.dumps({t: db.execute('select count(*) from "%s"' % t).fetchone()[0] for t in ('user', 'chat')}))"""
+STAMP = r"-\d{4}-\d\d-\d\d_\d{4}(?:\d\d(?:-\d+)?)?"
+
+
+class CannotTry(RuntimeError):
+    """The trial could not take place. That says nothing about the backup."""
+
+
+def newest(kind: str, suffix: str) -> Path | None:
+    """The newest automatic backup, by its name."""
+    name = re.compile(re.escape(kind) + STAMP + re.escape(suffix))
+    return max((p for p in BACKUP_DIR.glob(f"{kind}-*{suffix}") if name.fullmatch(p.name)), key=lambda p: p.name, default=None)
+
+
+def age(path: Path | None) -> float:
+    return time.time() - path.stat().st_mtime if path else float("inf")
+
+
+def counts(path: Path) -> dict[str, int]:
+    import sqlite3
+    with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+        return {t: db.execute(f'select count(*) from "{t}"').fetchone()[0] for t in ("user", "chat")}
+
+
+# ── Trials: "" with details if it works, ValueError if the backup is bad, CannotTry if it could not be tried ──
+def try_webui(backup: Path, folder: Path) -> str:
+    if why := webui_db.problem(backup):
+        raise ValueError(why)
+    before = counts(backup)
+    version = _image_tag(WEBUI_NS, WEBUI_APP)
+    image = f"{IMAGE}:{version}"
+    if not version:
+        raise CannotTry(tr("the running version of Open WebUI is not known"))
+    if run(["docker", "image", "inspect", image], timeout=20)[0] != 0:      # Kubernetes keeps its images under another name
+        rc, out = run(["docker", "pull", "-q", image], timeout=PULL_S)
+        if rc != 0:
+            raise CannotTry(tr("the image of Open WebUI {version} cannot be loaded: {error}", version=version, error=out[-200:]))
+    data = folder / "data"
+    data.mkdir()
+    shutil.copyfile(backup, data / "webui.db")
+    name = f"ai-recovery-{uuid.uuid4().hex[:8]}"
+    rc, out = run(["docker", "run", "-d", "--rm", "--name", name, "--network", "none", "--memory", "3g", "-e", "OFFLINE_MODE=true",
+                   "-e", "HF_HUB_OFFLINE=1", "-v", f"{data}:/app/backend/data", image], timeout=60)
+    if rc != 0:
+        raise CannotTry(tr("the container did not start: {error}", error=out[-200:]))
+    seen: list[str] = []
+
+    def answers() -> bool:
+        code, text = run(["docker", "exec", name, "python3", "-c", COUNT_PY], timeout=20, stderr=False)
+        seen[:] = [text.strip()]
+        return code == 0
+    try:
+        if not wait_until(answers, START_S, 3):
+            log = run(["docker", "logs", "--tail", "5", name], timeout=20)[1]
+            raise ValueError(tr("Open WebUI {version} does not start with it: {log}", version=version, log=" ".join(log.split())[-300:]))
+        after = json.loads(seen[0])
+    finally:
+        run(["docker", "rm", "-f", name], timeout=60)
+    if after != before or not after["user"]:
+        raise ValueError(tr("accounts or chats are missing after the start: {before} → {after}", before=before, after=after))
+    return tr("Open WebUI {version} starts with it, {users} accounts, {chats} chats", version=version, users=after["user"], chats=after["chat"])
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def try_mempalace(backup: Path, folder: Path) -> str:
+    try:
+        with tarfile.open(backup) as tar:
+            tar.extractall(folder, filter="data")
+    except (EOFError, tarfile.TarError, zlib.error) as e:
+        raise ValueError(tr("cannot be unpacked: {error}", error=f"{type(e).__name__}: {e}"[:200])) from e
+    palace = folder / ".mempalace/palace"
+    if not (palace / "chroma.sqlite3").is_file():
+        raise ValueError(tr("the archive contains no palace"))
+    program = MEMPALACE_PY.with_name("mempalace")
+    if not program.is_file():
+        raise CannotTry(tr("not installed (memory/install.sh)"))
+    port = free_port()
+    url = f"http://127.0.0.1:{port}"
+    with open(folder / "log", "w") as log:
+        proc = subprocess.Popen([str(program), "serve", "--host", "127.0.0.1", "--port", str(port), "--palace", str(palace), "--read-only"],
+                                stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True, cwd=folder, env=ENV)
+    try:
+        if not wait_until(lambda: proc.poll() is not None or http_status(f"{url}/healthz") == 200, START_S, 1) or proc.poll() is not None:
+            raise ValueError(tr("MemPalace does not start with it: {log}", log=" ".join((folder / "log").read_text(errors="replace").split())[-300:]))
+        state = http_json(f"{url}/statusz") or {}
+        if not state.get("palace", {}).get("sqlite_integrity", {}).get("ok"):
+            raise ValueError(tr("integrity check failed"))
+        reply = http_json(f"{url}/mcp", timeout=60, data={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "mempalace_search", "arguments": {"query": "ops test", "limit": 1}}})
+        if not reply or "result" not in reply or reply["result"].get("isError"):
+            raise ValueError(tr("search failed: {reply}", reply=str(reply)[:150]))
+    finally:
+        left = not end_group(proc, 15)
+    if left:
+        raise CannotTry(tr("the MemPalace started for the trial could not be ended (process {pid})", pid=proc.pid))
+    return tr("MemPalace starts with it, and the search answers")
+
+
+TRIALS = (("webui", ".db", "Open WebUI", try_webui), ("mempalace", ".tar.gz", "MemPalace", try_mempalace))
+
+
+class Recovery(Component):
+    def update(self) -> None:
+        """The part of the daily run."""
+        self.backup()
+        if time.time() - load_state("recovery").get("trial", 0) > TRIAL_EVERY:
+            self.act(tr("try out the newest backups with a copy"))
+            if not self.dry_run and self.trials():
+                save_state("recovery", {"trial": time.time()})
+
+    def backup(self) -> None:
+        """Without an update there would be no backup of the chats for weeks."""
+        last = newest("webui", ".db")
+        if age(last) < BACKUP_EVERY:
+            return
+        self.act(tr("back up the database of Open WebUI"))
+        if self.dry_run:
+            return
+        if not self.job.k8s_ready():
+            return self.r.add("Open WebUI", "Backup", WARN if age(last) > 3 * DAY else INFO,
+                              tr("not possible, Kubernetes is not ready. Newest one: {name}", name=last.name if last else "–"))
+        new = webui_db.backup()
+        self.r.add("Open WebUI", "Backup", OK if new else FAIL, new.name if new else tr("backup failed. Newest one: {name}", name=last.name if last else "–"))
+
+    def trials(self) -> bool:
+        """True if all of them took place, whatever came out."""
+        complete = True
+        for kind, suffix, label, trial in TRIALS:
+            if kind == "mempalace" and not (ENVIRONMENT.host and MEMPALACE_PY.exists()):
+                continue
+            source = newest(kind, suffix)
+            if not source:
+                self.r.add(label, tr("Backup trial"), FAIL, tr("there is no backup"))
+                continue
+            try:
+                with tempfile.TemporaryDirectory(prefix="ai-recovery-", ignore_cleanup_errors=True) as d:
+                    self.r.add(label, tr("Backup trial"), OK, f"{source.name}: {trial(source, Path(d))}")
+            except ValueError as e:
+                self.r.add(label, tr("Backup trial"), FAIL, f"{source.name}: {e}")
+            except (CannotTry, OSError, subprocess.SubprocessError) as e:
+                complete = False
+                self.r.add(label, tr("Backup trial"), WARN, tr("{name} could not be tried: {error}", name=source.name, error=e))
+        return complete

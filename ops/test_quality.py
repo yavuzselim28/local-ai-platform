@@ -744,3 +744,5 @@ class ModelTests(unittest.TestCase):
             self.assertIn("special", run.call_args.args[1])
             with self.assertRaises(ValueError):                    # empty in the commit: not the one of the working tree
                 models.ask("codex", "review", role="")
+            with self.assertRaises(ValueError):                    # reworded: the reviewers would not get the criteria, and nobody would notice
+                models.ask("codex", "review", role=role.replace("Check error handling", "Look at errors"))

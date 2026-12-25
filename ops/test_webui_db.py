@@ -646,7 +646,8 @@ class TestWebuiDb(unittest.TestCase):
         names = [f"webui-2026-12-{d:02}_0930.db" for d in range(1, 8)] + ["webui-2026-12-01_0800-before-x.db"]
         for n in names:
             (self.data / n).touch()
-        self.db.prune(self.data)
+        with mock.patch.object(self.db, "KEEP", 5):
+            self.db.prune(self.data)
         self.assertEqual(sorted(p.name for p in self.data.iterdir()), sorted(names[2:]))
 
     def test_unusable_backup_touches_nothing(self):
@@ -695,5 +696,6 @@ class TestWebuiDb(unittest.TestCase):
                  "webui-2026-12-24_093005-10.db", "webui-2026-12-24_0931.db", "webui-2026-12-24_093107.db"]
         for n in names:
             (self.data / n).touch()
-        self.db.prune(self.data)
+        with mock.patch.object(self.db, "KEEP", 5):
+            self.db.prune(self.data)
         self.assertEqual({p.name for p in self.data.iterdir()}, set(names[1:]))

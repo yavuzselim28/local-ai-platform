@@ -53,6 +53,10 @@ class TestRegistryMatchesTools(unittest.TestCase):
         from agents.quality import build_parser
         self.assert_same("quality", build_parser())
 
+    def test_eval(self):
+        from agents.evaluation import build_parser
+        self.assert_same("eval", build_parser())
+
     def test_ops(self):
         from ops import build_parser
         self.assert_same("ops", build_parser())

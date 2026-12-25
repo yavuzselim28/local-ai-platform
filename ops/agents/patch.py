@@ -19,6 +19,7 @@ from agents.patch_host import Brew, DockerDesktop, MlxLm
 from agents.patch_k8s import Kubernetes
 from agents.patch_mempalace import MemPalace
 from agents.patch_webui import OpenWebUI
+from agents.recovery import Recovery
 from i18n import tr
 from lib import ENVIRONMENT, FAIL, INFO, Result
 
@@ -29,6 +30,7 @@ class PatchAgent(Job):
         self.channel, self.retry_failed = channel, retry_failed
         self.brew, self.docker, self.mlxlm = Brew(self), DockerDesktop(self), MlxLm(self)
         self.webui, self.k8s, self.mempalace = OpenWebUI(self), Kubernetes(self), MemPalace(self)
+        self.recovery = Recovery(self)
 
     def pinned_components(self, pins: dict[str, str]) -> None:
         """Release channel: exactly these versions, no scout and no queue — the release was tested as a whole."""
@@ -47,10 +49,17 @@ class PatchAgent(Job):
             self.r.add("Secrets", COMPONENT, FAIL, tr("rotation agent crashed: {type}: {e}", type=type(e).__name__, e=e))
 
     def run(self) -> Result:
+        self.updates()
+        try:                     # after the updates: they make the freshest backups
+            self.recovery.update()
+        except Exception as e:  # noqa: BLE001 — must not cost the rest of the run its report
+            self.r.add(tr("Backups"), "Recovery", FAIL, tr("recovery agent crashed: {type}: {e}", type=type(e).__name__, e=e))
+        return self.r
+
+    def updates(self) -> None:
         if self.channel == "release":
             from agents.release import ReleaseSync
-            ReleaseSync(self, self.retry_failed).run()
-            return self.r
+            return ReleaseSync(self, self.retry_failed).run()
         if ENVIRONMENT.host:
             self.brew.update()
             self.docker.update()
@@ -63,4 +72,3 @@ class PatchAgent(Job):
         if ENVIRONMENT.host:
             self.mlxlm.update()
             self.mempalace.update()
-        return self.r

@@ -56,6 +56,7 @@ class MemPalace(Component):
         except OSError:
             dest.unlink(missing_ok=True)
             return None
+        dest.chmod(0o600)
         prune_backups(BACKUP_DIR, "mempalace", ".tar.gz", KEEP_BACKUPS)
         return dest
 

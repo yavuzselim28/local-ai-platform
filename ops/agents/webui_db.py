@@ -23,7 +23,7 @@ from pathlib import Path
 from lib import BACKUP_DIR, WEBUI_APP, WEBUI_NS, argo_refresh, new_backup, prune_backups, run
 from i18n import tr  # noqa: E402
 
-KEEP = 5
+KEEP = 14           # one per day (agents/recovery.py) and those before updates
 DATA = "/app/backend/data"
 HELPER = "webui-db-restore"                     # + a random suffix: a pod of another run is never touched
 SKIP = "argocd.argoproj.io/skip-reconcile"      # pauses ArgoCD for one application, otherwise it undoes the scaling
@@ -192,6 +192,7 @@ def backup() -> Path | None:
     if rc != 0 or not intact(dest):
         dest.unlink(missing_ok=True)    # a partial file would count as one of the KEEP backups and push out a good one
         return None
+    dest.chmod(0o600)                   # accounts and chats
     prune(BACKUP_DIR)
     return dest
 
