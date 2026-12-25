@@ -256,10 +256,10 @@ class TestArcade(unittest.TestCase):
     def test_end_of_the_terminal_ends_it_properly(self):
         code = ("import sys, pathlib, time; sys.path.insert(0, sys.argv[1]); import arcade; arcade.PORT = 0; "
                 "arcade.room_file = lambda: pathlib.Path(sys.argv[2]) / 'room.sqlite'; "
-                "arcade.answers.close = lambda: (print('closing', flush=True), time.sleep(0.5), print('closed', flush=True)); sys.exit(arcade.main(['--no-open']))")
-        for sig in (signal.SIGTERM, signal.SIGHUP):
-            with self.subTest(sig), tempfile.TemporaryDirectory() as d:
-                proc = subprocess.Popen([sys.executable, "-c", code, str(arcade.ROOT / "scripts"), d], stdout=subprocess.PIPE, text=True)
+                "arcade.answers.close = lambda: (print('closing', flush=True), time.sleep(0.5), print('closed', flush=True)); arcade.open_page = lambda url: time.sleep(30); sys.exit(arcade.main(sys.argv[3:]))")
+        for sig, more in ((signal.SIGTERM, ["--no-open"]), (signal.SIGHUP, ["--no-open"]), (signal.SIGHUP, [])):      # also while the browser opens
+            with self.subTest(sig, more=more), tempfile.TemporaryDirectory() as d:
+                proc = subprocess.Popen([sys.executable, "-c", code, str(arcade.ROOT / "scripts"), d, *more], stdout=subprocess.PIPE, text=True)
                 stuck = threading.Timer(20, proc.kill)
                 stuck.start()
                 self.addCleanup(stuck.cancel)

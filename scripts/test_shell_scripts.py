@@ -31,7 +31,7 @@ printf '%s\\n' "$(basename "$0")$(printf ' %s' "$@") [KUBECONFIG=$KUBECONFIG]" >
 """
 STUBS = {
     "kubectl": 'case "$*" in *readyReplicas*) echo 1;; *sync.revision*) echo "$(git -C "$CHECKOUT" rev-parse HEAD) Synced Healthy";;'
-               ' *"get daemonset kindnet"*) [ -z "$KINDNET_STAYS" ] && grep -q "set resources daemonset/kindnet" "$CALLS" || printf "%s" "$KINDNET";;'
+               ' *"get daemonset kindnet"*) [ -z "$KINDNET_STAYS" ] && grep -q "patch daemonset kindnet" "$CALLS" || printf "%s" "$KINDNET";;'
                ' *"rollout status daemonset/kindnet"*) [ "$KINDNET_ROLLOUT" = fails ] && exit 1;'
                ' [ "$KINDNET_ROLLOUT" = "fails once" ] && [ "$(grep -c "rollout status daemonset/kindnet" "$CALLS")" = 1 ] && exit 1; exit 0;;'
                '  *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *"get svc gateway -n envoy-gateway-system "*spec.type*) echo "$GATEWAY_TYPE";;'
@@ -111,10 +111,13 @@ class TestClusterOfTheCheckout(unittest.TestCase):
             self.assert_only_target(calls, 0)
             return p, [c.split(" [KUBECONFIG")[0].split(" ", 5)[5] for c in calls]
         quick = "--request-timeout=15s -n kube-system "
-        at = "/spec/template/spec/containers/0"
-        limits, undo = quick + "set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi", quick + "patch daemonset kindnet --type=json -p " + json.dumps([
-            {"op": "test", "path": at + "/name", "value": "kindnet-cni"}, {"op": "test", "path": at + "/resources/limits", "value": {"cpu": "500m", "memory": "200Mi"}},
-            {"op": "replace", "path": at + "/resources/limits", "value": {"cpu": "100m", "memory": "50Mi"}}], separators=(",", ":"))
+        def change(old, new):
+            at = "/spec/template/spec/containers/0"
+            return quick + "patch daemonset kindnet --type=json -p " + json.dumps([
+                {"op": "test", "path": at + "/name", "value": "kindnet-cni"}, {"op": "test", "path": at + "/resources/limits", "value": old},
+                {"op": "replace", "path": at + "/resources/limits", "value": new}], separators=(",", ":"))
+        few, more = {"cpu": "100m", "memory": "50Mi"}, {"cpu": "500m", "memory": "200Mi"}
+        limits, undo = change(few, more), change(more, few)
         wait = "-n kube-system rollout status daemonset/kindnet --timeout=60s"
         default, target = '{"cpu":"100m","memory":"50Mi"}', " ".join(TARGET) + " "
         apply = "--request-timeout=30s apply -f -"

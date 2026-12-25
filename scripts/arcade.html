@@ -320,7 +320,7 @@ $('closeTopic').onclick=()=>write('stop');
 $('draft').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('compose').requestSubmit()}};
 function renderRoom(room){
  if(!$('draft').value)topic=room?.open?room.id:0;      // what is being written keeps its destination
- if(topic&&room?.id===topic)knows=[...room.messages.map(m=>m[1]),...room.informed];      // who was sent this topic before
+ if(topic&&room?.id===topic)knows=room.informed;      // whom this dashboard sent the topic before. Who wrote in it need not have read it
  $('compose').hidden=demo||!room;
  $('send').textContent=topic?T('Send to #{n}',{n:topic}):T('Open topic');
  $('closeTopic').textContent=T('Close #{n}',{n:topic});

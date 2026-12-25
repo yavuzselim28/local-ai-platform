@@ -38,15 +38,18 @@ RAISED='{"cpu":"500m","memory":"200Mi"}'
 kindnet() { "${KUBECTL[@]}" --request-timeout=15s -n kube-system "$@"; }
 limits() { kindnet get daemonset kindnet -o 'jsonpath={.spec.template.spec.containers[?(@.name=="kindnet-cni")].resources.limits}' 2>/dev/null | tr -d ' ' || true; }
 rolled_out() { "${KUBECTL[@]}" -n kube-system rollout status daemonset/kindnet --timeout=60s; }
+# In one step and only from the expected values, so nobody else's change is overwritten.
+change() {
+  local at=/spec/template/spec/containers/0
+  kindnet patch daemonset kindnet --type=json -p "[{\"op\":\"test\",\"path\":\"$at/name\",\"value\":\"kindnet-cni\"},\
+{\"op\":\"test\",\"path\":\"$at/resources/limits\",\"value\":$1},{\"op\":\"replace\",\"path\":\"$at/resources/limits\",\"value\":$2}]"
+}
 if [ "$(limits)" = "$DEFAULT" ]; then
-  kindnet set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi || true      # an error does not mean that nothing happened
+  change "$DEFAULT" "$RAISED" || true      # an error does not mean that nothing happened
   if [ "$(limits)" = "$DEFAULT" ]; then
     echo "⚠️  The limits of kindnet could not be raised (500m CPU, 200Mi), it runs as before" >&2
   elif ! rolled_out; then
-    # not "rollout undo", and in one step only from our own values: nobody else's change is taken back
-    AT=/spec/template/spec/containers/0
-    { kindnet patch daemonset kindnet --type=json -p "[{\"op\":\"test\",\"path\":\"$AT/name\",\"value\":\"kindnet-cni\"},\
-{\"op\":\"test\",\"path\":\"$AT/resources/limits\",\"value\":$RAISED},{\"op\":\"replace\",\"path\":\"$AT/resources/limits\",\"value\":$DEFAULT}]" && rolled_out; } ||
+    { change "$RAISED" "$DEFAULT" && rolled_out; } ||
       { echo "✗ The network (kindnet) does not come up again, ArgoCD was not changed. See: ${KUBECTL[*]} -n kube-system get pods" >&2; exit 1; }
     echo "⚠️  kindnet did not start with higher limits and has its old ones again" >&2
   fi

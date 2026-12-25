@@ -112,6 +112,10 @@ class TestAnswers(unittest.TestCase):
             self.ask(other, ["codex"])
             wait(self.idle)
             self.assertEqual(self.answers.state(other)["informed"], [], "it was not sent anything")
+        with patch.object(meeting_answers, "command", lambda *a: ["/does/not/exist"]):
+            self.ask(other, ["codex"])
+            wait(self.idle)
+            self.assertEqual((self.answers.state(other)["informed"], len(self.answers.state(other)["failed"])), ([], 1))
             self.room.stop(other)
         self.assertEqual(self.said(), [("user", "one")])
         self.script("codex", "pathlib.Path(sys.argv[2]).write_text('back')")
@@ -136,6 +140,15 @@ class TestAnswers(unittest.TestCase):
         self.assertNotIn("for nobody", prompt)
         self.assertNotIn("from a session", prompt)
         self.assertEqual(self.calls("codex"), 2)
+
+    def test_a_question_that_was_overtaken_gets_no_late_answer(self):
+        topic = self.room.start("one")
+        early, late = self.room.post(topic, "two"), self.room.post(topic, "three")
+        self.answers.ask(topic, late, ["codex"])
+        wait(self.idle)
+        self.answers.ask(topic, early, ["codex"])
+        wait(self.idle)
+        self.assertEqual((self.calls("codex"), self.answers.state(topic)["answering"]), (1, []))
 
     def test_failures_belong_to_their_topic(self):
         first, second = self.room.start("one"), self.room.start("two")
@@ -213,7 +226,7 @@ class TestAnswers(unittest.TestCase):
             return not state or state.startswith("Z")
         wait(gone)
         self.ask(topic, ["claude"])
-        self.assertEqual((self.said(), self.calls("claude"), threading.active_count()), ([("user", "one")], 0, 1))
+        self.assertEqual((self.said(), self.calls("claude"), [t for t in self.answers.threads.values() if t.is_alive()]), ([("user", "one")], 0, []))
 
     def test_text_of_an_answer(self):
         self.assertEqual(meeting_answers.printable(" a\u00a0b\tc\r\nd\x1b[2J\u202e \U0001f468\u200d\U0001f4bb "), "a b c\nd[2J \U0001f468\u200d\U0001f4bb")

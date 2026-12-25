@@ -83,6 +83,7 @@ class Answers:
         self.waiting = {a: {} for a in AGENTS}      # topic: the message to answer. A newer one takes its place, one answer is enough
         self.busy, self.failed, self.running, self.threads = {}, {}, {}, {}
         self.informed, self.own, self.over = set(), set(), set()   # who was sent which topic; IDs of its answers; topics that were closed
+        self.latest = {}                # (agent, topic): the last message that was taken up
         self.closed = False
 
     def ask(self, topic, message, agents):
@@ -91,6 +92,8 @@ class Answers:
             with self.lock:
                 if self.closed:
                     return
+                if message < self.latest.get((agent, topic), 0):       # overtaken: the later question was answered with this one in view
+                    continue
                 self.failed.pop((agent, topic), None)
                 self.waiting[agent][topic] = max(message, self.waiting[agent].get(topic, 0))
                 if agent in self.busy:          # it goes on with this one afterwards
@@ -130,7 +133,7 @@ class Answers:
                     del self.busy[agent]
                     return
                 topic = self.busy[agent] = next(iter(self.waiting[agent]))
-                message = self.waiting[agent].pop(topic)
+                message = self.latest[agent, topic] = self.waiting[agent].pop(topic)
             why = None
             try:
                 self.answer(agent, topic, message)
@@ -173,9 +176,7 @@ class Answers:
             # its answers from here that came meanwhile belong to it, otherwise it would answer the earlier question again
             history = [m for m in view["messages"] if m["id"] <= message or m["id"] in self.own and m["author"] == agent]
             prompt = prompt_for(agent, sorted(history, key=lambda m: m["id"] == message), commits)
-            with self.lock:
-                self.informed.add((agent, topic))
-            done = self.run(agent, command(agent, answer), prompt, folder, ANSWER_S)
+            done = self.run(agent, command(agent, answer), prompt, folder, ANSWER_S, topic)
             if done.returncode:
                 raise ValueError(f"Exit {done.returncode}: " + ((done.stderr.strip() or done.stdout.strip())[-250:] or tr("no message")))
             if agent == "claude":
@@ -190,13 +191,15 @@ class Answers:
             raise ValueError(tr("no answer"))
         self.own.add(self.room().post(topic, text, agent))
 
-    def run(self, agent, args, prompt, folder, seconds):
+    def run(self, agent, args, prompt, folder, seconds, topic=None):
         with self.lock:
             if self.stopped(agent):
                 raise ValueError(tr("no answer"))
             proc = subprocess.Popen(args, cwd=folder, env=clean_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, errors="replace", start_new_session=True)
             self.running[agent] = proc
+            if topic is not None:
+                self.informed.add((agent, topic))
         try:
             out, err = proc.communicate(prompt, timeout=seconds)
         except subprocess.TimeoutExpired:

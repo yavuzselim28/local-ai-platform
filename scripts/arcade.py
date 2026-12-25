@@ -324,6 +324,13 @@ def already_running(token):
     return False
 
 
+def greet(url, token, message, quiet):
+    url += f"/#{token}"         # the part after # stays in the browser
+    print(f"{url} · {message}", flush=True)
+    if not quiet:
+        open_page(url)
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
     url, token = f"http://127.0.0.1:{PORT}", ""
@@ -338,32 +345,29 @@ def main(argv=None):
             print(tr("Port {port} is already in use", port=PORT), file=sys.stderr)
             return 1
         server = None
-    if server:
-        token = Handler.token = new_token()
-    url += f"/#{token}"         # the part after # stays in the browser
-    with server or contextlib.nullcontext():
-        message = tr("Ctrl-C stops the dashboard server") if server else tr("Dashboard already running")
-        print(f"{url} · {message}", flush=True)
-        if not args.no_open:
-            open_page(url)
-        if server:
-            ends = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
-            ends = {s: before for s, before in ends.items() if before != signal.SIG_IGN}        # nohup
-            for sig in ends:            # also when the terminal window is closed: the answers have their own session
-                signal.signal(sig, signal.default_int_handler)
-            try:
-                with contextlib.suppress(KeyboardInterrupt):
-                    server.serve_forever()
-            finally:
-                for sig in ends:        # a second Ctrl-C must not interrupt the tidying up
-                    signal.signal(sig, signal.SIG_IGN)
-                # whoever gets the port next must not pass for this dashboard
-                with contextlib.suppress(OSError):
-                    if token_file().read_text() == token:
-                        token_file().unlink()
-                answers.close()
-                for sig, before in ends.items():
-                    signal.signal(sig, before)
+    if not server:
+        greet(url, token, tr("Dashboard already running"), args.no_open)
+        return 0
+    ends = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    ends = {s: before for s, before in ends.items() if before != signal.SIG_IGN}        # nohup
+    for sig in ends:            # also when the terminal window is closed: the answers have their own session
+        signal.signal(sig, signal.default_int_handler)
+    with server:
+        try:
+            with contextlib.suppress(KeyboardInterrupt):
+                token = Handler.token = new_token()
+                greet(url, token, tr("Ctrl-C stops the dashboard server"), args.no_open)
+                server.serve_forever()
+        finally:
+            for sig in ends:        # a second Ctrl-C must not interrupt the tidying up
+                signal.signal(sig, signal.SIG_IGN)
+            # whoever gets the port next must not pass for this dashboard
+            with contextlib.suppress(OSError):
+                if token_file().read_text() == token:
+                    token_file().unlink()
+            answers.close()
+            for sig, before in ends.items():
+                signal.signal(sig, before)
     return 0
 
 
