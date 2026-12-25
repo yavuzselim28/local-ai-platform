@@ -990,5 +990,6 @@
   "{n} of {all} active": "{n} von {all} aktiv",
   "{n} recently active": "{n} kürzlich aktiv",
   "{n} sessions": "{n} Sitzungen",
-  "{n} waiting": "{n} wartend"
+  "{n} waiting": "{n} wartend",
+  "This page is from an earlier start. Open it with ai dashboard.": "Diese Seite ist von einem früheren Start. Öffne sie mit ai dashboard."
 }

@@ -56,12 +56,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _authorized(self) -> bool:
-        """True if no key is configured or the request carries it; otherwise answers 401 itself."""
+    def _has_key(self) -> bool:
+        """True if no key is configured or the request carries it."""
         if not self.app.keys.required:
             return True
         scheme, _, given = (self.headers.get("Authorization") or "").strip().partition(" ")
-        if scheme.lower() in ("bearer", "token") and given.strip() and self.app.keys.valid(given.strip()):
+        return bool(scheme.lower() in ("bearer", "token") and given.strip() and self.app.keys.valid(given.strip()))
+
+    def _authorized(self) -> bool:
+        """Like _has_key(), but answers 401 itself."""
+        if self._has_key():
             return True
         log.warning(tr("Request without a valid key refused: %s %s from %s"), self.command, self.path,
                     self.client_address[0])
@@ -81,13 +85,14 @@ class Handler(BaseHTTPRequestHandler):
                 for mid, (_, desc) in config.PUBLIC_MODELS.items() if mid not in config.HIDDEN_MODELS]})
         elif path in ("/health", ""):
             coder, vision, memory = self.app.coder, self.app.vision, self.app.memory
-            local = self.client_address[0] in ("127.0.0.1", "::1") and self.headers.get("X-Qwen-Dashboard") == "1"
+            # what somebody is doing right now is not for every account of this Mac
+            dashboard = self.headers.get("X-Qwen-Dashboard") == "1" and self._has_key()
             self.send_json(200, {"daily": is_up(config.DAILY.port), "coder": is_up(config.CODER.port),
                                  "coder_state": coder.state() if coder else tr("not managed"),
                                  "vision": target_up("vision"),
                                  "vision_state": vision.state() if vision else tr("not managed"),
                                  "memory": memory.healthy() if memory else None,
-                                 **({"activity": self.app.activity.snapshot()} if local else {})})
+                                 **({"activity": self.app.activity.snapshot()} if dashboard else {})})
         else:
             self.send_json(404, {"error": "not found"})
 

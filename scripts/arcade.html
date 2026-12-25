@@ -77,6 +77,7 @@ footer{margin-top:15px;line-height:1.7;font-size:12px}
 <script>
 const $=id=>document.getElementById(id);
 const texts={};     // filled in by the server
+if(location.hash.length>1&&location.protocol!=='file:'){localStorage.setItem('token',location.hash.slice(1));history.replaceState(null,'',location.pathname)}
 const T=(s,v={})=>(texts[s]||s).replace(/\{(\w+)\}/g,(m,k)=>v[k]??m);
 document.querySelectorAll('[data-t]').forEach(e=>e.textContent=T(e.textContent));
 const agents=[
@@ -131,7 +132,8 @@ agents.forEach(([id],i)=>{
  slot.onclick=()=>choose(id);
  slot.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();choose(id)}};
 });
-function choose(id){selected=id;focusAgent()}
+let chosen=false;
+function choose(id){chosen=true;selected=id;focusAgent()}
 const tasks={
  daily:['Daily',T('Daily request')],chat:['Chat',T('Answers a chat request')],coder:['Coding',T('Works on a coding request')],
  vision:[T('Image'),T('Looks at an image')],ocr:['OCR',T('Reads scanned pages')],
@@ -232,7 +234,7 @@ function render(data){
  if(qwen.length)state.qwen="";
  if(sessions.claude?.busy)state.claude??='';
  const active=agents.filter(([id])=>id in state);
- if(!before && active.length)selected=active[0][0];
+ if(!chosen && !before && active.length)selected=active[0][0];
  $('count').textContent=T('{n} of {all} active',{n:active.length,all:agents.length});
  $('active').replaceChildren();
  if(!active.length&&!sessions.codex?.count&&!sessions.claude?.count)$('active').innerHTML='<p>'+T('No active task found.')+'</p>';
@@ -285,11 +287,12 @@ async function tick(){
   msg=T('DEMO with simulated data. For live data run ai dashboard.');
  }else{
   try{
-   const res=await fetch('/state',{signal:AbortSignal.timeout(5500)});
+   const res=await fetch('/state',{headers:{'X-Arcade-Token':localStorage.getItem('token')||''},signal:AbortSignal.timeout(5500)});
+   if(res.status===403)throw T('This page is from an earlier start. Open it with ai dashboard.');
    if(!res.ok)throw Error();
    data=await res.json();
    msg='LIVE · '+clock(Date.now())+(data.models?(data.activity?'':' · '+T('no live signal of Qwen')):' · '+T('gateway cannot be reached'))+(data.jobs?'':' · '+T('no process status'))+(data.sessions?.codex?'':' · '+T('no Codex status'));
-  }catch{data={};msg=T('Connection lost, no live data')}
+  }catch(e){data={};msg=typeof e==='string'?e:T('Connection lost, no live data')}
  }
  $('notice').textContent=msg;
  render(data);

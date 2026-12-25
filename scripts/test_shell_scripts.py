@@ -31,7 +31,7 @@ printf '%s\\n' "$(basename "$0")$(printf ' %s' "$@") [KUBECONFIG=$KUBECONFIG]" >
 """
 STUBS = {
     "kubectl": 'case "$*" in *readyReplicas*) echo 1;; *sync.revision*) echo "$(git -C "$CHECKOUT" rev-parse HEAD) Synced Healthy";;'
-               ' *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *"get svc gateway -n envoy-gateway-system "*spec.type*) echo "$GATEWAY_TYPE";;'
+               ' *"get daemonset kindnet"*) printf "%s" "$KINDNET";; *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *"get svc gateway -n envoy-gateway-system "*spec.type*) echo "$GATEWAY_TYPE";;'
                ' *port-forward*) [ "$FORWARD_STUB" = dies ] && exit 1; touch "$CALLS.port80"; [ "$FORWARD_STUB" = stays ] && exec /bin/sleep 5; exec /bin/sleep 1;;'
                ' *" logs -n envoy-gateway-system deploy/gateway -c envoy "*) [ -n "$OTHER_CLUSTER" ] || grep -o "probe=[^ ]*" "$CALLS";; "$FAIL") exit 1;; esac',
     "curl": 'case "$*" in *api.github.com*) echo \'{"tag_name": "v9.9.9"}\';;'
@@ -107,13 +107,16 @@ class TestClusterOfTheCheckout(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             return p, [c.split(" [KUBECONFIG")[0].split(" ", 5)[5] for c in calls]
         limits = "-n kube-system set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi"
-        get = "-n kube-system get daemonset kindnet"
-        self.assertEqual(bootstrap()[1], [get, limits, "apply -f -"])
-        self.assert_only_target(self.calls.read_text().splitlines(), 3)
-        target = " ".join(TARGET)
-        self.assertEqual(bootstrap(FAIL=f"{target} {get}")[1], [get, "apply -f -"])             # another network
-        p, calls = bootstrap(FAIL=f"{target} {limits}")
-        self.assertEqual((calls[-1], "kindnet" in p.stderr), ("apply -f -", True))
+        wait = "-n kube-system rollout status daemonset/kindnet --timeout=60s"
+        get, *rest = bootstrap(KINDNET="50Mi")[1]
+        self.assertIn("get daemonset kindnet", get)
+        self.assertEqual(rest, [limits, wait, "apply -f -"])
+        self.assert_only_target(self.calls.read_text().splitlines(), 4)
+        for other in ("", "200Mi", "1Gi"):                      # another network or no limit, or one set on purpose
+            self.assertEqual(bootstrap(KINDNET=other)[1], [get, "apply -f -"])
+        for step in (limits, wait):
+            p, calls = bootstrap(KINDNET="50Mi", FAIL=" ".join(TARGET) + " " + step)
+            self.assertEqual((calls[-1], "kindnet" in p.stderr), ("apply -f -", True))
         self.assertEqual(bootstrap("--print")[1], [])
 
     def test_ai_start(self):

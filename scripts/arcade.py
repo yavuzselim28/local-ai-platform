@@ -6,9 +6,10 @@ import http.client
 import json
 import os
 import re
+import secrets
+import subprocess
 import sys
 import time
-import webbrowser
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +26,7 @@ OPS = {"health", "patch", "rotate", "scan", "recovery"}
 STEPS = {"release", "brew", "docker", "webui", "kubernetes", "mlx", "mempalace"}      # of a patch run, besides the agents
 AGENTS = {"health", "rotate", "scan", "recovery", "eval"}
 MARK = "X-Agent-Arcade"
+TOKEN_FILE = QUALITY.parent / "arcade-token"        # new with every start: other accounts of this Mac reach the port, but not this file
 PORT = 8787
 HTML = Path(__file__).with_suffix(".html")
 
@@ -73,7 +75,7 @@ def python_args(lines):
     """The arguments of every Python process: script first."""
     for line in lines:
         match = re.match(r"^\s*(?:\S*/)?[Pp]ython[\d.]*\s+(?:-[IBu] +)?(.+)$", line)
-        if match:
+        if match and match[1].strip():
             yield match[1].split()
 
 
@@ -87,7 +89,7 @@ def checkout(script, entry):
 def current_step(root):
     with contextlib.suppress(OSError, ValueError, AttributeError):
         name = json.loads((root / "ops/state/step.json").read_text()).get("step")
-        return name if name in STEPS | AGENTS else ""
+        return name if isinstance(name, str) and name in STEPS | AGENTS else ""
     return ""
 
 
@@ -118,7 +120,7 @@ def reviewing(lines):
 def health():
     with contextlib.suppress(OSError, http.client.HTTPException, ValueError, AttributeError):
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", config.GATEWAY_PORT, timeout=1.5)) as conn:
-            conn.request("GET", "/health", headers={"X-Qwen-Dashboard": "1"})
+            conn.request("GET", "/health", headers={"X-Qwen-Dashboard": "1", **config.auth_headers()})
             response = conn.getresponse()
             if response.status == 200:
                 data = json.loads(response.read(8192))
@@ -144,7 +146,7 @@ def snapshot():
     current = activity(status.get("activity")) if status else None
     return {"sessions": sessions, "models": models, "activity": current,
             "jobs": jobs(commands) if commands is not None else None,
-            "review": review(QUALITY / "progress.log") if commands is None or reviewing(commands) else {},
+            "review": review(QUALITY / "progress.log") if commands and reviewing(commands) else {},
             "events": recent(tail(Path(config.STATS_FILE)))}
 
 
@@ -160,7 +162,23 @@ def page():
     return html.replace("const texts={}", f"const texts={texts}", 1).replace('<html lang="en">', f'<html lang="{code}">', 1).encode()
 
 
+def new_token():
+    token = secrets.token_urlsafe(24)
+    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    TOKEN_FILE.unlink(missing_ok=True)
+    with os.fdopen(os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+        out.write(token)
+    return token
+
+
+def open_page(url):
+    """Through standard input: the arguments of a process can be seen by every account."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["/usr/bin/osascript", "-"], input=f'open location "{url}"', text=True, capture_output=True, timeout=20)
+
+
 class Handler(BaseHTTPRequestHandler):
+    token = ""
     timeout = 10        # a connection that says nothing must not stay
 
     def do_GET(self):
@@ -169,6 +187,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             kind, body = "text/html", page()
         elif self.path == "/state":
+            if not self.token or not secrets.compare_digest(self.headers.get("X-Arcade-Token", "").encode(), self.token.encode()):
+                return self.send_error(403)
             kind, body = "application/json", json.dumps(snapshot()).encode()
         else:
             return self.send_error(404)
@@ -213,12 +233,17 @@ def main(argv=None):
             print(tr("Port {port} is already in use", port=PORT), file=sys.stderr)
             return 1
         server = None
+    if server:
+        Handler.token = new_token()
+        token = Handler.token
+    else:
+        token = TOKEN_FILE.read_text() if TOKEN_FILE.is_file() else ""
+    url += f"/#{token}"         # the part after # stays in the browser
     with server or contextlib.nullcontext():
         message = tr("Ctrl-C stops the dashboard server") if server else tr("Dashboard already running")
         print(f"{url} · {message}", flush=True)
         if not args.no_open:
-            with contextlib.suppress(OSError, webbrowser.Error):
-                webbrowser.open(url)
+            open_page(url)
         if server:
             with contextlib.suppress(KeyboardInterrupt):
                 server.serve_forever()

@@ -15,7 +15,15 @@ import arcade
 
 
 class TestArcade(unittest.TestCase):
-    @patch("arcade.webbrowser.open")
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for target, value in ((arcade, {"TOKEN_FILE": Path(tmp.name) / "x/token"}), (arcade.Handler, {"token": ""})):
+            p = patch.multiple(target, **value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    @patch("arcade.open_page")
     @patch("arcade.ThreadingHTTPServer")
     def test_dashboard_starts_without_browser(self, server, browser):
         with patch("builtins.print"):
@@ -24,14 +32,14 @@ class TestArcade(unittest.TestCase):
         server.return_value.serve_forever.assert_called_once()
         browser.assert_not_called()
 
-    @patch("arcade.webbrowser.open")
+    @patch("arcade.open_page")
     @patch("arcade.ThreadingHTTPServer", side_effect=OSError(errno.EADDRINUSE, "busy"))
     def test_reuse_only_the_dashboard(self, server, browser):
         with patch("builtins.print"), patch("arcade.already_running", side_effect=[False, True]):
             self.assertEqual(arcade.main([]), 1)
             browser.assert_not_called()
             self.assertEqual(arcade.main([]), 0)
-            browser.assert_called_once_with(f"http://127.0.0.1:{arcade.PORT}")
+            browser.assert_called_once_with(f"http://127.0.0.1:{arcade.PORT}/#")
 
     def test_only_known_jobs_in_this_checkout(self):
         ops = arcade.ROOT / "ops/ops.py"
@@ -86,6 +94,23 @@ class TestArcade(unittest.TestCase):
                 self.assertEqual(conn.getresponse().status, 403)
         self.assertTrue(arcade.Handler.timeout)
 
+    def test_state_only_with_the_token_of_this_start(self):
+        with patch.object(arcade, "snapshot", dict), self.running() as port:
+            def status(token):
+                with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+                    conn.request("GET", "/state", headers={"X-Arcade-Token": token})
+                    return conn.getresponse().status
+            self.assertEqual(status(""), 403)
+            old, arcade.Handler.token = arcade.new_token(), arcade.new_token()
+            self.assertEqual([status(t) for t in ("", old, arcade.TOKEN_FILE.read_text())], [403, 403, 200])
+            self.assertEqual(arcade.TOKEN_FILE.stat().st_mode & 0o777, 0o600)
+
+    def test_token_is_not_in_the_arguments_of_a_process(self):
+        with patch("arcade.subprocess.run") as run:
+            arcade.open_page("http://127.0.0.1/#secret")
+        self.assertNotIn("secret", str(run.call_args.args))
+        self.assertIn("secret", run.call_args.kwargs["input"])
+
     def test_page_in_both_languages(self):
         for code, text in (("en", "const texts={};"), ("de", "Einsatzplan")):
             with self.subTest(code), patch.dict(os.environ, AI_LANG=code):
@@ -102,13 +127,16 @@ class TestArcade(unittest.TestCase):
             (root / "ops/state").mkdir()
             line = [f"python3 {root}/ops/ops.py patch"]
             self.assertEqual(arcade.jobs(line), {"patch": ""})
-            for step, seen in (("webui", {"patch": "webui"}), ("scan", {"patch": "", "scan": ""}), ("private", {"patch": ""})):
+            for step, seen in (("webui", {"patch": "webui"}), ("scan", {"patch": "", "scan": ""}), ("private", {"patch": ""}), (["scan"], {"patch": ""})):
                 (root / "ops/state/step.json").write_text(json.dumps({"step": step}))
                 self.assertEqual(arcade.jobs(line), seen)
             self.assertEqual(arcade.jobs([line[0] + " --dry-run"]), {"patch": "dry"})
 
     def test_an_aborted_review_is_over(self):
         self.assertTrue(arcade.reviewing(["python3 ops/agents/quality.py --pre-push"]))
+        self.assertEqual((arcade.jobs(["python3  "]), arcade.reviewing(["python3  "])), ({}, False))
+        with patch.multiple(arcade, observe=lambda: ({}, None), health=lambda: None, review=lambda path: {"codex": ""}):
+            self.assertEqual(arcade.snapshot()["review"], {}, "without the process list nobody knows")
         self.assertFalse(arcade.reviewing([f"python3 {arcade.ROOT}/ops/agents/quality.py --watch", "vim ops/agents/quality.py"]))
 
 

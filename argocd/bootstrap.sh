@@ -32,8 +32,11 @@ SERVICE="$(python3 "$DIR/../scripts/settings.py" webui-service)"
 manifest() { sed -e "s|@REPO_URL@|$URL|g" -e "s|@REVISION@|$REVISION|g" -e "s|@WEBUI_SERVICE@|$SERVICE|g" "$DIR/root.yaml.tmpl"; }
 if [ "$PRINT" = 1 ]; then manifest; exit 0; fi
 # The network of kind and Docker Desktop comes with 100m CPU and 50Mi: too little here. ArgoCD then cannot look up names any more.
-if "${KUBECTL[@]}" -n kube-system get daemonset kindnet >/dev/null 2>&1; then
-  "${KUBECTL[@]}" -n kube-system set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi ||
-    echo "⚠️  The limits of kindnet could not be raised (500m CPU, 200Mi)" >&2
+# Any other limit was set on purpose and stays.
+LIMIT="$("${KUBECTL[@]}" -n kube-system get daemonset kindnet -o 'jsonpath={.spec.template.spec.containers[?(@.name=="kindnet-cni")].resources.limits.memory}' 2>/dev/null || true)"
+if [ "$LIMIT" = 50Mi ]; then
+  { "${KUBECTL[@]}" -n kube-system set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi &&
+    "${KUBECTL[@]}" -n kube-system rollout status daemonset/kindnet --timeout=60s; } ||
+    echo "⚠️  kindnet does not run with its new limits (500m CPU, 200Mi). Back: kubectl -n kube-system rollout undo daemonset/kindnet" >&2
 fi
 manifest | "${KUBECTL[@]}" apply -f -

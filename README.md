@@ -173,7 +173,8 @@ every app in ArgoCD is Healthy, and without the old controller the old Ingress o
 ArgoCD does the rest with the new version. Until then only Open WebUI on its own port answers (`http://localhost:3000`).
 **The way back:** if ArgoCD already has the new version, first take it back where ArgoCD reads it: on
 main `git revert` and push, for a cluster that follows releases a new release with the revert. Checking out an old tag on the Mac
-changes nothing in the cluster. Then delete the gateway: `kubectl -n argocd delete application gateway` and `kubectl -n gateway delete gateway main`. After that, install the old
+changes nothing in the cluster. If an app is not Healthy, no release starts: point ArgoCD at the old version directly, with
+`argocd/bootstrap.sh --revision v1.10.0` in the checkout of that cluster. Then delete the gateway: `kubectl -n argocd delete application gateway` and `kubectl -n gateway delete gateway main`. After that, install the old
 controller again: `kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/cloud/deploy.yaml`
 (kind: `provider/kind`).
 
@@ -266,6 +267,7 @@ The Qwen robot shows current gateway activity and labels the last ten seconds of
 Restart the gateway after upgrading to enable live labels. Older gateways only provide logs and review signals.
 During the daily run it shows the current step, for every checkout on this Mac. Runs started with a relative path are not seen.
 Activity history stays in the browser tab and resets on reload.
+The page needs the token in the address that the command prints or opens, so other accounts of this Mac see nothing. It changes with every start.
 Use `ai dashboard --no-open` to skip opening the browser. Ctrl-C in the terminal that started the server stops it.
 
 ![Agent Arcade](docs/images/arcade-preview.png)

@@ -164,17 +164,20 @@ def load_state(name: str) -> dict:
     return read_state(name) or {}
 
 
+def set_step(state: dict) -> None:
+    with contextlib.suppress(OSError):
+        save_state("step", state)
+
+
 @contextlib.contextmanager
 def step(name: str):
     """What a run is busy with right now, for ai dashboard. Only a display: never a reason to stop."""
     before = load_state("step")
-    with contextlib.suppress(OSError):
-        save_state("step", {"step": name})
+    set_step({"step": name})
     try:
         yield
     finally:
-        with contextlib.suppress(OSError):
-            save_state("step", before)
+        set_step(before)
 
 
 def save_state(name: str, data: dict) -> None:

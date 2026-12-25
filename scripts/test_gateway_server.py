@@ -112,6 +112,16 @@ class TestThinkBudget(unittest.TestCase):
         with open(self.stats) as f:
             return text, time.time() - t0, json.loads(f.readlines()[-1])
 
+    def test_activity_only_with_the_key(self):
+        from gateway.auth import KeyRing
+        url = f"http://127.0.0.1:{self.gateway.server_address[1]}/health"
+        app = self.gateway.app
+        with mock.patch.object(app, "keys", KeyRing(static=("k",))):
+            for key, seen in (("", False), ("Bearer x", False), ("Bearer k", True)):
+                request = urllib.request.Request(url, headers={"X-Qwen-Dashboard": "1", "Authorization": key})
+                with self.subTest(key), urllib.request.urlopen(request, timeout=3) as response:
+                    self.assertEqual("activity" in json.load(response), seen)      # the rest of /health stays open to all
+
     def test_local_dashboard_observes_request_without_changing_normal_health(self):
         url = f"http://127.0.0.1:{self.gateway.server_address[1]}/health"
 

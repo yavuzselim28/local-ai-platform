@@ -37,7 +37,7 @@ import time                                    # noqa: E402
 import traceback                               # noqa: E402 — imported up front: a crash can come from a vanished stdlib
 from datetime import datetime, timedelta       # noqa: E402
 from lib import (ENVIRONMENT, FAIL, HOST_LOCK, LEVEL_ORDER, REPORT_DIR, WARN, Lock, Result, git, load_state,  # noqa: E402
-                 notify, pending_approvals, run, save_state, step)
+                 notify, pending_approvals, run, save_state, set_step, step)
 from agents.health import run_health          # noqa: E402
 from agents.patch import PatchAgent           # noqa: E402
 from agents.patch_base import Job              # noqa: E402
@@ -195,7 +195,7 @@ def main() -> int:
             channel = update_channel()
             for name in LATE:      # a release run exchanges the files under this process: do not mix old and new modules
                 importlib.import_module(name)
-            save_state("step", {})      # a run that was killed may have left its last step
+            set_step({})      # a run that was killed may have left its last step
             results = [PatchAgent(mode, dry_run=a.dry_run, channel=channel, retry_failed=not a.auto).run()]
             with step("health"):
                 results.append(run_health(with_updates=channel == "latest"))   # state after the updates

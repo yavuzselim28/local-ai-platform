@@ -74,6 +74,12 @@ class TestSteps(unittest.TestCase):
             pass
 
 
+class TestDisplayStopsNothing(unittest.TestCase):
+    def test_full_disk_at_the_start_of_a_run(self):
+        with mock.patch.object(lib, "save_state", side_effect=OSError("disk full")):
+            lib.set_step({})
+
+
 class TestSchedule(RecoveryCase):
     def test_backup_once_a_day(self):
         made = mock.Mock(return_value=Path("webui-new.db"))
