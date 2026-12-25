@@ -25,22 +25,24 @@ def _delete_certgen_job() -> None:   # jobs are immutable → delete before appl
 
 
 def _gateways() -> dict[tuple[str, str], str] | None:
-    """{gateway: version of its Envoy} for all that work and are run by Envoy Gateway, None if that cannot be told.
+    """{gateway: version of its Envoy} for all that work and are run by Envoy Gateway, None if that cannot be told, also
+    if one of them says it works and its Envoy is not there.
     Envoy Gateway replaces their Envoy itself, a moment after its own start. Its second container has the version."""
     replies = [run(["kubectl", "get", *what, "-o", "json"], timeout=20, stderr=False) for what in (
-        ("gateways.gateway.networking.k8s.io", "-A"), ("deploy", "-n", ENVOY, "-l", "app.kubernetes.io/managed-by=envoy-gateway"))]
+        ("gatewayclasses.gateway.networking.k8s.io",), ("gateways.gateway.networking.k8s.io", "-A"), ("deploy", "-n", ENVOY, "-l", "app.kubernetes.io/managed-by=envoy-gateway"))]
     owner = "gateway.envoyproxy.io/owning-gateway-"
     try:
-        gateways, proxies = (json.loads(out)["items"] if rc == 0 else None for rc, out in replies)
+        classes, gateways, proxies = (json.loads(out)["items"] if rc == 0 else None for rc, out in replies)
+        own = {c["metadata"]["name"] for c in classes if c["spec"]["controllerName"] == "gateway.envoyproxy.io/gatewayclass-controller"}
         working = {(g["metadata"]["namespace"], g["metadata"]["name"]) for g in gateways
-                   if any(c["type"] == "Programmed" and c["status"] == "True" for c in g.get("status", {}).get("conditions", []))}
+                   if g["spec"]["gatewayClassName"] in own and any(c["type"] == "Programmed" and c["status"] == "True" for c in g.get("status", {}).get("conditions", []))}
         found = {}
         for p in proxies:
             name = (p["metadata"]["labels"].get(owner + "namespace"), p["metadata"]["labels"].get(owner + "name"))
             image = next((c["image"] for c in p["spec"]["template"]["spec"]["containers"] if c["name"] == "shutdown-manager"), "")
             if name in working:
                 found[name] = image.split("@")[0].rsplit(":", 1)[-1]
-        return found
+        return found if found.keys() == working else None
     except (ValueError, KeyError, TypeError):
         return None
 

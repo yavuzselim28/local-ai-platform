@@ -160,16 +160,20 @@ Envoy Gateway and ArgoCD itself are upstream manifests, kept up to date by the p
 before the bootstrap; Envoy Gateway also brings the CRDs of the Gateway API:
 `kubectl apply --server-side -f https://github.com/envoyproxy/gateway/releases/download/VERSION/install.yaml` (version: `versions.json`).
 
-**A cluster from before v1.11.0** still has ingress-nginx, which is no longer maintained. Before the new version arrives there:
+**A cluster from before v1.11.0** still has ingress-nginx, which is no longer maintained. The order depends on how the cluster gets its version:
+main (dev): the steps, then the new version. Releases (prod): step 1, then `ai ops patch`, then step 2. A release only starts while
+every app in ArgoCD is Healthy, and without the old controller the old Ingress objects are not.
 
 1. Install Envoy Gateway as above and wait: `kubectl -n envoy-gateway-system rollout status deploy/envoy-gateway`
 2. Remove only the controller, its webhook and its service, so that ports 80 and 443 are free. The namespace stays, with everything
    else in it: `kubectl -n ingress-nginx delete deploy/ingress-nginx-controller svc/ingress-nginx-controller` and
-   `kubectl delete validatingwebhookconfiguration/ingress-nginx-admission ingressclass/nginx`
+   `kubectl delete validatingwebhookconfiguration/ingress-nginx-admission ingressclass/nginx`. Also the two finished jobs of its
+   installation, otherwise the way back fails: `kubectl -n ingress-nginx delete job --ignore-not-found ingress-nginx-admission-create ingress-nginx-admission-patch`
 
 ArgoCD does the rest with the new version. Until then only Open WebUI on its own port answers (`http://localhost:3000`).
-**The way back:** if ArgoCD already has the new version, first `git revert` it and push (or go back to the old tag), then delete the
-gateway: `kubectl -n argocd delete application gateway` and `kubectl -n gateway delete gateway main`. After that, install the old
+**The way back:** if ArgoCD already has the new version, first take it back where ArgoCD reads it: on
+main `git revert` and push, for a cluster that follows releases a new release with the revert. Checking out an old tag on the Mac
+changes nothing in the cluster. Then delete the gateway: `kubectl -n argocd delete application gateway` and `kubectl -n gateway delete gateway main`. After that, install the old
 controller again: `kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/cloud/deploy.yaml`
 (kind: `provider/kind`).
 

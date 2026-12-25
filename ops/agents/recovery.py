@@ -147,8 +147,11 @@ def post_status(url: str, data: dict) -> int | None:
 
 def try_mempalace(backup: Path, folder: Path) -> str:
     try:
-        with tarfile.open(backup) as tar:
-            tar.extractall(folder, filter="data")
+        with gzip.open(backup) as raw:
+            with tarfile.open(fileobj=raw) as tar:
+                tar.extractall(folder, filter="data")
+            while raw.read(1 << 20):        # to the end: only there is the checksum, and tar does not read that far
+                pass
     except (EOFError, gzip.BadGzipFile, tarfile.TarError, zlib.error) as e:
         raise ValueError(tr("cannot be unpacked: {error}", error=f"{type(e).__name__}: {e}"[:200])) from e
     palace = folder / ".mempalace/palace"

@@ -48,6 +48,19 @@ class RecoveryCase(unittest.TestCase):
         return [(c.area, c.level) for c in self.job.r.checks]
 
 
+class TestPruning(RecoveryCase):
+    def test_all_stay_if_the_proven_one_is_gone(self):
+        for day in range(20, 25):
+            self.database(f"webui-2026-12-{day}_093000.db")
+        left = lambda: sorted(p.name[14:16] for p in self.folder.glob("webui-*.db"))  # noqa: E731
+        with mock.patch.object(lib, "proven_backups", lambda: {"webui": "webui-2026-12-01_093000.db"}):
+            lib.prune_backups(self.folder, "webui", ".db", 2)
+        self.assertEqual(left(), ["20", "21", "22", "23", "24"])
+        with mock.patch.object(lib, "proven_backups", lambda: {"webui": "webui-2026-12-21_093000.db"}):
+            lib.prune_backups(self.folder, "webui", ".db", 2)
+        self.assertEqual(left(), ["21", "23", "24"])
+
+
 class TestSchedule(RecoveryCase):
     def test_backup_once_a_day(self):
         made = mock.Mock(return_value=Path("webui-new.db"))
@@ -281,6 +294,9 @@ HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), H).serve_forever(
         self.assertTrue(all(p.returncode is not None for p in started), "nothing may keep running")
 
     def test_archive_that_is_none(self):
+        self.use(MEMPALACE_PY=self.folder / "python")         # not the installed one: there is none on GitHub
+        (self.folder / "mempalace").write_text(self.SERVER)
+        (self.folder / "mempalace").chmod(0o755)
         cut = self.folder / "mempalace-2026-12-24_093000.tar.gz"
         cut.write_bytes(self.palace("fine").read_bytes()[:60])
         damaged = self.folder / "mempalace-2026-12-23_093000.tar.gz"

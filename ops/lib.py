@@ -214,10 +214,12 @@ def proven_backups() -> dict[str, str] | None:
 
 def prune_backups(folder: Path, prefix: str, suffix: str, keep: int) -> None:
     """Keep the last `keep` automatic backups, and the last one that was proven to work (agents/recovery.py). If nobody can
-    tell which one that is, all stay."""
+    tell which one that is, or it is gone, all stay."""
     if (good := proven_backups()) is None:
         return
     proven = good.get(prefix)
+    if proven and not (folder / proven).is_file():      # until the next one is proven
+        return
     for old in automatic_backups(folder, prefix, suffix)[:-keep]:
         if old.name != proven:
             old.unlink()

@@ -30,4 +30,10 @@ while IFS= read -r arg; do KUBECTL+=("$arg"); done < <(python3 "$DIR/../scripts/
 [ ${#KUBECTL[@]} -gt 1 ] || { echo "✗ No cluster configured (environment.json)" >&2; exit 1; }
 SERVICE="$(python3 "$DIR/../scripts/settings.py" webui-service)"
 manifest() { sed -e "s|@REPO_URL@|$URL|g" -e "s|@REVISION@|$REVISION|g" -e "s|@WEBUI_SERVICE@|$SERVICE|g" "$DIR/root.yaml.tmpl"; }
-if [ "$PRINT" = 1 ]; then manifest; else manifest | "${KUBECTL[@]}" apply -f -; fi
+if [ "$PRINT" = 1 ]; then manifest; exit 0; fi
+# The network of kind and Docker Desktop comes with 100m CPU and 50Mi: too little here. ArgoCD then cannot look up names any more.
+if "${KUBECTL[@]}" -n kube-system get daemonset kindnet >/dev/null 2>&1; then
+  "${KUBECTL[@]}" -n kube-system set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi ||
+    echo "⚠️  The limits of kindnet could not be raised (500m CPU, 200Mi)" >&2
+fi
+manifest | "${KUBECTL[@]}" apply -f -

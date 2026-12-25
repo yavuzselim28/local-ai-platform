@@ -302,8 +302,8 @@ class TestAsking(unittest.TestCase):
         def slow():
             time.sleep(0.1)
             return delta(content="x")
-        start = time.monotonic()
         with socket_server(*[slow] * 40) as port, self.assertRaises(ev.NotReady):
+            start = time.monotonic()                    # not before: the name lookup of the server can take half a minute
             ev.ask(self.BODY, port, 0.5)            # something arrives all the time, still it is over after half a second
         self.assertLess(time.monotonic() - start, 3)
         with mock.patch.object(ev, "ALL_S", 0), mock.patch.object(ev.versions, "_package", return_value="1.0"), self.assertRaises(ev.NotReady):

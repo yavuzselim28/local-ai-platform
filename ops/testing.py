@@ -9,6 +9,8 @@ for _name in [n for n in os.environ if n.startswith("GIT_")]:   # set in git hoo
     del os.environ[_name]
 os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")   # no hooks or signing of the user
 os.environ["AI_LANG"] = "de"   # whatever the user saved; this way the translations are checked as well
+import socket                                # noqa: E402
+socket.getfqdn = lambda name="": name or "localhost"      # every test server asks; on GitHub each lookup takes seconds
 import lib                                   # noqa: E402
 
 # never write state (change log, approvals, scout cache) to the real ops/state

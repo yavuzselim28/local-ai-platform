@@ -1,12 +1,15 @@
 """Simulated services and small helpers for the gateway tests."""
 import json
 import os
+import socket
 import sys
 import threading
 import time
 
 os.environ["AI_LANG"] = "de"   # imported first by the gateway tests: this way the translations are checked as well
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+socket.getfqdn = lambda name="": name or "localhost"     # every test server asks; on GitHub each lookup takes seconds
 
 
 # ── On-demand coder (simulated process) ────────────────────────

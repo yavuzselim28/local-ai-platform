@@ -20,7 +20,9 @@ def manifest(url: str) -> str:
 
 def gateway_state(gateways, proxies):
     """run() for a cluster with {gateway: programmed} and {gateway: image of its Envoy}; None: the query fails."""
-    found = [{"metadata": {"name": n, "namespace": "g"}, "status": {"conditions": [{"type": "Programmed", "status": str(up)}]}}
+    classes = [{"metadata": {"name": n}, "spec": {"controllerName": c}} for n, c in (
+        ("envoy", "gateway.envoyproxy.io/gatewayclass-controller"), ("other", "example.org/controller"))]
+    found = [{"metadata": {"name": n, "namespace": "g"}, "spec": {"gatewayClassName": "other" if n == "foreign" else "envoy"}, "status": {"conditions": [{"type": "Programmed", "status": str(up)}]}}
              for n, up in (gateways or {}).items()]
     label = "gateway.envoyproxy.io/owning-gateway-"
     running = [{"metadata": {"labels": {label + "name": n, label + "namespace": "g"}},
@@ -28,7 +30,8 @@ def gateway_state(gateways, proxies):
                for n, i in (proxies or {}).items()]
 
     def run(cmd, **k):
-        state, items = (proxies, running) if "deploy" in cmd else (gateways, found)
+        state, items = ((proxies, running) if "deploy" in cmd else (gateways, classes) if "gatewayclasses.gateway.networking.k8s.io" in cmd
+                        else (gateways, found))
         return int(state is None), "" if state is None else json.dumps({"items": items})
     return run
 
@@ -118,7 +121,8 @@ class TestK8sUpdates(unittest.TestCase):
 
     def test_the_gateways_that_work(self):
         for gateways, proxies, want in (({"a": True, "b": False, "foreign": True}, {"a": "x/y:v1@sha256:0", "b": "x/y:v1"}, {("g", "a"): "v1"}),
-                                        ({}, {}, {}), ({"a": True}, {"a": None}, {("g", "a"): ""}), (None, {}, None), ({"a": True}, None, None)):
+                                        ({}, {}, {}), ({"a": True}, {"a": None}, {("g", "a"): ""}), (None, {}, None), ({"a": True}, None, None),
+                                        ({"a": True}, {}, None), ({"a": True, "c": True}, {"a": "x/y:v1"}, None)):         # its Envoy is missing
             with self.subTest((gateways, proxies)), mock.patch.object(patch, "run", gateway_state(gateways, proxies)):
                 self.assertEqual(patch._gateways(), want)
 

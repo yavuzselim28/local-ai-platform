@@ -51,7 +51,7 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.repo, self.bin, self.calls = self.root / "repo", self.root / "bin", self.root / "calls"
-        files = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "scripts", "ops", "k8s", "charts"],
+        files = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "scripts", "ops", "k8s", "charts", "argocd"],
                                cwd=REPO, check=True, capture_output=True, text=True).stdout.splitlines()
         for name in files:
             if (REPO / name).is_file():
@@ -70,11 +70,11 @@ class TestClusterOfTheCheckout(unittest.TestCase):
     def settings(self, env):
         (self.repo / "environment.json").write_text(env if isinstance(env, str) else json.dumps(env))
 
-    def script(self, name, cwd=None, **extra):
+    def script(self, name, *args, cwd=None, **extra):
         env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": str(self.calls), "CHECKOUT": str(self.repo),
                "KUBECONFIG": "/user/config", "HOME": str(self.root), "FAIL": "-", "FORWARD_STUB": "", "GATEWAY_TYPE": "NodePort", "PORT_80": "webui",
                "OTHER_CLUSTER": "", **extra}
-        p = subprocess.run(["bash", str(self.repo / "scripts" / name)], env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
+        p = subprocess.run(["bash", str(self.repo / "scripts" / name), *args], env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
         return p, self.calls.read_text().splitlines()
 
     def assert_only_target(self, calls, at_least):
@@ -99,6 +99,22 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "init")
         self.git("push", "-q", "-u", "origin", "main")
+
+    def test_bootstrap_also_gives_the_network_enough_memory(self):
+        def bootstrap(*args, **env):
+            self.calls.write_text("")
+            p, calls = self.script("../argocd/bootstrap.sh", "https://example.org/x.git", *args, **env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p, [c.split(" [KUBECONFIG")[0].split(" ", 5)[5] for c in calls]
+        limits = "-n kube-system set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi"
+        get = "-n kube-system get daemonset kindnet"
+        self.assertEqual(bootstrap()[1], [get, limits, "apply -f -"])
+        self.assert_only_target(self.calls.read_text().splitlines(), 3)
+        target = " ".join(TARGET)
+        self.assertEqual(bootstrap(FAIL=f"{target} {get}")[1], [get, "apply -f -"])             # another network
+        p, calls = bootstrap(FAIL=f"{target} {limits}")
+        self.assertEqual((calls[-1], "kindnet" in p.stderr), ("apply -f -", True))
+        self.assertEqual(bootstrap("--print")[1], [])
 
     def test_ai_start(self):
         p, calls = self.script("ai-start.sh")
