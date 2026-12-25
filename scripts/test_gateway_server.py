@@ -1,11 +1,13 @@
 """Gateway tests: streaming, priority of chats, thinking budget."""
 import dataclasses
+import contextlib
 import json
 import os
 import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.request
 from unittest import mock
 
@@ -112,25 +114,50 @@ class TestThinkBudget(unittest.TestCase):
         with open(self.stats) as f:
             return text, time.time() - t0, json.loads(f.readlines()[-1])
 
-    def test_activity_only_with_the_key(self):
-        from gateway.auth import KeyRing
-        url = f"http://127.0.0.1:{self.gateway.server_address[1]}/health"
-        app = self.gateway.app
-        with mock.patch.object(app, "keys", KeyRing(static=("k",))):
-            for key, seen in (("", False), ("Bearer x", False), ("Bearer k", True)):
-                request = urllib.request.Request(url, headers={"X-Qwen-Dashboard": "1", "Authorization": key})
-                with self.subTest(key), urllib.request.urlopen(request, timeout=3) as response:
+    def test_activity_only_for_who_knows_the_key(self):
+        from gateway.auth import KeyRing, proof
+        url, now = f"http://127.0.0.1:{self.gateway.server_address[1]}/health", time.time()
+        good = proof("k", now)
+        self.assertNotIn("k", good.split(".")[1])
+        for keys, sent, seen in ((("k",), "", False), (("k",), "1", False), (("k",), "k", False), (("k",), proof("x", now), False), (("k",), proof("k", now - 60), False),
+                                 (("k",), "²." + good.split(".")[1], False), (("k",), good, True), (("new", "k"), good, True), ((), good, False), ((), proof("", now), False)):
+            ring = KeyRing(static=keys)
+            with self.subTest(keys=keys, sent=sent), mock.patch.object(self.gateway.app, "keys", ring):
+                request = urllib.request.Request(url, headers={"X-Qwen-Dashboard": sent.encode().decode("latin-1")})
+                with urllib.request.urlopen(request, timeout=3) as response:
                     self.assertEqual("activity" in json.load(response), seen)      # the rest of /health stays open to all
+
+    def test_text_recognition_counts_once_and_ends(self):
+        seen = []
+
+        def recognize(asks, fails=False):
+            def layout(payload, ensure_vision):
+                for _ in range(asks):
+                    ensure_vision()
+                seen.append(self.gateway.app.activity.snapshot()["active"])
+                if fails:
+                    raise ValueError("no")
+                return {}, {"pages": 1, "ocr_pages": asks}
+            request = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/layout-parsing", b"{}", {"Content-Type": "application/json"})
+            with mock.patch("gateway.server.layout_parsing", layout), mock.patch("gateway.server.target_up", return_value=True), contextlib.suppress(urllib.error.HTTPError):
+                urllib.request.urlopen(request, timeout=5).read()
+        for asks, fails in ((0, False), (3, False), (2, True)):
+            recognize(asks, fails)
+        self.assertEqual((seen, self.gateway.app.activity.snapshot()["active"]), ([{}, {"ocr": 1}, {"ocr": 1}], {}))
 
     def test_local_dashboard_observes_request_without_changing_normal_health(self):
         url = f"http://127.0.0.1:{self.gateway.server_address[1]}/health"
 
         def health(dashboard):
-            headers = {"X-Qwen-Dashboard": "1"} if dashboard else {}
+            headers = {"X-Qwen-Dashboard": proof("k", time.time())} if dashboard else {}
             with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=3) as response:
                 return json.load(response)
 
+        from gateway.auth import KeyRing, proof
         from gateway.forward import Forwarder
+        keys = mock.patch.object(self.gateway.app.keys, "proven", KeyRing(static=("k",)).proven)
+        keys.start()
+        self.addCleanup(keys.stop)
         run = Forwarder.run
         observed = []
 

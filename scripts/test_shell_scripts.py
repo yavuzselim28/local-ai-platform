@@ -31,7 +31,10 @@ printf '%s\\n' "$(basename "$0")$(printf ' %s' "$@") [KUBECONFIG=$KUBECONFIG]" >
 """
 STUBS = {
     "kubectl": 'case "$*" in *readyReplicas*) echo 1;; *sync.revision*) echo "$(git -C "$CHECKOUT" rev-parse HEAD) Synced Healthy";;'
-               ' *"get daemonset kindnet"*) printf "%s" "$KINDNET";; *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *"get svc gateway -n envoy-gateway-system "*spec.type*) echo "$GATEWAY_TYPE";;'
+               ' *"get daemonset kindnet"*) printf "%s" "$KINDNET";;'
+               ' *"rollout status daemonset/kindnet"*) [ "$KINDNET_ROLLOUT" = fails ] && exit 1;'
+               ' [ "$KINDNET_ROLLOUT" = "fails once" ] && [ "$(grep -c "rollout status daemonset/kindnet" "$CALLS")" = 1 ] && exit 1; exit 0;;'
+               '  *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *"get svc gateway -n envoy-gateway-system "*spec.type*) echo "$GATEWAY_TYPE";;'
                ' *port-forward*) [ "$FORWARD_STUB" = dies ] && exit 1; touch "$CALLS.port80"; [ "$FORWARD_STUB" = stays ] && exec /bin/sleep 5; exec /bin/sleep 1;;'
                ' *" logs -n envoy-gateway-system deploy/gateway -c envoy "*) [ -n "$OTHER_CLUSTER" ] || grep -o "probe=[^ ]*" "$CALLS";; "$FAIL") exit 1;; esac',
     "curl": 'case "$*" in *api.github.com*) echo \'{"tag_name": "v9.9.9"}\';;'
@@ -101,23 +104,30 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.git("push", "-q", "-u", "origin", "main")
 
     def test_bootstrap_also_gives_the_network_enough_memory(self):
-        def bootstrap(*args, **env):
+        def bootstrap(code=0, *args, **env):
             self.calls.write_text("")
             p, calls = self.script("../argocd/bootstrap.sh", "https://example.org/x.git", *args, **env)
-            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(p.returncode, code, p.stderr)
             return p, [c.split(" [KUBECONFIG")[0].split(" ", 5)[5] for c in calls]
         limits = "-n kube-system set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi"
-        wait = "-n kube-system rollout status daemonset/kindnet --timeout=60s"
-        get, *rest = bootstrap(KINDNET="50Mi")[1]
+        wait, undo = "-n kube-system rollout status daemonset/kindnet --timeout=60s", "-n kube-system rollout undo daemonset/kindnet"
+        default = '{"cpu":"100m","memory":"50Mi"}'
+        get, *rest = bootstrap(KINDNET=default)[1]
         self.assertIn("get daemonset kindnet", get)
         self.assertEqual(rest, [limits, wait, "apply -f -"])
         self.assert_only_target(self.calls.read_text().splitlines(), 4)
-        for other in ("", "200Mi", "1Gi"):                      # another network or no limit, or one set on purpose
+        for other in ("", '{"memory":"50Mi"}', '{"cpu":"2","memory":"50Mi"}', '{"cpu":"100m","memory":"200Mi"}'):   # another network, or on purpose
             self.assertEqual(bootstrap(KINDNET=other)[1], [get, "apply -f -"])
-        for step in (limits, wait):
-            p, calls = bootstrap(KINDNET="50Mi", FAIL=" ".join(TARGET) + " " + step)
-            self.assertEqual((calls[-1], "kindnet" in p.stderr), ("apply -f -", True))
-        self.assertEqual(bootstrap("--print")[1], [])
+        target = " ".join(TARGET) + " "
+        p, calls = bootstrap(KINDNET=default, FAIL=target + limits)
+        self.assertEqual((calls[1:], "kindnet" in p.stderr), ([limits, "apply -f -"], True))
+        p, calls = bootstrap(KINDNET=default, KINDNET_ROLLOUT="fails once")
+        self.assertEqual((calls[1:], "kindnet" in p.stderr), ([limits, wait, undo, wait, "apply -f -"], True))
+        for env in ({"KINDNET_ROLLOUT": "fails"}, {"KINDNET_ROLLOUT": "fails", "FAIL": target + undo}):
+            p, calls = bootstrap(1, KINDNET=default, **env)
+            self.assertNotIn("apply -f -", calls, "the network is down: change nothing else")
+            self.assertIn(target.strip(), p.stderr)
+        self.assertEqual(bootstrap(0, "--print")[1], [])
 
     def test_ai_start(self):
         p, calls = self.script("ai-start.sh")

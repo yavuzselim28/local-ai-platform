@@ -7,6 +7,7 @@ import os
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -35,11 +36,13 @@ class TestArcade(unittest.TestCase):
     @patch("arcade.open_page")
     @patch("arcade.ThreadingHTTPServer", side_effect=OSError(errno.EADDRINUSE, "busy"))
     def test_reuse_only_the_dashboard(self, server, browser):
-        with patch("builtins.print"), patch("arcade.already_running", side_effect=[False, True]):
-            self.assertEqual(arcade.main([]), 1)
+        with patch("builtins.print"), patch("arcade.already_running", side_effect=lambda token: token == "good"):
+            self.assertEqual(arcade.main([]), 1)            # no token, so it is not ours
+            arcade.TOKEN_FILE.parent.mkdir()
+            arcade.TOKEN_FILE.write_text("good")
             browser.assert_not_called()
             self.assertEqual(arcade.main([]), 0)
-            browser.assert_called_once_with(f"http://127.0.0.1:{arcade.PORT}/#")
+            browser.assert_called_once_with(f"http://127.0.0.1:{arcade.PORT}/#good")
 
     def test_only_known_jobs_in_this_checkout(self):
         ops = arcade.ROOT / "ops/ops.py"
@@ -110,6 +113,32 @@ class TestArcade(unittest.TestCase):
         raw = {"active": {"chat": 2, "private": 3, "eval": True}, "recent": ["memory", "private"]}
         self.assertEqual(arcade.activity(raw), {"active": {"chat": 2}, "recent": ["memory"]})
 
+    def test_gateway_that_never_finishes(self):
+        got = []
+
+        class Slow(arcade.BaseHTTPRequestHandler):
+            def do_GET(self):
+                got.append(dict(self.headers))
+                self.send_response(200)
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    for _ in range(100):
+                        self.wfile.write(b" ")
+                        time.sleep(.1)
+
+            def log_message(self, *args):
+                pass
+        server = arcade.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        start = time.monotonic()
+        with patch.multiple(arcade.config, GATEWAY_PORT=server.server_address[1], gateway_key=lambda: "the-key"), patch.object(arcade, "HEALTH_S", .5):
+            self.assertIsNone(arcade.health())
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertNotIn("the-key", str(got))
+        self.assertIn("X-Qwen-Dashboard", got[0])
+
     def test_offline_gateway(self):
         with patch("arcade.http.client.HTTPConnection", side_effect=ConnectionRefusedError):
             self.assertIsNone(arcade.health())
@@ -128,7 +157,8 @@ class TestArcade(unittest.TestCase):
 
     def test_a_silent_connection_blocks_nobody(self):
         with self.running() as port, socket.create_connection(("127.0.0.1", port)):
-            self.assertTrue(arcade.already_running())
+            arcade.Handler.token = "good"
+            self.assertEqual([arcade.already_running(t) for t in ("good", "old", "")], [True, False, False])
             with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
                 conn.request("GET", "/", headers={"Host": "example.org"})
                 self.assertEqual(conn.getresponse().status, 403)

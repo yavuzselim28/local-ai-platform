@@ -63,7 +63,7 @@ def argo_revision() -> str:
 
 
 def set_argo_revision(revision: str) -> tuple[bool, str]:
-    rc, out = run([str(REPO_DIR / "argocd/bootstrap.sh"), "--revision", revision], timeout=150)
+    rc, out = run([str(REPO_DIR / "argocd/bootstrap.sh"), "--revision", revision], timeout=240)
     if rc == 0:
         argo_refresh("root")
     return rc == 0, out[-200:]

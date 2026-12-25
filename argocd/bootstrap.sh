@@ -32,11 +32,16 @@ SERVICE="$(python3 "$DIR/../scripts/settings.py" webui-service)"
 manifest() { sed -e "s|@REPO_URL@|$URL|g" -e "s|@REVISION@|$REVISION|g" -e "s|@WEBUI_SERVICE@|$SERVICE|g" "$DIR/root.yaml.tmpl"; }
 if [ "$PRINT" = 1 ]; then manifest; exit 0; fi
 # The network of kind and Docker Desktop comes with 100m CPU and 50Mi: too little here. ArgoCD then cannot look up names any more.
-# Any other limit was set on purpose and stays.
-LIMIT="$("${KUBECTL[@]}" -n kube-system get daemonset kindnet -o 'jsonpath={.spec.template.spec.containers[?(@.name=="kindnet-cni")].resources.limits.memory}' 2>/dev/null || true)"
-if [ "$LIMIT" = 50Mi ]; then
-  { "${KUBECTL[@]}" -n kube-system set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi &&
-    "${KUBECTL[@]}" -n kube-system rollout status daemonset/kindnet --timeout=60s; } ||
-    echo "⚠️  kindnet does not run with its new limits (500m CPU, 200Mi). Back: kubectl -n kube-system rollout undo daemonset/kindnet" >&2
+# Only this default is raised: any other limit was set on purpose. If kindnet does not come up again, it gets its old limits back.
+LIMITS="$("${KUBECTL[@]}" -n kube-system get daemonset kindnet -o 'jsonpath={.spec.template.spec.containers[?(@.name=="kindnet-cni")].resources.limits}' 2>/dev/null | tr -d ' ' || true)"
+if [ "$LIMITS" = '{"cpu":"100m","memory":"50Mi"}' ]; then
+  rolled_out() { "${KUBECTL[@]}" -n kube-system rollout status daemonset/kindnet --timeout=60s; }
+  if ! "${KUBECTL[@]}" -n kube-system set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi; then
+    echo "⚠️  The limits of kindnet could not be raised (500m CPU, 200Mi), it runs as before" >&2
+  elif ! rolled_out; then
+    "${KUBECTL[@]}" -n kube-system rollout undo daemonset/kindnet && rolled_out ||
+      { echo "✗ The network (kindnet) does not come up again, ArgoCD was not changed. See: ${KUBECTL[*]} -n kube-system get pods" >&2; exit 1; }
+    echo "⚠️  kindnet did not start with higher limits and has its old ones again" >&2
+  fi
 fi
 manifest | "${KUBECTL[@]}" apply -f -

@@ -6,6 +6,7 @@ Used by the gateway, ai chat, ai stats and (via CLI) by ai-qwen.sh:
 from __future__ import annotations
 
 import os
+import time
 import shlex
 import sys
 from dataclasses import dataclass, field
@@ -151,6 +152,13 @@ def auth_headers() -> dict:
     """Headers for local clients of the gateway (ai chat, ops agents, live tests)."""
     key = gateway_key()
     return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+def dashboard_headers() -> dict:
+    """For what the gateway is doing right now, in /health."""
+    from .auth import proof
+    key = gateway_key()
+    return {"X-Qwen-Dashboard": proof(key, time.time())} if key else {}
 
 
 def memory_require_user() -> bool:

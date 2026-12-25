@@ -88,7 +88,9 @@ footer{margin-top:15px;line-height:1.7;font-size:12px}
 <script>
 const $=id=>document.getElementById(id);
 const texts={};     // filled in by the server
-if(location.hash.length>1&&location.protocol!=='file:'){localStorage.setItem('token',location.hash.slice(1));history.replaceState(null,'',location.pathname)}
+function takeToken(){if(location.hash.length>1&&location.protocol!=='file:'){localStorage.setItem('token',location.hash.slice(1));history.replaceState(null,'',location.pathname)}}
+takeToken();
+addEventListener('hashchange',takeToken);      // the address of a new start, pasted into a tab that is open
 const T=(s,v={})=>(texts[s]||s).replace(/\{(\w+)\}/g,(m,k)=>v[k]??m);
 document.querySelectorAll('[data-t]').forEach(e=>e.textContent=T(e.textContent));
 const agents=[

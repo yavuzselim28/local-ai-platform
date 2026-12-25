@@ -56,16 +56,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _has_key(self) -> bool:
-        """True if no key is configured or the request carries it."""
+    def _authorized(self) -> bool:
+        """True if no key is configured or the request carries it; otherwise answers 401 itself."""
         if not self.app.keys.required:
             return True
         scheme, _, given = (self.headers.get("Authorization") or "").strip().partition(" ")
-        return bool(scheme.lower() in ("bearer", "token") and given.strip() and self.app.keys.valid(given.strip()))
-
-    def _authorized(self) -> bool:
-        """Like _has_key(), but answers 401 itself."""
-        if self._has_key():
+        if scheme.lower() in ("bearer", "token") and given.strip() and self.app.keys.valid(given.strip()):
             return True
         log.warning(tr("Request without a valid key refused: %s %s from %s"), self.command, self.path,
                     self.client_address[0])
@@ -86,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/health", ""):
             coder, vision, memory = self.app.coder, self.app.vision, self.app.memory
             # what somebody is doing right now is not for every account of this Mac
-            dashboard = self.headers.get("X-Qwen-Dashboard") == "1" and self._has_key()
+            dashboard = self.app.keys.proven(self.headers.get("X-Qwen-Dashboard") or "")
             self.send_json(200, {"daily": is_up(config.DAILY.port), "coder": is_up(config.CODER.port),
                                  "coder_state": coder.state() if coder else tr("not managed"),
                                  "vision": target_up("vision"),
@@ -210,9 +206,12 @@ class Handler(BaseHTTPRequestHandler):
             vision.begin()
         try:
             with ExitStack() as phases:
+                begun = []
+
                 def ensure_vision() -> bool:
-                    # Text-only PDFs never invoke the model.
-                    phases.enter_context(self.app.activity.track("ocr"))
+                    # Text-only PDFs never invoke the model, others may ask for it several times.
+                    if not begun:
+                        begun.append(phases.enter_context(self.app.activity.track("ocr")))
                     return vision.ensure_up() if vision else target_up("vision")
                 answer, info = layout_parsing(payload, ensure_vision)
             log.info(tr("📄 Text recognition: %d page(s), %d of them by the image model (%.0f s)"), info["pages"],

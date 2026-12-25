@@ -7,9 +7,11 @@ import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,7 +29,7 @@ MODELS = ("daily", "coder", "vision", "memory")
 OPS = {"health", "patch", "rotate", "scan", "recovery"}
 STEPS = {"release", "brew", "docker", "webui", "kubernetes", "mlx", "mempalace"}      # of a patch run, besides the agents
 AGENTS = {"health", "rotate", "scan", "recovery", "eval"}
-MARK = "X-Agent-Arcade"
+HEALTH_S = 3
 TOKEN_FILE = QUALITY.parent / "arcade-token"        # new with every start: other accounts of this Mac reach the port, but not this file
 PORT = 8787
 HTML = Path(__file__).with_suffix(".html")
@@ -84,7 +86,7 @@ def python_args(lines):
 @lru_cache(maxsize=64)
 def checkout(script, entry):
     """The checkout that this script is the entry point of: dev, prod or a worktree."""
-    root = Path(script[:-len(entry)]) if script.endswith("/" + entry) else None
+    root = Path(script[:-len(entry)]) if script.startswith("/") and script.endswith("/" + entry) else None
     return root if root and (root / "ops/agents/patch.py").is_file() else None
 
 
@@ -119,15 +121,25 @@ def reviewing(lines):
                and not {"--watch", "--status", "--risks", "--decide", "--accept", "--fixed"} & set(args) for args in python_args(lines))
 
 
+def hang_up(sock):
+    with contextlib.suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+
+
 def health():
     with contextlib.suppress(OSError, http.client.HTTPException, ValueError, AttributeError):
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", config.GATEWAY_PORT, timeout=1.5)) as conn:
-            conn.request("GET", "/health", headers={"X-Qwen-Dashboard": "1", **config.auth_headers()})
-            response = conn.getresponse()
-            if response.status == 200:
-                data = json.loads(response.read(8192))
-                if isinstance(data, dict):
-                    return data
+            conn.connect()
+            end = threading.Timer(HEALTH_S, hang_up, [conn.sock])      # the timeout starts again with every byte
+            end.daemon = True
+            end.start()
+            try:
+                conn.request("GET", "/health", headers=config.dashboard_headers())      # a proof, never the key itself
+                response = conn.getresponse()
+                data = json.loads(response.read(8192)) if response.status == 200 else None
+            finally:
+                end.cancel()
+            return data if isinstance(data, dict) else None
     return None
 
 
@@ -236,10 +248,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         if self.path == "/":
             kind, body = "text/html", page()
-        elif self.path == "/state":
+        elif self.path in ("/state", "/alive"):
             if not self.token_ok():
                 return self.send_error(403)
-            kind, body = "application/json", json.dumps(snapshot()).encode()
+            kind, body = "application/json", json.dumps(snapshot() if self.path == "/state" else {}).encode()
         else:
             return self.send_error(404)
         self.respond(kind, body)
@@ -247,7 +259,6 @@ class Handler(BaseHTTPRequestHandler):
     def respond(self, kind, body, code=200):
         self.send_response(code)
         self.send_header("Content-Type", kind + "; charset=utf-8")
-        self.send_header(MARK, "1")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
                          "connect-src 'self'; frame-ancestors 'none'")
@@ -265,32 +276,31 @@ def build_parser():
     return parser
 
 
-def already_running():
+def already_running(token):
+    """Is it ours? Only the dashboard of this account knows the token. A stale one gives nothing away."""
     with contextlib.suppress(OSError, http.client.HTTPException):
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)) as conn:
-            conn.request("GET", "/")
-            response = conn.getresponse()
-            return response.status == 200 and response.getheader(MARK) == "1"
+            conn.request("GET", "/alive", headers={"X-Arcade-Token": token})
+            return bool(token) and conn.getresponse().status == 200
     return False
 
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    url = f"http://127.0.0.1:{PORT}"
+    url, token = f"http://127.0.0.1:{PORT}", ""
     try:
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     except OSError as exc:
         if exc.errno != errno.EADDRINUSE:
             raise
-        if not already_running():
+        with contextlib.suppress(OSError):
+            token = TOKEN_FILE.read_text()
+        if not already_running(token):
             print(tr("Port {port} is already in use", port=PORT), file=sys.stderr)
             return 1
         server = None
     if server:
-        Handler.token = new_token()
-        token = Handler.token
-    else:
-        token = TOKEN_FILE.read_text() if TOKEN_FILE.is_file() else ""
+        token = Handler.token = new_token()
     url += f"/#{token}"         # the part after # stays in the browser
     with server or contextlib.nullcontext():
         message = tr("Ctrl-C stops the dashboard server") if server else tr("Dashboard already running")

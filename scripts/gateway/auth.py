@@ -12,6 +12,7 @@ import hmac
 import logging
 import os
 import threading
+import time
 
 from i18n import tr
 
@@ -21,6 +22,15 @@ log = logging.getLogger("gateway.auth")
 def parse_keys(text: str) -> tuple[str, ...]:
     """Keys from the file content: one per line, blank lines and # comments ignored, order kept."""
     return tuple(line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+
+
+PROOF_S = 30
+
+
+def proof(key: str, at: float) -> str:
+    """Shows for half a minute that the sender knows the key, without giving it away: for ai dashboard, which asks all the time,
+    whoever may be listening on the port of the gateway."""
+    return f"{int(at)}.{hmac.new(key.encode(), f'dashboard {int(at)}'.encode(), 'sha256').hexdigest()}"
 
 
 class KeyRing:
@@ -71,6 +81,13 @@ class KeyRing:
     @property
     def required(self) -> bool:
         return bool(self.keys()) or self._locked
+
+    def proven(self, given: str) -> bool:
+        """proof() of a valid key. Without keys nothing is proven."""
+        at = given.partition(".")[0]
+        if not (at.isascii() and at.isdigit() and len(at) < 12 and abs(time.time() - int(at)) <= PROOF_S):
+            return False
+        return any([hmac.compare_digest(given.encode(), proof(k, int(at)).encode()) for k in self.keys()])
 
     def valid(self, given: str) -> bool:
         """Constant-time comparison against every valid key (no early exit that leaks which one matched)."""
