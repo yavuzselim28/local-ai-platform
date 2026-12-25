@@ -904,5 +904,9 @@
   "Scans the images in the cluster and the AI programs with grype. Warns only about what is exploited or likely to be.\nThe daily run does this once a week by itself. Accepted ones, with their reason: ops/grype": "Prüft die Images im Cluster und die KI-Programme mit grype. Warnt nur vor Lücken, die ausgenutzt werden oder es wahrscheinlich bald werden.\nDer tägliche Lauf macht das einmal pro Woche von selbst. Ausnahmen mit Begründung: ops/grype",
   "MemPalace does not refuse a request without a password (HTTP {status})": "MemPalace weist eine Anfrage ohne Zugangswort nicht ab (HTTP {status})",
   "the copy could not be deleted, please remove it: {folder}": "die Kopie ließ sich nicht löschen, bitte entfernen: {folder}",
-  "the AI stack was started meanwhile, the update waits for the next run": "der AI-Stack wurde inzwischen gestartet, das Update wartet auf den nächsten Lauf"
+  "the AI stack was started meanwhile, the update waits for the next run": "der AI-Stack wurde inzwischen gestartet, das Update wartet auf den nächsten Lauf",
+  "Backups": "Backups",
+  "the notes about proven backups cannot be read. No old backup is deleted until all newest ones have passed a trial": "die Notizen über geprüfte Backups sind nicht lesbar. Kein altes Backup wird gelöscht, bis alle neuesten die Probe bestanden haben",
+  "nothing can be compared: all tasks are other ones": "nichts vergleichbar: Alle Aufgaben sind andere",
+  "compared: {n} of {all} tasks, the others were changed": "verglichen: {n} von {all} Aufgaben, die anderen wurden geändert"
 }

@@ -708,9 +708,16 @@ class TestWebuiDb(unittest.TestCase):
         names = [f"webui-2026-12-{d:02}_0930.db" for d in range(1, 8)]
         for n in names:
             (self.data / n).touch()
-        with mock.patch.object(self.db, "KEEP", 2), mock.patch.object(lib, "load_state", return_value={"good": {"webui": names[2]}}):
+        with mock.patch.object(self.db, "KEEP", 2), mock.patch.object(lib, "STATE_DIR", self.data / "state"):
+            (self.data / "state").mkdir()
+            notes = self.data / "state/recovery.json"
+            for broken in ("", "{cut", "[]"):
+                notes.write_text(broken)
+                self.db.prune(self.data)
+                self.assertEqual(len(list(self.data.glob("*.db"))), 7)        # not known which one is proven: all stay
+            notes.write_text(json.dumps({"good": {"webui": names[2]}}))
             self.db.prune(self.data)
-        self.assertEqual(sorted(p.name for p in self.data.iterdir()), [names[2], *names[-2:]])
+        self.assertEqual(sorted(p.name for p in self.data.glob("*.db")), [names[2], *names[-2:]])
 
     def test_prune_orders_old_and_new_names(self):
         names = ["webui-2026-12-24_0930.db", "webui-2026-12-24_093005.db", "webui-2026-12-24_093005-2.db",

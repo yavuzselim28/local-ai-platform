@@ -25,7 +25,7 @@ class RecoveryCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.state = {}
-        self.use(BACKUP_DIR=self.folder, load_state=lambda n: self.state, save_state=lambda n, d: setattr(self, "state", d))
+        self.use(BACKUP_DIR=self.folder, load_state=lambda n: self.state or {}, read_state=lambda n: self.state, save_state=lambda n, d: setattr(self, "state", d))
         self.job = Job(lib.Result(agent="recovery"))
         self.job.k8s_ready = lambda: True
 
@@ -123,6 +123,16 @@ class TestTrials(RecoveryCase):
         self.addCleanup(folders[1].rmdir)
         self.assertEqual([level for _, level in self.checks()], [lib.OK, lib.OK, lib.WARN])
         self.assertIn(str(folders[1]), self.job.r.checks[-1].message)
+
+    def test_unreadable_notes_are_only_replaced_by_complete_ones(self):
+        self.database()
+        self.state = None
+        self.assertFalse(self.trial("webui", ValueError("damaged")))
+        self.assertIsNone(self.state)
+        with mock.patch.object(rec.Recovery, "backup"), mock.patch.object(rec, "TRIALS", (("webui", ".db", "Open WebUI", lambda *a: "fine"),)):
+            rec.Recovery(self.job).update()
+        self.assertEqual(self.state["good"], {"webui": "webui-2026-12-20_093000.db"})
+        self.assertIn(lib.WARN, [level for _, level in self.checks()])
 
     def test_only_a_refusal_proves_the_password(self):
         self.assertIsNone(rec.post_status(f"http://127.0.0.1:{rec.free_port()}/mcp", {}))        # nobody there is no refusal

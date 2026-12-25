@@ -149,11 +149,19 @@ def version_kind(current: str, latest: str) -> str | None:
 
 
 # ── State, lock, notification ─────────────────────────────────
-def load_state(name: str) -> dict:
+def read_state(name: str) -> dict | None:
+    """{} if there is none yet, None if there is one that cannot be read."""
     try:
-        return json.loads((STATE_DIR / f"{name}.json").read_text())
-    except (OSError, ValueError):
+        state = json.loads((STATE_DIR / f"{name}.json").read_text())
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def load_state(name: str) -> dict:
+    return read_state(name) or {}
 
 
 def save_state(name: str, data: dict) -> None:
@@ -189,8 +197,11 @@ def automatic_backups(folder: Path, prefix: str, suffix: str) -> list[Path]:
 
 
 def prune_backups(folder: Path, prefix: str, suffix: str, keep: int) -> None:
-    """Keep the last `keep` automatic backups, and the last one that was proven to work (agents/recovery.py)."""
-    proven = load_state("recovery").get("good", {}).get(prefix)
+    """Keep the last `keep` automatic backups, and the last one that was proven to work (agents/recovery.py). If nobody can
+    tell which one that is, all stay."""
+    if (state := read_state("recovery")) is None:
+        return
+    proven = state.get("good", {}).get(prefix)
     for old in automatic_backups(folder, prefix, suffix)[:-keep]:
         if old.name != proven:
             old.unlink()

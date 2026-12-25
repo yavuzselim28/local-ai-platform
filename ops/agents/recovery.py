@@ -26,7 +26,7 @@ from agents import webui_db
 from agents.patch_base import Component, end_group, wait_until
 from agents.versions import _image_tag
 from i18n import tr
-from lib import BACKUP_DIR, ENV, ENVIRONMENT, FAIL, INFO, MEMPALACE_PY, OK, WARN, WEBUI_APP, WEBUI_NS, automatic_backups, http_json, http_status, load_state, run, save_state
+from lib import BACKUP_DIR, ENV, ENVIRONMENT, FAIL, INFO, MEMPALACE_PY, OK, WARN, WEBUI_APP, WEBUI_NS, automatic_backups, http_json, http_status, load_state, read_state, run, save_state
 
 DAY = 86400
 BACKUP_EVERY, TRIAL_EVERY = 0.8 * DAY, 6.5 * DAY       # a bit less than a day and a week: the run does not start to the second
@@ -186,6 +186,9 @@ TRIALS = (("webui", ".db", "Open WebUI", try_webui), ("mempalace", ".tar.gz", "M
 class Recovery(Component):
     def update(self) -> None:
         """The part of the daily run."""
+        if read_state("recovery") is None:
+            self.r.add(tr("Backups"), tr("Backup trial"), WARN, tr("the notes about proven backups cannot be read. No old backup is deleted "
+                                                                  "until all newest ones have passed a trial"))
         self.backup()
         if time.time() - load_state("recovery").get("trial", 0) > TRIAL_EVERY:
             self.act(tr("try out the newest backups with a copy"))
@@ -208,7 +211,8 @@ class Recovery(Component):
 
     def trials(self) -> bool:
         """True if all backups work. Otherwise the next daily run tries again. The last one that works is never pruned."""
-        complete = True
+        complete, state = True, read_state("recovery")
+        good = dict((state or {}).get("good", {}))
         for kind, suffix, label, trial in TRIALS:
             if kind == "mempalace" and not (ENVIRONMENT.host and MEMPALACE_PY.exists()):
                 continue
@@ -220,8 +224,7 @@ class Recovery(Component):
             d = tempfile.mkdtemp(prefix="ai-recovery-")
             try:
                 self.r.add(label, tr("Backup trial"), OK, f"{source.name}: {trial(source, Path(d))}")
-                state = load_state("recovery")
-                save_state("recovery", {**state, "good": {**state.get("good", {}), kind: source.name}})
+                good[kind] = source.name
             except ValueError as e:
                 complete = False
                 self.r.add(label, tr("Backup trial"), FAIL, f"{source.name}: {e}")
@@ -231,4 +234,6 @@ class Recovery(Component):
             finally:
                 if not wait_until(lambda d=d: deleted(d), 10, 2):
                     self.r.add(label, tr("Backup trial"), WARN, tr("the copy could not be deleted, please remove it: {folder}", folder=d))
+        if state is not None or complete:       # unreadable notes are only replaced by complete ones
+            save_state("recovery", {**(state or {}), "good": good})
         return complete

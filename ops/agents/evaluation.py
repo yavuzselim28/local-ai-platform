@@ -254,6 +254,10 @@ def compare(old: dict, new: dict) -> tuple[list[str], list[str]]:
     lost = [i for i in both if old["tasks"][i]["ok"] and not new["tasks"][i]["ok"]]
     won = [i for i in both if new["tasks"][i]["ok"] and not old["tasks"][i]["ok"]]
     worse, other = [], []
+    if not both:
+        worse.append(tr("nothing can be compared: all tasks are other ones"))
+    elif len(both) < len(new["tasks"]):
+        other.append(tr("compared: {n} of {all} tasks, the others were changed", n=len(both), all=len(new["tasks"])))
     if lost or won:
         text = tr("no longer solved: {lost} · newly solved: {won}", lost=", ".join(lost) or "–", won=", ".join(won) or "–")
         (worse if len(lost) - len(won) >= LOST else other).append(text)

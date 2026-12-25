@@ -359,7 +359,12 @@ class TestComparing(unittest.TestCase):
         old = result()
         for i in ("capital", "lru"):
             old["tasks"][i]["print"] = "other"
-        self.assertEqual(ev.compare(old, result(capital=1, lru=1)), ([], []))
+        worse, other = ev.compare(old, result(capital=1, lru=1))
+        self.assertEqual((worse, len(other)), ([], 1))
+        self.assertIn("28 von 30", other[0])
+        for t in old["tasks"].values():
+            t["print"] = "other"
+        self.assertEqual(len(ev.compare(old, result())[0]), 1)         # nothing compared is not "no difference"
         self.assertNotEqual(Task("a", "m", "x").fingerprint, Task("a", "m", "y").fingerprint)
 
 
