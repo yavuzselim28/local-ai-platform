@@ -17,8 +17,7 @@ import tempfile
 import time
 from pathlib import Path
 
-os.environ["AI_LANG"] = "en"      # the checks below look for English texts
-import lib  # noqa: E402
+import lib
 
 NAME, NODE = "test", "test-control-plane"
 MARK = "/etc/local-ai-platform-test-cluster"     # file in the node: only a cluster made here may be emptied, stopped, deleted
@@ -269,4 +268,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    os.environ["AI_LANG"] = "en"      # the checks look for English texts; not on import, the unit tests load this file
     sys.exit(main())
