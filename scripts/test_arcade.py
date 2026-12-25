@@ -59,6 +59,46 @@ class TestArcade(unittest.TestCase):
             log.write_text("11:45:00 Offline-tests running …\n11:46:00 Offline-tests passed\n")
             self.assertEqual(arcade.review(log), {})
 
+    def test_meeting_is_shown(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(arcade, "room_file", lambda: Path(d) / "room.sqlite"):
+            self.assertEqual(arcade.meeting(), {"id": 0, "open": False, "topics": 0, "messages": []})
+            self.assertFalse(arcade.room_file().exists())
+            room = arcade.Room(arcade.room_file())
+            topic = room.start("one")
+            for i in range(6):
+                room.post(topic, f"<b>{i}</b>", "codex")
+            view = arcade.meeting()
+            self.assertEqual((view["id"], view["open"], [m[3] for m in view["messages"]]), (topic, True, [f"<b>{i}</b>" for i in range(1, 6)]))
+            arcade.room_file().write_text("damaged" * 1000)
+            self.assertIsNone(arcade.meeting())
+
+    def test_only_the_page_of_this_start_can_write(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(arcade, "room_file", lambda: Path(d) / "room.sqlite"), self.running() as port:
+            arcade.Handler.token = "good"
+            here = f"http://127.0.0.1:{port}"
+
+            def post(data, token="good", origin=here, path="/meeting"):
+                body = data if isinstance(data, str) else json.dumps(data)
+                with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as conn:
+                    conn.request("POST", path, body, {"X-Arcade-Token": token, "Origin": origin})
+                    response = conn.getresponse()
+                    return response.status, response.read()
+            start = {"action": "start", "text": "one"}
+            for more, code in (({"token": ""}, 403), ({"token": "old"}, 403), ({"origin": "http://example.org"}, 403), ({"path": "/state"}, 400)):
+                self.assertEqual(post(start, **more)[0], code)
+            self.assertEqual([post(bad)[0] for bad in ("", "{", "x" * 32769)], [400] * 3)
+            self.assertFalse(arcade.room_file().exists())
+            self.assertEqual(post(start)[0], 200)
+            code, reply = post({"action": "send", "topic": 1, "text": "two"})
+            self.assertEqual((code, [m[1:] for m in json.loads(reply)["meeting"]["messages"]]), (200, [["user", "topic", "one"], ["user", "message", "two"]]))
+            for bad in ([], {"action": "decide", "topic": 1, "text": "x"}, {"action": "send", "topic": "1", "text": "x"}, {"action": "send", "topic": 1},
+                        {"action": "stop"}, {"action": "send", "topic": 9, "text": "x"}):
+                with self.subTest(bad):
+                    code, reply = post(bad)
+                    self.assertEqual((code, bool(json.loads(reply)["error"])), (409, True))
+            self.assertEqual(post({"action": "stop", "topic": 1})[0], 200)
+            self.assertFalse(arcade.meeting()["open"])
+
     def test_events_do_not_expose_raw_logs(self):
         lines = ['{"ts":123,"event":"ocr","seconds":1.2,"error":"private text"}', '{"ts":1', '[]',
                  '{"ts":124,"event":"request","seconds":2,"target":"private"}']

@@ -270,6 +270,9 @@ Activity history stays in the browser tab and resets on reload.
 The page needs the token in the address that the command prints or opens, so other accounts of this Mac see nothing. It changes with every start.
 Use `ai dashboard --no-open` to skip opening the browser. Ctrl-C in the terminal that started the server stops it.
 
+Use `ai meeting start "Topic"` for a local [meeting room](docs/meeting.md) shared across worktrees. The dashboard shows its latest
+messages, and you can write there too. Nobody is woken by a message: Claude Code and Codex read it when they look into the room.
+
 ![Agent Arcade](docs/images/arcade-preview.png)
 
 Statistics per request (routing, time to first token, thinking, triage decisions): `ai stats`. Whether the models still answer as well

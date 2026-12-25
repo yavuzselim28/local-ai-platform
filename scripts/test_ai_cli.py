@@ -53,6 +53,10 @@ class TestRegistryMatchesTools(unittest.TestCase):
         import arcade
         self.assert_same("dashboard", arcade.build_parser())
 
+    def test_meeting(self):
+        import meeting
+        self.assert_same("meeting", meeting.build_parser())
+
     def test_quality(self):
         from agents.quality import build_parser
         self.assert_same("quality", build_parser())

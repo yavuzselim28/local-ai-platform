@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import time
@@ -18,6 +19,7 @@ from arcade_sessions import observe
 from gateway import config
 from gateway.stats import ACTIVITIES
 from i18n import catalog, lang, tr
+from meeting import Room, database
 
 ROOT = Path(__file__).resolve().parents[1]
 QUALITY = Path.home() / "Library/Application Support/local-ai-platform/quality"
@@ -139,6 +141,18 @@ def activity(raw):
             "recent": [k for k in finished if k in ACTIVITIES][:len(ACTIVITIES)]}
 
 
+room_file = lru_cache(maxsize=1)(database)
+
+
+def meeting():
+    """The latest messages of the meeting room: what was written there on purpose, for everybody who takes part."""
+    with contextlib.suppress(OSError, sqlite3.Error, subprocess.SubprocessError):
+        view = Room(room_file()).read()
+        return {"id": view["id"], "open": bool(view["open"]), "topics": len(view["topics"]),
+                "messages": [[m["ts"], m["author"], m["kind"], m["text"][:600]] for m in view["messages"][-5:]]}
+    return None
+
+
 def snapshot():
     sessions, commands = observe()
     status = health()
@@ -147,6 +161,7 @@ def snapshot():
     return {"sessions": sessions, "models": models, "activity": current,
             "jobs": jobs(commands) if commands is not None else None,
             "review": review(QUALITY / "progress.log") if commands and reviewing(commands) else {},
+            "meeting": meeting(),
             "events": recent(tail(Path(config.STATS_FILE)))}
 
 
@@ -177,22 +192,60 @@ def open_page(url):
         subprocess.run(["/usr/bin/osascript", "-"], input=f'open location "{url}"', text=True, capture_output=True, timeout=20)
 
 
+def write_meeting(data):
+    """What the user writes on the page. Decisions stay with ai meeting decide."""
+    room, action, topic = Room(room_file()), data.get("action"), data.get("topic")
+    if action == "start":
+        room.start(data.get("text"))
+    elif action == "send":
+        room.post(topic, data.get("text"))
+    elif action == "stop" and type(topic) is int:
+        room.stop(topic)
+    else:
+        raise ValueError(tr("Invalid meeting message."))
+
+
 class Handler(BaseHTTPRequestHandler):
     token = ""
     timeout = 10        # a connection that says nothing must not stay
 
+    def host_ok(self):
+        return self.headers.get("Host") in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
+
+    def token_ok(self):
+        return bool(self.token) and secrets.compare_digest(self.headers.get("X-Arcade-Token", "").encode(), self.token.encode())
+
+    def do_POST(self):
+        if not self.host_ok() or not self.token_ok() or self.headers.get("Origin") != f"http://{self.headers['Host']}":
+            return self.send_error(403)
+        length = self.headers.get("Content-Length", "")
+        if self.path != "/meeting" or not length.isdecimal() or not 0 < int(length) <= 32768:
+            return self.send_error(400)
+        try:
+            data = json.loads(self.rfile.read(int(length)))
+            write_meeting(data if isinstance(data, dict) else {})
+            code, reply = 200, {"meeting": meeting()}
+        except json.JSONDecodeError:
+            return self.send_error(400)
+        except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
+            code, reply = 409, {"error": str(error)}
+        self.respond("application/json", json.dumps(reply).encode(), code)
+
     def do_GET(self):
-        if self.headers.get("Host") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
+        if not self.host_ok():
             return self.send_error(403)
         if self.path == "/":
             kind, body = "text/html", page()
         elif self.path == "/state":
-            if not self.token or not secrets.compare_digest(self.headers.get("X-Arcade-Token", "").encode(), self.token.encode()):
+            if not self.token_ok():
                 return self.send_error(403)
             kind, body = "application/json", json.dumps(snapshot()).encode()
         else:
             return self.send_error(404)
-        self.send_response(200)
+        self.respond(kind, body)
+
+    def respond(self, kind, body, code=200):
+        self.send_response(code)
         self.send_header("Content-Type", kind + "; charset=utf-8")
         self.send_header(MARK, "1")
         self.send_header("Cache-Control", "no-store")
