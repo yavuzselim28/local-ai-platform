@@ -1,0 +1,15 @@
+"""Imported first by the tests of the ops agents: nothing of this computer may get in, nothing of the tests out."""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+for _name in [n for n in os.environ if n.startswith("GIT_")]:   # set in git hooks: would point the throwaway repos at this one
+    del os.environ[_name]
+os.environ["AI_LANG"] = "de"   # whatever the user saved; this way the translations are checked as well
+import lib                                   # noqa: E402
+
+# never write state (change log, approvals, scout cache) to the real ops/state
+_STATE_TMP = tempfile.TemporaryDirectory()
+lib.STATE_DIR = Path(_STATE_TMP.name)

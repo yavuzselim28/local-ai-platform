@@ -34,7 +34,7 @@ python3 ops/ops.py patch --dry-run           # show what the run would do
 python3 ops/ops.py versions                  # installed versions vs. versions.json (--write: record them)
 python3 ops/ops.py rotate                    # rotate the gateway key now, no downtime (--dry-run: check only)
 python3 ops/ops.py admin-key                 # store the Open WebUI admin key from the clipboard (keychain)
-python3 ops/test_ops.py                       # tests
+python3 -m unittest discover -s ops          # tests
 ./ops/install-launchd.sh                      # install the schedule (--remove to uninstall)
 ```
 Options: `--no-ai` (no model), `--quiet` (no notification). Exit code 0 ok, 1 warning, 2 error, 3 crashed (a crash

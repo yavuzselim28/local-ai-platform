@@ -1,0 +1,305 @@
+"""Gateway tests: streaming, priority of chats, thinking budget."""
+import dataclasses
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from unittest import mock
+
+import gateway_fakes  # noqa: F401  (first: language)
+from gateway import config
+from gateway.coder import CoderManager
+from gateway.stats import StatsWriter
+from gateway_fakes import FakeThinker, img_msg
+
+
+# ── Time to first token (ttft_s / answer_s) ───────────────────
+class TestFirstToken(unittest.TestCase):
+    def sse(self, delta):
+        return ("data: " + json.dumps({"choices": [{"delta": delta}]}) + "\n").encode()
+
+    def test_kinds(self):
+        from gateway.guard import first_token_kind
+        self.assertEqual(first_token_kind(self.sse({"reasoning": "hm"}).decode()), "thinking")
+        self.assertEqual(first_token_kind(self.sse({"content": "Hallo"}).decode()), "answer")
+        self.assertEqual(first_token_kind(self.sse({"tool_calls": [{"index": 0}]}).decode()), "answer")
+        self.assertIsNone(first_token_kind(self.sse({"role": "assistant"}).decode()))
+        self.assertIsNone(first_token_kind("data: [DONE]"))
+
+    def test_relay_records_thinking_then_answer(self):
+        import io, time, types
+        from gateway.server import Handler
+        t0 = time.time()
+        class Slow:                          # model stream: role → (0.1 s) thinking → (0.1 s) answer
+            def __iter__(self_):
+                yield self.sse({"role": "assistant"}); yield b"\n"
+                time.sleep(0.1); yield self.sse({"reasoning": "Überlege"}); yield b"\n"
+                time.sleep(0.1); yield self.sse({"content": "51"}); yield b"\n"
+        fake = types.SimpleNamespace(wfile=io.BytesIO())
+        timing = {"ttft_s": None, "answer_s": None}
+        content, loop = Handler._relay_stream(fake, Slow(), "daily", "m", timing, t0)
+        self.assertEqual(content, "51")
+        self.assertGreaterEqual(timing["ttft_s"], 0.09)
+        self.assertGreaterEqual(timing["answer_s"] - timing["ttft_s"], 0.09)
+        self.assertIn(b"51", fake.wfile.getvalue())    # stream is passed through unchanged
+
+
+# ── Chats take priority over background tasks ──────────────────
+class TestPrefillGate(unittest.TestCase):
+    def test_task_waits_until_chat_has_first_token(self):
+        from gateway.priority import PrefillGate
+        g = PrefillGate(grace_s=0.05, max_wait_s=2)
+        g.enter()
+        threading.Timer(0.3, g.leave).start()        # chat delivers its first token after 0.3 s
+        waited = g.wait_turn()
+        self.assertGreaterEqual(waited, 0.28)
+        self.assertLess(waited, 1.0)
+
+    def test_task_waits_only_grace_when_idle(self):
+        from gateway.priority import PrefillGate
+        g = PrefillGate(grace_s=0.05, max_wait_s=2)
+        self.assertLess(g.wait_turn(), 0.2)
+
+    def test_chat_arriving_during_grace_gets_priority(self):
+        from gateway.priority import PrefillGate
+        g = PrefillGate(grace_s=0.1, max_wait_s=2)   # Open WebUI often sends the task shortly BEFORE the chat
+        threading.Timer(0.02, g.enter).start()
+        threading.Timer(0.4, g.leave).start()
+        self.assertGreaterEqual(g.wait_turn(), 0.38)
+
+    def test_never_waits_longer_than_max(self):
+        from gateway.priority import PrefillGate
+        g = PrefillGate(grace_s=0.01, max_wait_s=0.2)
+        g.enter()                                     # chat hangs → title comes anyway
+        self.assertLess(g.wait_turn(), 0.4)
+        self.assertEqual(g.busy(), 1)
+        g.leave(); g.leave()                          # nie negativ
+        self.assertEqual(g.busy(), 0)
+
+
+class TestThinkBudget(unittest.TestCase):
+    def setUp(self):
+        from gateway.server import App, GatewayServer
+        self.fake = FakeThinker()
+        self.tmp = tempfile.TemporaryDirectory()
+        patches = [mock.patch.dict(config.TARGETS, {"daily": dataclasses.replace(config.DAILY, port=self.fake.port)}),
+                   mock.patch.dict(os.environ, {"QWEN_THINK_BUDGET_S": "0.2", "QWEN_AUTO_TRIAGE": "0"})]
+        for p in patches:
+            p.start(); self.addCleanup(p.stop)
+        self.stats = os.path.join(self.tmp.name, "s.jsonl")
+        self.gateway = GatewayServer(("127.0.0.1", 0), App(stats=StatsWriter(self.stats, max_bytes=1_000_000)))
+        threading.Thread(target=self.gateway.serve_forever, args=(0.02,), daemon=True).start()
+
+    def tearDown(self):
+        self.gateway.shutdown(); self.gateway.server_close(); self.fake.close(); self.tmp.cleanup()
+
+    def chat(self, model, question="Eine Frage zum Nachdenken?", memory="off"):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/chat/completions",
+                                     json.dumps({"model": model, "stream": True, "messages": [
+                                         {"role": "user", "content": question}]}).encode(),
+                                     {"Content-Type": "application/json", "X-Qwen-Memory": memory})
+        t0 = time.time()
+        text = urllib.request.urlopen(req, timeout=10).read().decode()
+        with open(self.stats) as f:
+            return text, time.time() - t0, json.loads(f.readlines()[-1])
+
+    def test_long_thinking_is_cut_and_answered_directly(self):
+        from gateway.policies import THINK_CUT_HINT
+        text, took, row = self.chat("qwen-auto")
+        self.assertLess(took, 2.0)                                # instead of 4 s of endless thinking
+        self.assertIn("Gedanke 0", text)                          # reasoning reached the client live
+        self.assertIn('"content": "Antwort"', text)
+        self.assertEqual(len(self.fake.bodies), 2)
+        second = self.fake.bodies[1]
+        self.assertIs(second["chat_template_kwargs"]["enable_thinking"], False)
+        self.assertIn(THINK_CUT_HINT.split(".")[0], second["messages"][0]["content"])
+        self.assertIn("Gedanke 0", second["messages"][0]["content"])   # the reasoning is not lost
+        self.assertTrue(row["think_capped"])
+        self.assertNotIn("reasoning", row)                       # reasoning text doesn't end up in the statistics
+        self.assertIsNotNone(row["answer_s"])
+
+    def test_second_request_fails_after_the_budget(self):
+        """HTTP 500 after the thinking was cut: the open stream ends readably, nothing counts as a good answer."""
+        self.fake.fail_direct = (500, b'{"error": "out of memory"}')
+        with self.assertLogs("gateway.server", "ERROR"):
+            text, took, row = self.chat("qwen-auto")
+        self.assertIn("Gedanke 0", text)
+        self.assertIn("HTTP 500", text)                          # visible for the user, as a normal message …
+        self.assertNotIn("out of memory", text)                  # … not the raw JSON in the middle of the stream
+        self.assertTrue(text.endswith("data: [DONE]\n\n"))
+        self.assertIn("HTTP 500", row["error"])
+        self.assertFalse(row["memory_saved"])
+
+    def test_failed_second_request_is_not_remembered(self):
+        saved = []
+
+        class Memory:
+            enrich = staticmethod(lambda msgs, wing: (msgs, 0))
+            remember = staticmethod(lambda *a: saved.append(a) or True)
+        self.gateway.app.memory = Memory()
+        self.fake.fail_direct = (500, b"{}")
+        with self.assertLogs("gateway.server", "ERROR"):
+            self.chat("qwen-auto", memory="on")
+        self.assertEqual(saved, [])
+        self.fake.fail_direct = None
+        self.chat("qwen-auto", memory="on")
+        self.assertEqual(len(saved), 1)
+
+    def test_daily_dies_during_the_second_request(self):
+        from gateway.watchdog import DailyWatchdog
+        kills = []
+        self.gateway.app.watchdog = DailyWatchdog(0, kill=lambda: kills.append(1))
+        self.fake.fail_direct = (404, b'{"error": "generation thread died"}')
+        with self.assertLogs("gateway", "ERROR"):
+            text, took, row = self.chat("qwen-auto")
+        self.assertIn("neu gestartet", text)
+        self.assertEqual((kills, row["error"]), ([1], "daily_dead"))
+
+    def test_crashing_model_start_is_answered_and_released(self):
+        """ensure_up() raises (e.g. program missing): coder falls back to Daily, an image gets a 503, no counter leaks."""
+        def broken():
+            raise FileNotFoundError("mlx_lm.server")
+        app = self.gateway.app
+        app.coder = CoderManager(start_process=broken, is_up=lambda: False, idle_seconds=60, label="Coder")
+        app.vision = CoderManager(start_process=broken, is_up=lambda: False, idle_seconds=60, label="Vision")
+        dead = {n: dataclasses.replace(config.TARGETS[n], port=1) for n in ("coder", "vision")}   # nothing listens there
+        with mock.patch.dict(config.TARGETS, dead), self.assertLogs("gateway.server", "ERROR"):
+            text, took, row = self.chat("qwen-coder")
+            self.assertEqual((row["target"], app.coder._active), ("daily", 0))
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.chat("qwen-vision", img_msg()["content"])
+            ctx.exception.close()
+        self.assertEqual((ctx.exception.code, app.vision._active), (503, 0))
+
+    def test_coder_that_may_not_be_used_gets_no_request(self):
+        """It still answers while it is being unloaded; the request would break off in the middle."""
+        app = self.gateway.app
+        app.coder = CoderManager(start_process=lambda: self.fail("already up"), is_up=lambda: True, idle_seconds=60, rival_wait=0.1)
+        app.coder._stopping = True
+        with mock.patch.dict(config.TARGETS, {"coder": dataclasses.replace(config.CODER, port=self.fake.port)}):
+            with self.assertLogs("gateway.server", "WARNING"):
+                self.assertEqual(self.chat("qwen-coder")[2]["target"], "daily")
+
+    def test_fallback_to_coder_holds_the_coder(self):
+        """Daily is down and Coder answers: Vision must not push it out in the middle of that answer."""
+        app = self.gateway.app
+        app.coder = CoderManager(start_process=lambda: self.fail("already up"), is_up=lambda: True, idle_seconds=60)
+        ports = {"daily": dataclasses.replace(config.DAILY, port=1), "coder": dataclasses.replace(config.CODER, port=self.fake.port)}
+        with mock.patch.dict(config.TARGETS, ports), self.assertLogs("gateway.server", "WARNING"):
+            seen, done = [], threading.Event()
+
+            def watch():
+                while not done.is_set():
+                    seen.append(app.coder._active)
+                    time.sleep(0.01)
+            t = threading.Thread(target=watch)
+            t.start()
+            _, _, row = self.chat("qwen-daily")
+            done.set(); t.join()
+            self.assertEqual((row["target"], max(seen)), ("coder", 1))
+            deadline = time.time() + 2
+            while app.coder._active and time.time() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(app.coder._active, 0)
+            app.coder._stopping = True                            # just being unloaded: no answer from it
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.chat("qwen-daily")
+            ctx.exception.close()
+            self.assertEqual((ctx.exception.code, app.coder._active), (503, 0))
+
+    def test_triage_easy_question_answers_without_thinking(self):
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"   # off by default in this class — explicitly on here
+        text, took, row = self.chat("qwen-auto", "Hauptstadt von Australien?")
+        self.assertEqual(len(self.fake.bodies), 1)                # only the no-thinking request
+        self.assertIn('"content": "Antwort"', text)
+        self.assertEqual(row["triage"], "direkt")
+        self.assertLess(took, 1.0)
+
+    def test_triage_hard_question_thinks_without_hint(self):
+        from gateway.policies import TRIAGE_HINT
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"
+        text, took, row = self.chat("qwen-auto", "Eine schwere Rechnung?")
+        self.assertEqual(row["triage"], "denken")
+        self.assertNotIn("DENKEN", text)                          # the marker never reaches the chat
+        self.assertIn("Gedanke 0", text)                          # second request thinks (here with a budget cut)
+        second = self.fake.bodies[1]
+        self.assertNotIn("chat_template_kwargs", {k: v for k, v in second.items() if k != "chat_template_kwargs"})
+        self.assertNotIn(TRIAGE_HINT, json.dumps(second, ensure_ascii=False))   # instruction only in the triage request
+
+    def test_triage_is_on_by_default(self):
+        os.environ.pop("QWEN_AUTO_TRIAGE", None)
+        self.assertTrue(config.auto_triage())
+
+    def test_safety_net_rules(self):
+        from gateway.policies import needs_care, triage_request
+        for q in ("Ist Warren Buffett noch am Leben?", "Wie steht der DAX heute?", "Was kostet der Ball, wenn beide 1,10 € "
+                  "kosten und der Schläger 1 € mehr?", "Wer ist aktuell Bundeskanzler?", "Wetter in Ingolstadt?"):
+            self.assertTrue(needs_care(q), q)
+        for q in ("Wer hat den Faust geschrieben?", "Erkläre mir künstliche Intelligenz", "Was bedeutet ASAP?",
+                  "Schreib eine E-Mail an meinen Vermieter wegen der Heizung."):
+            self.assertFalse(needs_care(q), q)
+        self.assertEqual(triage_request({"messages": [], "temperature": 0.6})["temperature"], 0.0)
+
+    def test_safety_net_skipped_after_search_results(self):
+        import urllib.request
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"
+        msgs = [{"role": "user", "content": "Wie steht der DAX heute?"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function",
+                 "function": {"name": "search_web", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "1", "content": "DAX 24.100 Punkte"}]
+        req = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/chat/completions",
+                                     json.dumps({"model": "qwen-auto", "stream": True, "messages": msgs}).encode(),
+                                     {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
+        urllib.request.urlopen(req, timeout=10).read()
+        with open(self.stats) as f:
+            row = json.loads(f.readlines()[-1])
+        self.assertEqual(row["triage"], "direkt")               # summarising search results: no detour via thinking
+        self.assertEqual(len(self.fake.bodies), 1)
+
+    def test_research_followup_in_image_chat_uses_triage(self):   # search rounds without thinking first
+        import urllib.request
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"
+        msgs = [img_msg(), {"role": "assistant", "content": "Ein Cartoon."},
+                {"role": "user", "content": "Mach kurz eine Recherche dazu"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function",
+                 "function": {"name": "search_web", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "1", "content": "Ergebnisse"}]
+        req = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/chat/completions",
+                                     json.dumps({"model": "qwen-auto", "stream": True, "messages": msgs}).encode(),
+                                     {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
+        urllib.request.urlopen(req, timeout=10).read()
+        with open(self.stats) as f:
+            row = json.loads(f.readlines()[-1])
+        self.assertEqual((row["how"], row["triage"]), ("recherche", "direkt"))
+        self.assertEqual(len(self.fake.bodies), 1)
+
+    def test_safety_net_reroutes_direct_answer(self):
+        os.environ["QWEN_AUTO_TRIAGE"] = "1"
+        text, took, row = self.chat("qwen-auto", "Lebt er heute noch?")    # triage says "direkt", safety net applies
+        self.assertEqual(row["triage"], "netz")
+        self.assertIn("Gedanke 0", text)                         # thorough path (thinks)
+        self.assertNotIn('"content": "Antwort"', text.split("Gedanke 0")[0])   # direct answer never sent
+
+    def test_qwen_fast_thinks_for_current_state_questions(self):
+        text, took, row = self.chat("qwen-fast", "Lebt Warren Buffett noch?")
+        self.assertIsNot((self.fake.bodies[0].get("chat_template_kwargs") or {}).get("enable_thinking"), False)
+        self.assertTrue(row.get("fast_safety"))
+        self.assertIn("Gedanke 0", text)                          # thorough path
+
+    def test_qwen_fast_never_thinks(self):
+        text, took, row = self.chat("qwen-fast")
+        self.assertEqual(len(self.fake.bodies), 1)
+        self.assertIs(self.fake.bodies[0]["chat_template_kwargs"]["enable_thinking"], False)
+        self.assertIn('"content": "Antwort"', text)
+        self.assertNotIn("think_capped", row)
+        self.assertIn("qwen-fast", config.PUBLIC_MODELS)
+        import urllib.request
+        listed = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/models"))
+        self.assertEqual([m["id"] for m in listed["data"]], ["qwen-auto", "qwen-coder", "qwen-fast"])
+
+
+if __name__ == "__main__":
+    unittest.main()

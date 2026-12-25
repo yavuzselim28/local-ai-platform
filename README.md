@@ -91,7 +91,7 @@ local-ai-platform/          # cloned to ~/mac-setup
 │   ├── free_ports.py        # stops a previous model server before a start, never another program on the port
 │   ├── cluster.sh           # sourced by the scripts: kubectl for the cluster of this checkout
 │   ├── quality-check.sh     # all tests, lint and Helm checks (pre-push hook and CI)
-│   ├── test_gateway.py      # Tests for routing rules and gateway (--live against the running stack)
+│   ├── test_gateway.py      # Tests for routing rules and gateway: all test_gateway_*.py (--live: running stack)
 │   ├── ai_stats.py          # Request statistics from the gateway
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
 │   ├── start.sh             # Open WebUI + ingress port-forward (chat-local)
