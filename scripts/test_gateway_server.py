@@ -231,6 +231,20 @@ class TestThinkBudget(unittest.TestCase):
         self.assertEqual(decision, "direkt")
         self.assertLess(len(b"".join(buffered)), 1100)
 
+    def test_a_line_without_end_is_an_error(self):
+        import io
+        from gateway import stream
+
+        class Model(io.BytesIO):
+            def __iter__(self):
+                raise AssertionError("reads a whole line, however long")
+        with mock.patch.object(stream, "LINE_MAX_BYTES", 100):
+            self.assertEqual(list(stream.lines(Model(b"a" * 99 + b"\nb"))), [b"a" * 99 + b"\n", b"b"])
+            model = Model(b"x" * 5000)
+            with self.assertRaises(stream.UpstreamError):
+                stream.triage_peek(model)
+            self.assertEqual(model.tell(), 101)
+
     def test_nothing_after_the_end_of_an_answer_counts(self):
         import io
         from gateway.stream import UpstreamError, relay_stream

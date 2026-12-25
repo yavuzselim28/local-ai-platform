@@ -111,6 +111,7 @@ class TestK8sUpdates(unittest.TestCase):
                     Path(cmd[cmd.index("-o") + 1]).write_text(manifest(cmd[-1]))
                     return 0, ""
                 self.assertIn("--dry-run=client", cmd)
+                self.assertIn('containers[?(@.name=="controller")]', cmd[-1])       # not a sidecar
                 image = re.search(r"image: (.*)", Path(cmd[cmd.index("-f") + 1]).read_text())[1]
                 return 0, f"Deployment|ingress-nginx-controller|{image}"
             a = self.agent({"source": "daily model", "affects_setup": False, "summary": ""})
@@ -125,7 +126,7 @@ class TestK8sUpdates(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "x.yaml"
             f.write_text(good)
-            for rc, out, ok in ((0, "Namespace|x|\nDeployment|c|r/c:v1.12.7@sha256:0", True), (0, "Deployment|c|", False), (1, "", False), (0, "Deployment|other|r/c:v1.12.7", False),
+            for rc, out, ok in ((0, "Namespace|x|\nDeployment|c|r/c:v1.12.7@sha256:0", True), (0, "Deployment|c|", False), (0, "Deployment|c|v1.12.7", False), (1, "", False), (0, "Deployment|other|r/c:v1.12.7", False),
                                 (0, "Deployment|c|r/c:v1.12.70", False), (0, "Deployment|c|r/c:v1.15.1\nDeployment|d|r/c:v1.12.7", False)):
                 with self.subTest(out=out), mock.patch.object(patch, "run", lambda *a, rc=rc, out=out, **k: (rc, out)):
                     self.assertIs(patch.usable(f, "c", "main", "v1.12.7"), ok)

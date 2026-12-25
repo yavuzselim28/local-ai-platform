@@ -10,7 +10,7 @@ from i18n import N_, tr
 from . import config
 from .guard import closing_events
 from .policies import after_think_cut
-from .stream import UpstreamError, answer_text, connect, post, relay_stream, triage_peek, upstream
+from .stream import UpstreamError, answer_text, connect, lines, post, relay_stream, triage_peek, upstream
 from .watchdog import FRIENDLY, is_dead_reply
 
 log = logging.getLogger("gateway.forward")
@@ -88,7 +88,7 @@ class Forwarder:
         log.info("🧭 Triage: %s", tr(TRIAGE_LOG[decision]))
         if decision in ("direkt", "werkzeug"):
             result["status"] = 200
-            return tconn, itertools.chain(buffered, tresp), tresp.getheader("Content-Type")
+            return tconn, itertools.chain(buffered, lines(tresp)), tresp.getheader("Content-Type")
         tconn.close()   # stop generation; same question with thinking
         return None
 

@@ -73,7 +73,7 @@ def usable(manifest: Path, deploy: str, container: str, version: str) -> bool:
     rc, out = run(["kubectl", "create", "--dry-run=client", "--validate=false", "-f", str(manifest), "-o",
                    f'jsonpath={{.kind}}|{{.metadata.name}}|{{.spec.template.spec.containers[?(@.name=="{container}")].image}}{{"\\n"}}'], timeout=120, stderr=False)
     found = [line.split("|")[2].split() for line in out.splitlines() if line.startswith(f"Deployment|{deploy}|")]
-    return rc == 0 and len(found) == 1 and [i.split("@")[0].rsplit(":", 1)[-1] for i in found[0]] == [version]
+    return rc == 0 and len(found) == 1 and len(found[0]) == 1 and found[0][0].split("@")[0].endswith(f":{version}")
 
 
 class Kubernetes(Component):

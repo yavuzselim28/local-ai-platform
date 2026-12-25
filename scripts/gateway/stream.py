@@ -33,14 +33,19 @@ def upstream():
         raise UpstreamError(str(e) or type(e).__name__) from e
 
 
+LINE_MAX_BYTES = 8_000_000       # one event with a complete tool call fits many times over; more would only fill the memory
+
+
 def lines(resp):
     """The lines of a response; an error while reading them is one of the model."""
-    source = iter(resp)
+    source = iter(lambda: resp.readline(LINE_MAX_BYTES + 1), b"") if hasattr(resp, "readline") else iter(resp)
     while True:
         with upstream():
             raw = next(source, None)
         if raw is None:
             return
+        if len(raw) > LINE_MAX_BYTES:
+            raise UpstreamError(tr("a line of the answer is too long"))
         yield raw
 
 

@@ -1,6 +1,8 @@
 """The list of known risks: recognizing a finding again, decisions and when they run out."""
 import contextlib
+import fcntl
 import io
+import subprocess
 import tempfile
 import time
 import unittest
@@ -24,6 +26,10 @@ def unchanged(*_args):
     return ""
 
 
+def tree(*args):
+    return "ops/a.py" if args[0] == "ls-tree" else ""
+
+
 class TestRisks(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -34,53 +40,62 @@ class TestRisks(unittest.TestCase):
         return risks.load(self.store)
 
     def accept(self, finding=F):
-        risks.accept(self.store, SHA, [("codex", finding, "rare")])
+        risks.accept(self.store, SHA, [("codex", finding, "rare")], unchanged)
 
     def test_two_reviewers_one_entry(self):
-        risks.record(self.store, review(F))
+        risks.record(self.store, review(F), unchanged)
         risks.record(self.store, review(dict(F, location="ops/a.py — load_all", severity="high",
-                                             reason="If reading fails halfway the connection remains open and requests hang."), name="claude"))
+                                             reason="If reading fails halfway the connection remains open and requests hang."), name="claude"), unchanged)
         item, = self.items()
-        self.assertEqual((item["severity"], item["reviewers"]), ("high", ["claude", "codex"]))
+        self.assertEqual((item["severity"], item["reviewers"], len(item["also"])), ("high", ["claude", "codex"], 1))
+        self.assertIn("requests hang.", risks._line(item, full=True))      # both wordings are shown before a decision
 
     def test_different_findings_stay_apart(self):
-        risks.record(self.store, review(F, OTHER, dict(F, location="ops/b.py: load_all()"), dict(F, location="ops/a.py: save_all()")))
+        risks.record(self.store, review(F, OTHER, dict(F, location="ops/b.py: load_all()"), dict(F, location="ops/a.py: save_all()")), unchanged)
         self.assertEqual([i["id"] for i in self.items()], [1, 2, 3, 4])
 
     def test_local_model_is_left_out(self):
-        risks.record(self.store, review(F, name="local"))
+        risks.record(self.store, review(F, name="local"), unchanged)
         self.assertEqual(self.items(), [])
 
     def test_accepted_stays_accepted_until_worse(self):
         self.accept()
-        risks.record(self.store, review(F, sha=NEW))
+        risks.record(self.store, review(F, sha=NEW), unchanged)
         item, = self.items()
         self.assertEqual((item["status"], item["commit"], item["history"][-1]["note"]), ("accepted", SHA, "rare"))
-        risks.record(self.store, review(dict(F, severity="critical"), sha=NEW))
+        risks.record(self.store, review(dict(F, severity="critical"), sha=NEW), unchanged)
         self.assertEqual([(i["status"], i["severity"]) for i in self.items()], [("open", "critical")])
 
     def test_new_defect_does_not_vanish_behind_a_decision(self):
         self.accept()
-        risks.record(self.store, review(OTHER))
+        risks.record(self.store, review(OTHER), unchanged)
         self.assertEqual([i["status"] for i in self.items()], ["accepted", "open"])
 
     def test_fixed_and_found_again(self):
-        risks.record(self.store, review(F))
+        risks.record(self.store, review(F), unchanged)
         with self.assertRaises(ValueError):
             risks.fixed(self.store, [1, 7], NEW)
         self.assertEqual(self.items()[0]["status"], "open")           # all or nothing
         risks.fixed(self.store, [1], NEW)
         self.assertEqual(risks.to_decide(self.items(), unchanged), [])
-        risks.record(self.store, review(F))
+        risks.record(self.store, review(F), unchanged)
         self.assertEqual([h["status"] for h in self.items()[0]["history"]], ["open", "fixed", "open"])
 
     def test_acceptance_runs_out(self):
         self.accept()
-        items, asked = self.items(), []
-        self.assertEqual(risks.to_decide(items, lambda *a: asked.append(a) or ""), [])
-        self.assertEqual(asked, [("diff", "--name-only", SHA, "HEAD", "--", "ops/a.py")])
-        self.assertEqual(len(risks.to_decide(items, lambda *a: "ops/a.py")), 1)
-        self.assertEqual(len(risks.to_decide(items, lambda *a: 1 / 0)), 1)         # commit gone
+        items = self.items()
+
+        def git(*a, diff=""):
+            return "ops/a.py\nx/ops/hooks/pre-push\nb.py" if a[0] == "ls-tree" else diff
+        self.assertEqual(risks.to_decide(items, git), [])
+        for location, paths in (("ops/a.py: load_all()", ["ops/a.py"]), ("a.py", ["ops/a.py"]), ("hooks/pre-push, b.py.", ["x/ops/hooks/pre-push", "b.py"])):
+            asked = []
+            risks.why_again(dict(items[0], location=location), lambda *a, asked=asked: asked.append(a) or git(*a))
+            self.assertEqual(asked[-1], ("diff", "--name-only", SHA, "HEAD", "--", *paths))
+        self.assertIn("geändert", risks.why_again(items[0], lambda *a: git(*a, diff="ops/a.py")))
+        self.assertIn("geändert", risks.why_again(dict(items[0], location="gone.py"), git))
+        self.assertEqual(risks.why_again(dict(items[0], location="the whole design"), git), "")
+        self.assertIn(SHA[:7], risks.why_again(items[0], lambda *a: 1 / 0))         # commit not here
         items[0]["decided"] = time.time() - 31 * 86400
         self.assertIn("30", risks.to_decide(items, unchanged)[0][1])
 
@@ -90,7 +105,7 @@ class TestRisks(unittest.TestCase):
             return risks.decide(self.store, NEW, unchanged)
 
     def test_decide(self):
-        risks.record(self.store, review(F, OTHER, dict(F, location="ops/b.py", severity="high"), dict(F, location="ops/c.py")))
+        risks.record(self.store, review(F, OTHER, dict(F, location="ops/b.py", severity="high"), dict(F, location="ops/c.py")), unchanged)
         with self.assertRaises(ValueError):
             self.decide("a", "x", tty=False)
         self.decide("f", "a", "good reason", "a", "", "q")            # high first; without a reason it stays open
@@ -98,6 +113,39 @@ class TestRisks(unittest.TestCase):
                          {"ops/a.py: load_all()": "accepted", "ops/b.py": "fixed", "ops/c.py": "open"})
         self.assertEqual(self.items()[1]["status"], "open")
         self.assertEqual(self.items()[0]["history"][-1]["note"], "good reason")
+
+    def test_accepting_covers_nothing_similar(self):
+        alike = dict(F, reason=F["reason"].replace("reading fails halfway", "a second client connects"))
+        self.assertTrue(risks.same(dict(F, status="open"), alike))
+        risks.record(self.store, review(alike), unchanged)
+        self.accept()
+        self.assertEqual([i["status"] for i in self.items()], ["open", "accepted"])
+
+    def test_answer_to_something_that_changed_meanwhile(self):
+        risks.record(self.store, review(F), unchanged)
+        worse = lambda _q: risks.record(self.store, review(dict(F, severity="critical")), unchanged) or "f"  # noqa: E731
+        with patch.object(risks.sys, "stdin"), patch("builtins.input", worse), contextlib.redirect_stdout(io.StringIO()):
+            risks.decide(self.store, NEW, unchanged)
+        self.assertEqual([(i["status"], i["severity"]) for i in self.items()], [("open", "critical")])
+
+    def test_review_of_a_commit_without_the_fix(self):
+        def git(*_args):
+            raise subprocess.CalledProcessError(1, "git")
+        risks.record(self.store, review(F), unchanged)
+        risks.fixed(self.store, [1], NEW)
+        risks.record(self.store, review(F), git)
+        self.assertEqual(self.items()[0]["status"], "fixed")
+
+    def test_a_held_lock_does_not_hang_and_a_failure_leaves_nothing(self):
+        self.accept()
+        with (self.store / "risks.lock").open("a") as held, patch.object(risks, "LOCK_S", 0.2):
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with self.assertRaises(OSError):
+                risks.fixed(self.store, [1], NEW)
+        with patch.object(risks.os, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            risks.fixed(self.store, [1], NEW)
+        self.assertEqual(sorted(p.name for p in self.store.iterdir()), ["risks.json", "risks.lock"])
+        self.assertEqual(self.items()[0]["status"], "accepted")
 
     def test_unreadable_list_is_kept_and_never_stops_a_review(self):
         self.store.mkdir()
@@ -111,14 +159,14 @@ class TestRisks(unittest.TestCase):
 
     def test_show_and_daily_reminder(self):
         self.accept()
-        risks.record(self.store, review(OTHER))
+        risks.record(self.store, review(OTHER), unchanged)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            risks.show(self.store, unchanged)
+            risks.show(self.store, tree)
         self.assertIn("1 zu entscheiden, 1 akzeptiert", out.getvalue())
         self.assertIn("rare", out.getvalue())
         r = health.Result(agent="health")
-        with patch.object(quality, "STORE", self.store), patch.object(quality, "git", unchanged):
+        with patch.object(quality, "STORE", self.store), patch.object(quality, "git", tree):
             health.check_risks(r)
         self.assertEqual([(c.level, c.message[:8]) for c in r.checks], [("info", "1 offen,")])
 

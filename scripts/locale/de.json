@@ -836,5 +836,8 @@
   "The list of risks could not be updated: {error}": "Die Risikoliste konnte nicht aktualisiert werden: {error}",
   "Known risks": "Bekannte Risiken",
   "all decided": "alles entschieden",
-  "{open} open, {again} accepted ones to look at again: ai quality --risks": "{open} offen, {again} akzeptierte erneut ansehen: ai quality --risks"
+  "{open} open, {again} accepted ones to look at again: ai quality --risks": "{open} offen, {again} akzeptierte erneut ansehen: ai quality --risks",
+  "cannot be compared: commit {commit} is not in this checkout": "nicht vergleichbar: Commit {commit} fehlt in diesem Checkout",
+  "Changed in the meantime by a review, nothing saved. Please look at it again.": "Inzwischen durch eine Prüfung geändert, nichts gespeichert. Bitte noch einmal ansehen.",
+  "a line of the answer is too long": "eine Zeile der Antwort ist zu lang"
 }

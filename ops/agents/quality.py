@@ -184,7 +184,7 @@ def report(record):
     save(STORE / "reports" / (record["sha"] + "-" + record["mode"] + ".json"), record)
     save(STORE / "latest.json", record)
     try:
-        risks.record(STORE, record)
+        risks.record(STORE, record, git)
     except ERRORS as exc:           # a list to look things up in, never a reason to stop
         print(tr("The list of risks could not be updated: {error}", error=exc), file=sys.stderr)
     if record.get("missing"):
@@ -244,7 +244,7 @@ def accept(sha):
     record.update(accepted=accepted, accepted_at=int(time.time()))
     save(STORE / "approved" / (sha + ".json"), record)
     try:
-        risks.accept(STORE, sha, [(name, f, a["reason"]) for (name, f), a in zip(findings, accepted)])  # noqa: B905 — same length
+        risks.accept(STORE, sha, [(name, f, a["reason"]) for (name, f), a in zip(findings, accepted)], git)  # noqa: B905 — same length
     except ERRORS as exc:
         print(tr("The list of risks could not be updated: {error}", error=exc), file=sys.stderr)
     print(tr("Release approved") if approved(sha) else tr("Release blocked"))
