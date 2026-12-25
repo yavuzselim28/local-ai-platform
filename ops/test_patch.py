@@ -1,33 +1,31 @@
 """Tests for the order of a patch run."""
 import json
 import unittest
+from unittest import mock
 
 import testing  # noqa: F401  (first: language, state folder)
-import agents.patch as patch
+import agents.patch_host as host
+from agents.patch import PatchAgent
 import lib
 
 
 class TestPatchModes(unittest.TestCase):
     """One daily run updates everything (no separate Sunday run since 2026-12-14)."""
     def calls(self, k8s=True):
-        a = patch.PatchAgent("daily", dry_run=True)
+        a = PatchAgent("daily", dry_run=True)
         seen = []
-        for name in ("brew", "docker_desktop", "openwebui", "kubernetes", "mlxlm", "mempalace"):
-            setattr(a, name, lambda n=name: seen.append(n))
-        orig_ready, orig_run = patch.k8s_ready, patch.run
-        patch.k8s_ready, patch.run = (lambda: k8s), (lambda *x, **k: (0, ""))
-        try:
-            a.run()
-        finally:
-            patch.k8s_ready, patch.run = orig_ready, orig_run
+        for name in ("brew", "docker", "webui", "k8s", "mlxlm", "mempalace"):
+            getattr(a, name).update = lambda n=name: seen.append(n)
+        a.k8s_ready, a.rotation = (lambda: k8s), lambda: seen.append("rotation")
+        a.run()
         return seen, a.r
 
     def test_daily_runs_everything(self):
-        self.assertEqual(self.calls()[0], ["brew", "docker_desktop", "openwebui", "kubernetes", "mlxlm", "mempalace"])
+        self.assertEqual(self.calls()[0], ["brew", "docker", "webui", "k8s", "rotation", "mlxlm", "mempalace"])
 
     def test_without_k8s_skips_k8s_parts_as_info(self):
         seen, r = self.calls(k8s=False)
-        self.assertEqual(seen, ["brew", "docker_desktop", "mlxlm", "mempalace"])
+        self.assertEqual(seen, ["brew", "docker", "mlxlm", "mempalace"])
         self.assertEqual(r.level, lib.INFO)
 
     def test_docker_desktop_never_via_brew(self):
@@ -38,25 +36,16 @@ class TestPatchModes(unittest.TestCase):
             if cmd[:2] == ["brew", "outdated"]:
                 return 0, json.dumps({"formulae": [], "casks": [{"name": "docker-desktop"}]})
             return 0, ""
-        saved = patch.run, patch.log_change
-        patch.run, patch.log_change = fake_run, (lambda *a, **k: None)
-        try:
-            patch.PatchAgent("daily").brew()
-        finally:
-            patch.run, patch.log_change = saved
+        with mock.patch.multiple(host, run=fake_run, log_change=lambda *a, **k: None):
+            PatchAgent("daily").brew.update()
         self.assertFalse(any("upgrade" in c for c in calls))
 
     def test_docker_desktop_uses_own_updater(self):
         calls, versions = [], iter([("4.101.0", "4.102.0"), ("4.102.0", "")])
-        saved = patch.run, patch.log_change, patch.docker_desktop_update, patch.k8s_ready, patch.wait_until
-        patch.run = lambda cmd, **kw: (calls.append(cmd), (0, ""))[1]
-        patch.log_change, patch.k8s_ready = (lambda *a, **k: None), (lambda: True)
-        patch.docker_desktop_update = lambda: next(versions)
-        patch.wait_until = lambda check, *a, **k: check()
-        try:
-            a = patch.PatchAgent("daily")
-            a.docker_desktop()
-        finally:
-            patch.run, patch.log_change, patch.docker_desktop_update, patch.k8s_ready, patch.wait_until = saved
+        a = PatchAgent("daily")
+        a.k8s_ready, a.wait = (lambda: True), lambda check, *x: check()
+        with mock.patch.multiple(host, run=lambda cmd, **kw: (calls.append(cmd), (0, ""))[1], log_change=lambda *a, **k: None,
+                                 docker_desktop_update=lambda: next(versions)):
+            a.docker.update()
         self.assertIn(["docker", "desktop", "update", "--quiet"], calls)
         self.assertEqual(a.r.level, lib.OK)

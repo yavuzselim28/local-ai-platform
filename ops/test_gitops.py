@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import testing  # noqa: F401  (first: language, state folder)
-import agents.patch as patch
+import agents.patch_webui as patch
 import lib
 
 

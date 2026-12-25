@@ -3,7 +3,8 @@ import unittest
 from pathlib import Path
 
 import testing  # noqa: F401  (first: language, state folder)
-import agents.patch as patch
+import agents.patch_webui as patch
+from agents.patch import PatchAgent
 import lib
 from lib import FAIL, WARN
 
@@ -17,7 +18,7 @@ class TestWebuiRollback(unittest.TestCase):
                  "gitops_push": lambda *a: (True, "c" * 40), "gitops_revert": self.revert, "argo_refresh": lambda n: None,
                  "argo_deployed": lambda app, commit: commit == "r" * 40,
                  "argo_app": lambda n: {"revision": self.synced}, "http_json": lambda *a, **k: {"version": self.image},
-                 "wait_until": lambda check, *a: check(), "log_change": lambda *a, **k: self.log.append(a)}
+                 "log_change": lambda *a, **k: self.log.append(a)}
         for name, fake in fakes.items():
             self.addCleanup(setattr, patch, name, getattr(patch, name))
             setattr(patch, name, fake)
@@ -28,11 +29,12 @@ class TestWebuiRollback(unittest.TestCase):
 
     def update(self, after_revert, restore=(True, "webui.db"), rollouts=("1", "3"), synced="r" * 40, started=True):
         self.after_revert, self.synced, rollouts = after_revert, synced, iter(rollouts)
-        a = patch.PatchAgent("daily")
-        a.backup_webui_db, a.webui_rollout = (lambda: Path("/b/webui.db")), lambda: next(rollouts)
-        a.webui_started, a.webui_pulled = (lambda version: started), lambda version: self.pulled
-        a.restore_webui_db = lambda p, version: (self.restored.append((p, version)), restore)[1]
-        a.openwebui()
+        a = PatchAgent("daily").webui
+        a.job.wait = lambda check, *x: check()
+        a.backup, a.rollout = (lambda: Path("/b/webui.db")), lambda: next(rollouts)
+        a.started, a.pulled = (lambda version: started), lambda version: self.pulled
+        a.restore = lambda p, version: (self.restored.append((p, version)), restore)[1]
+        a.update()
         return a.r.checks[-1].message, self.log[-1][4]
 
     def test_confirmed_rollback_restores_once(self):
@@ -77,16 +79,16 @@ class TestWebuiRollback(unittest.TestCase):
     def test_unreadable_start_stops_before_the_push(self):
         pushed = []
         patch.gitops_push = lambda *a: pushed.append(a) or (True, "c" * 40)
-        a = patch.PatchAgent("daily")
-        a.backup_webui_db, a.webui_rollout = (lambda: Path("/b/webui.db")), lambda: ""
-        a.openwebui()
+        a = PatchAgent("daily").webui
+        a.backup, a.rollout = (lambda: Path("/b/webui.db")), lambda: ""
+        a.update()
         self.assertEqual((pushed, a.r.checks[-1].level), ([], WARN))
 
     def test_unclear_push_is_not_reported_as_not_installed(self):
         patch.gitops_push = lambda *a: (False, lib.Unverified("Stand auf GitHub nicht prüfbar"))
-        a = patch.PatchAgent("daily")
-        a.backup_webui_db, a.webui_rollout = (lambda: Path("/b/webui.db")), lambda: "1"
-        a.openwebui()
+        a = PatchAgent("daily").webui
+        a.backup, a.rollout = (lambda: Path("/b/webui.db")), lambda: "1"
+        a.update()
         c = a.r.checks[-1]
         self.assertEqual((c.level, self.log[-1][4]), (FAIL, "failed"))
         self.assertIn("unklar, ob eingespielt", c.message)

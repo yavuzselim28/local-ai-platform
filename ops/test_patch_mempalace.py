@@ -5,7 +5,9 @@ from pathlib import Path
 from unittest import mock
 
 import testing  # noqa: F401  (first: language, state folder)
-import agents.patch as patch
+import agents.patch_base as patch_base
+import agents.patch_mempalace as patch
+from agents.patch import PatchAgent
 import lib
 from lib import FAIL, OK
 
@@ -20,8 +22,8 @@ class TestMemPalacePatch(unittest.TestCase):
         (self.home / "locks").mkdir()
         (self.home / "palace" / "chroma.sqlite3").write_text("v1-daten")
         (self.home / "locks" / "writer.lock").write_text("x")
-        self.saved = {k: getattr(patch, k) for k in ("MEMPALACE_HOME", "BACKUP_DIR", "MEMPALACE_PY", "run",
-                                                       "http_json")}
+        self.saved = {k: getattr(patch, k) for k in ("MEMPALACE_HOME", "BACKUP_DIR", "MEMPALACE_PY", "run")}
+        self.addCleanup(setattr, patch_base, "http_json", patch_base.http_json)
         patch.MEMPALACE_HOME, patch.BACKUP_DIR = self.home, root / "Backups"
         patch.MEMPALACE_PY = root / "python"          # only needs to exist
         patch.MEMPALACE_PY.write_text("")
@@ -49,12 +51,12 @@ class TestMemPalacePatch(unittest.TestCase):
                 return 0, "3.12.0"
             return 0, ""
         patch.run = fake_run
-        patch.http_json = lambda url, *a, **k: {"info": {"version": latest}}
+        patch_base.http_json = lambda url, *a, **k: {"info": {"version": latest}}
         def fake_ok():   # healthy, unless the new version is installed (and not rolled back) and is meant to fail
             installed = [c[-1] for c in self.commands if c[0] == "pipx"]
             return (healthy_after_update or not installed or installed[-1] == "mempalace==3.12.0"), "detail"
-        a = patch.PatchAgent("daily")
-        a._mempalace_ok = fake_ok
+        a = PatchAgent("daily").mempalace
+        a._ok = fake_ok
         return a
 
     def checks(self, a):
@@ -67,7 +69,7 @@ class TestMemPalacePatch(unittest.TestCase):
             (patch.BACKUP_DIR / f"mempalace-2026-01-0{i + 1}_1000.tar.gz").write_text("alt")
         by_hand = patch.BACKUP_DIR / "mempalace-2026-01-01_1000-before-x.tar.gz"
         by_hand.write_text("alt")
-        dest = a.backup_mempalace()
+        dest = a.backup()
         import tarfile
         names = tarfile.open(dest).getnames()
         self.assertIn(".mempalace/palace/chroma.sqlite3", names)
@@ -77,7 +79,7 @@ class TestMemPalacePatch(unittest.TestCase):
 
     def test_successful_update(self):
         a = self.agent()
-        a.mempalace()
+        a.update()
         c = self.checks(a)
         self.assertEqual(c["Backup"].level, OK)
         self.assertEqual(c["Update"].level, OK)
@@ -87,7 +89,7 @@ class TestMemPalacePatch(unittest.TestCase):
 
     def test_failed_update_rolls_back_version_and_palace(self):
         a = self.agent(healthy_after_update=False)
-        a.mempalace()
+        a.update()
         c = self.checks(a)
         self.assertEqual(c["Update"].level, FAIL)
         self.assertIn(["pipx", "install", "--force", "--python", lib.MEMPALACE_PYTHON, "mempalace==3.12.0"],
@@ -108,13 +110,13 @@ class TestMemPalacePatch(unittest.TestCase):
                     return 0, ""
             return inner(cmd, **kw)
         patch.run = run
-        saved, patch.wait_until = patch.wait_until, lambda check, *a: check()
+        saved, patch_base.wait_until = patch_base.wait_until, lambda check, *a: check()
         self.addCleanup(setattr, patch, "wait_until", saved)
 
     def test_running_service_is_neither_archived_nor_updated(self):
         a = self.agent()
         self.stuck_service(a)
-        a.mempalace()
+        a.update()
         self.assertEqual(self.checks(a)["Backup"].level, FAIL)
         self.assertEqual(list(self.home.parent.glob("Backups/*")), [])
         self.assertFalse([c for c in self.commands if c[0] == "pipx"])
@@ -122,7 +124,7 @@ class TestMemPalacePatch(unittest.TestCase):
     def test_palace_is_not_exchanged_under_a_running_service(self):
         a = self.agent(healthy_after_update=False)
         self.stuck_service(a, after=1)                   # stops for the backup, but not for the rollback
-        a.mempalace()
+        a.update()
         self.assertIn("Rollback NICHT möglich", self.checks(a)["Update"].message)
         self.assertEqual(list(self.home.parent.glob(".mempalace.broken-*")), [])
         self.assertEqual(len(list(patch.BACKUP_DIR.glob("mempalace-*.tar.gz"))), 1)
@@ -142,7 +144,7 @@ class TestMemPalacePatch(unittest.TestCase):
                         return 0, "3.13.0"
                     return inner(cmd, **kw)
                 patch.run = run
-                a.mempalace()
+                a.update()
                 self.assertIn("Palast nicht angefasst, Dienst bleibt gestoppt", self.checks(a)["Update"].message)
                 self.assertFalse(self.loaded, "unklare Software darf nicht auf dem migrierten Palast starten")
                 self.assertEqual(list(self.home.parent.glob(".mempalace.broken-*")), [])
@@ -153,21 +155,21 @@ class TestMemPalacePatch(unittest.TestCase):
         a = self.agent()
         inner = patch.run
         patch.run = lambda cmd, **kw: (1, "no network") if cmd[0] == "pipx" else inner(cmd, **kw)
-        a.mempalace()
+        a.update()
         self.assertEqual(self.checks(a)["Update"].level, FAIL)
         self.assertIn("Dienst läuft weiter", self.checks(a)["Update"].message)
         self.assertTrue(self.loaded)
 
     def test_damaged_archive_leaves_a_complete_palace_and_a_stopped_service(self):
         a = self.agent(healthy_after_update=False)
-        real = a.backup_mempalace
+        real = a.backup
 
         def backup():
             path = real()
             path.write_bytes(path.read_bytes()[:-60])      # ends in the middle
             return path
-        a.backup_mempalace = backup
-        a.mempalace()
+        a.backup = backup
+        a.update()
         self.assertIn("Dienst bleibt gestoppt", self.checks(a)["Update"].message)
         self.assertEqual((self.home / "palace" / "chroma.sqlite3").read_text(), "v2-migriert")
         self.assertFalse(self.loaded)
@@ -178,32 +180,32 @@ class TestMemPalacePatch(unittest.TestCase):
         self.addCleanup(setattr, patch, "log_change", patch.log_change)
         patch.log_change = lambda *x, **k: log.append(x[4])
         a = self.agent(healthy_after_update=False)
-        a._mempalace_ok = lambda: (False, "Suche fehlgeschlagen")
-        a.mempalace()
+        a._ok = lambda: (False, "Suche fehlgeschlagen")
+        a.update()
         self.assertEqual(log, ["failed"])
         self.assertIn("läuft aber NICHT", self.checks(a)["Update"].message)
 
     def test_hanging_launchctl_does_not_count_as_stopped(self):
         a = self.agent()
-        saved, patch.wait_until = patch.wait_until, lambda check, *a: check()
+        saved, patch_base.wait_until = patch_base.wait_until, lambda check, *a: check()
         self.addCleanup(setattr, patch, "wait_until", saved)
         patch.run = lambda cmd, **kw: (124, "Timeout")
-        self.assertFalse(a._mempalace_service(start=False))
+        self.assertFalse(a._service(start=False))
 
     def test_mark_stays_until_the_service_works(self):
         a = self.agent()
         inner = patch.run
         patch.run = lambda cmd, **kw: (1, "no network") if cmd[0] == "pipx" else inner(cmd, **kw)      # nothing replaced, goes on
         for works in (False, True):
-            a._mempalace_ok = lambda works=works: (works, "Suche fehlgeschlagen")
+            a._ok = lambda works=works: (works, "Suche fehlgeschlagen")
             lib.save_state("mempalace", {})
-            a.mempalace()
+            a.update()
             self.assertEqual(bool(lib.load_state("mempalace")), not works)
 
     def test_mark_is_written_before_the_first_change(self):
         a = self.agent(healthy_after_update=False)
         with mock.patch.object(patch, "save_state", side_effect=OSError("disk full")):
-            a.mempalace()
+            a.update()
         self.assertEqual(self.checks(a)["Update"].level, FAIL)
         self.assertFalse([c for c in self.commands if c[0] == "pipx"])
         self.assertTrue(self.loaded)
@@ -219,34 +221,34 @@ class TestMemPalacePatch(unittest.TestCase):
                     return inner(cmd, **kw)
                 patch.run = run
                 with self.assertRaises(KeyboardInterrupt):
-                    a.mempalace()
+                    a.update()
                 self.assertEqual((self.loaded, bool(lib.load_state("mempalace").get("held"))), (False, True))
                 self.commands.clear()
 
     def test_unsafe_state_is_kept_over_the_next_runs(self):
         """The next daily run must neither start the service nor push the good backup out with new ones."""
         a = self.agent(healthy_after_update=False)
-        a._restore_mempalace = lambda backup: "disk full"
-        a.mempalace()
+        a._restore = lambda backup: "disk full"
+        a.update()
         self.assertFalse(self.loaded)
         backups = sorted(patch.BACKUP_DIR.iterdir())
         for _ in range(2):
-            b, loaded = patch.PatchAgent("daily"), self.loaded
-            b.mempalace()
+            b, loaded = PatchAgent("daily").mempalace, self.loaded
+            b.update()
             self.assertEqual((self.checks(b)["Dienst"].level, loaded, self.loaded), (FAIL, False, False))
             self.assertIn(str(backups[-1]), self.checks(b)["Dienst"].message)
         self.assertEqual(sorted(patch.BACKUP_DIR.iterdir()), backups)
         self.loaded = True                                 # started by hand after the repair
-        b._mempalace_ok = lambda: (False, "kaputt")
-        b.mempalace()
+        b._ok = lambda: (False, "kaputt")
+        b.update()
         self.assertTrue(lib.load_state("mempalace"))
-        b._mempalace_ok = lambda: (True, "")
-        b.mempalace()
+        b._ok = lambda: (True, "")
+        b.update()
         self.assertEqual((lib.load_state("mempalace"), self.checks(b)["Backup"].level), ({}, OK))
 
     def test_no_update_still_backs_up(self):
         a = self.agent(latest="3.12.0")
-        a.mempalace()
+        a.update()
         c = self.checks(a)
         self.assertEqual(c["Backup"].level, OK)
         self.assertNotIn("Update", c)

@@ -248,7 +248,7 @@ def approve(a) -> int:
     with Lock(HOST_LOCK), Lock():
         for name in chosen:
             print(tr("\n{name}: installing …", name=name), flush=True)
-            agent.approve(name)
+            agent.k8s.approve(name)
         results = [agent.r]
         if not a.dry_run:
             results.append(run_health(with_updates=False))

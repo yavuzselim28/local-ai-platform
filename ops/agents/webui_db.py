@@ -6,7 +6,7 @@ restore(): after a failed update, when the new version may already have migrated
            a helper pod swaps the file, Open WebUI starts again. The replaced file stays as webui.db.failed.
            It leaves the cluster as it found it: only its own changes (pause, scaling, helper pod) are taken back.
 Everything written between backup and restore is lost, so callers restore only if the Open WebUI version changed and only
-once the old version is confirmed to be back (PatchAgent.webui_db_back) — a newer one would migrate the file again."""
+once the old version is confirmed to be back (OpenWebUI.db_back in patch_webui.py) — a newer one would migrate the file again."""
 from __future__ import annotations
 
 import contextlib

@@ -53,9 +53,9 @@ def run():
     agent = m.MagicMock(dry_run=False)
     agent.r.checks = []
     agent.wait.return_value = True
-    agent.webui_rollout.return_value = '1'
+    agent.webui.rollout.return_value = '1'
     agent.pinned_components.side_effect = lambda *a: calls.append('components')
-    agent.backup_webui_db.side_effect = lambda *a: calls.append('backup') or m.MagicMock()
+    agent.webui.backup.side_effect = lambda *a: calls.append('backup') or m.MagicMock()
     fakes = dict(git=git, load_state=lambda n: {}, save_state=lambda *a: None,
                  log_change=lambda *a, **k: None, run=lambda *a, **k: (0, ''), argo_revision=lambda: 'old',
                  argo_app=lambda n: {'revision': 'b' * 40}, _image_tag=lambda *a: '1.0.0', apps_ready=lambda *a: True,

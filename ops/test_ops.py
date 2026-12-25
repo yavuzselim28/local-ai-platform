@@ -52,7 +52,8 @@ class TestLateImports(unittest.TestCase):
         import ops
         own = {p.stem for d in ("scripts", "ops") for p in (lib.OPS_DIR.parent / d).glob("*.py")} | {"gateway", "agents"}
         late = set()
-        for name in ("health", "patch", "release", "rotate", "scout", "reporter", "webui_db"):
+        for name in ("health", "patch", "patch_base", "patch_host", "patch_k8s", "patch_mempalace", "patch_webui", "release", "rotate", "scout",
+                     "reporter", "webui_db"):
             for f in ast.walk(ast.parse((lib.OPS_DIR / f"agents/{name}.py").read_text())):
                 for n in ast.walk(f) if isinstance(f, ast.FunctionDef) else ():
                     if isinstance(n, ast.ImportFrom) and n.module.split(".")[0] in own:

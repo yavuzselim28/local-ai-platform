@@ -18,7 +18,7 @@ if [ "$CURRENT" = "$LATEST" ]; then t "Already up to date."; exit 0; fi
 # Same checks as the patch agent (ops/lib.py, gitops_push): only from a clean main, and the push is verified
 COMMIT=$(cd "$REPO/ops" && python3 -c '
 import sys
-from agents.patch import set_webui_image
+from agents.patch_webui import set_webui_image
 from lib import WEBUI_VALUES, gitops_push
 from i18n import tr
 current, latest = sys.argv[1:]

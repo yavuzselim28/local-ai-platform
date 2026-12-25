@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest import mock
 
 import testing  # noqa: F401  (first: language, state folder)
-import agents.patch as patch
+import agents.patch_base as patch_base
+from agents.patch import PatchAgent
 import lib
 from lib import FAIL, OK, WARN
 
@@ -107,11 +108,11 @@ class TestReleaseChannel(unittest.TestCase):
         self.images[self.newest] = webui
 
     def sync(self, dry_run=False, retry=True):
-        a = patch.PatchAgent("daily", dry_run=dry_run, channel="release", retry_failed=retry)
-        a.k8s_ready, a.backup_webui_db = (lambda: True), (lambda: Path("webui.db") if self.backup_ok else None)
-        a.webui_rollout, a.webui_started = (lambda: str(self.rollout)), lambda version: self.started
-        a.webui_pulled = lambda version: False
-        a.restore_webui_db = lambda path, version: (self.restored.append((self.revision, path.name, version)),
+        a = PatchAgent("daily", dry_run=dry_run, channel="release", retry_failed=retry)
+        a.k8s_ready, a.webui.backup = (lambda: True), (lambda: Path("webui.db") if self.backup_ok else None)
+        a.webui.rollout, a.webui.started = (lambda: str(self.rollout)), lambda version: self.started
+        a.webui.pulled = lambda version: False
+        a.webui.restore = lambda path, version: (self.restored.append((self.revision, path.name, version)),
                                                         self.restore_result or (True, path.name))[1]
         a.wait = lambda check, *x: check()
         def components(pins):
@@ -119,7 +120,7 @@ class TestReleaseChannel(unittest.TestCase):
             if self.component_fails:
                 a.r.add("mlx-lm", "Update", FAIL, "kaputt")
         a.pinned_components = components
-        a.brew = a.docker_desktop = lambda: self.fail("release channel must not update unpinned software")
+        a.brew.update = a.docker.update = lambda: self.fail("release channel must not update unpinned software")
         return a.run()
 
     def head_tag(self):
@@ -237,10 +238,10 @@ class TestReleaseChannel(unittest.TestCase):
         self.assertIn("nie gestartet", checks["Datenbank"].message)
 
     def test_proof_of_a_start_beats_an_unchanged_rollout_number(self):
-        calls, agent = [], patch.PatchAgent("daily")
-        agent.wait, agent.webui_rollout = lambda check, *a: check(), lambda: "7"
-        agent.restore_webui_db = lambda path, version: calls.append((path, version)) or (True, path.name)
-        back = lambda started: agent.webui_db_back(lambda: True, "0.14.0", "0.14.3", Path("webui.db"), "7", started)  # noqa: E731
+        calls, agent = [], PatchAgent("daily")
+        agent.wait, agent.webui.rollout = lambda check, *a: check(), lambda: "7"
+        agent.webui.restore = lambda path, version: calls.append((path, version)) or (True, path.name)
+        back = lambda started: agent.webui.db_back(lambda: True, "0.14.0", "0.14.3", Path("webui.db"), "7", started)  # noqa: E731
         self.assertEqual((back(False)[0], back(None)[0], calls), (True, True, []))
         self.assertTrue(back(True)[0])
         self.assertEqual(calls, [(Path("webui.db"), "0.14.0")])
@@ -317,9 +318,9 @@ class TestReleaseChannel(unittest.TestCase):
         self.tag("v1.1.0")
         for name in ("rollout", "revision"):
             with self.subTest(name):
-                a = patch.PatchAgent("daily", channel="release")
-                a.k8s_ready, a.backup_webui_db = (lambda: True), lambda: self.fail("no backup needed")
-                a.webui_rollout = lambda name=name: "" if name == "rollout" else "1"
+                a = PatchAgent("daily", channel="release")
+                a.k8s_ready, a.webui.backup = (lambda: True), lambda: self.fail("no backup needed")
+                a.webui.rollout = lambda name=name: "" if name == "rollout" else "1"
                 saved = self.release.argo_app
                 self.release.argo_app = (lambda n: {}) if name == "revision" else saved
                 self.assertEqual(a.run().level, WARN)
@@ -453,10 +454,10 @@ class TestReleaseChannel(unittest.TestCase):
         self.assertEqual(self.revision, "main")
 
     def test_pinned_components_never_look_upstream(self):
-        a = patch.PatchAgent("daily")
+        a = PatchAgent("daily")
         a.pins = {"mlx-lm": "1.2.3"}
-        saved, patch.http_json = patch.http_json, lambda *x, **k: self.fail("asked PyPI")
+        saved, patch_base.http_json = patch_base.http_json, lambda *x, **k: self.fail("asked PyPI")
         try:
-            self.assertEqual((a._wanted("mlx-lm"), a._wanted("mempalace")), ("1.2.3", ""))
+            self.assertEqual((a.wanted("mlx-lm"), a.wanted("mempalace")), ("1.2.3", ""))
         finally:
-            patch.http_json = saved
+            patch_base.http_json = saved

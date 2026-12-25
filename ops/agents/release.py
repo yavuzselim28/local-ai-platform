@@ -149,11 +149,11 @@ class ReleaseSync:
 
         def webui_back() -> bool:
             return argo_app(WEBUI_APP).get("revision") == self.before and _image_tag(WEBUI_NS, WEBUI_APP) == webui
-        started = self.agent.webui_started(self.pins["open-webui"]) if migrated else None   # before its pods are gone
+        started = self.agent.webui.started(self.pins["open-webui"]) if migrated else None   # before its pods are gone
         ok, detail = set_argo_revision(self.before)
         restored = True
         if migrated:
-            restored, why = self.agent.webui_db_back(webui_back, webui, self.pins["open-webui"], self.backup,
+            restored, why = self.agent.webui.db_back(webui_back, webui, self.pins["open-webui"], self.backup,
                                                            self.rollout, started) \
                 if ok else (False, tr("ArgoCD could not be switched back"))
             self.r.add(NAME, tr("Database"), WARN if restored else FAIL, why if restored else
@@ -188,14 +188,14 @@ class ReleaseSync:
                               previous=previous, tag=tag))
         switched = moved and not self.dry_run
         if switched:
-            self.before, self.rollout = argo_app("root").get("revision", ""), self.agent.webui_rollout()
+            self.before, self.rollout = argo_app("root").get("revision", ""), self.agent.webui.rollout()
             # without a common healthy commit there is nothing a rollback could go back to
             if not self.before or not self.rollout or not self.agent.wait(lambda: apps_ready(self.before, current), 120, 5):
                 return self.r.add(NAME, tr("ArgoCD apps"), WARN, tr("starting state not confirmed (all apps in sync and healthy on the "
                                                      "same commit, Open WebUI {current} reachable) — nothing changed, "
                                                      "please check: ai ops status",
                                                      current=current))
-            self.backup = self.agent.backup_webui_db()
+            self.backup = self.agent.webui.backup()
             if not self.backup:   # nothing changed yet, so the next run may try again
                 return self.r.add(NAME, "Backup", FAIL, tr("database backup failed — nothing changed"))
             save_state(STATE, {"failed": tag})

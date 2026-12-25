@@ -6,7 +6,8 @@ from pathlib import Path
 
 import testing  # noqa: F401  (first: language, state folder)
 import agents.health as health
-import agents.patch as patch
+import agents.patch_host as host
+from agents.patch import PatchAgent
 import lib
 from lib import FAIL, OK, Result, WARN
 
@@ -76,12 +77,12 @@ class TestRobustness(unittest.TestCase):
             if cmd[:2] == ["brew", "outdated"]:
                 return 0, json.dumps({"formulae": [{"name": "python@3.15"}], "casks": []})
             return 0, ""
-        saved_run, saved_log = patch.run, patch.log_change
-        patch.run, patch.log_change = fake_run, lambda *a, **k: None
+        saved_run, saved_log = host.run, host.log_change
+        host.run, host.log_change = fake_run, lambda *a, **k: None
         try:
-            patch.PatchAgent("daily").brew()
+            PatchAgent("daily").brew.update()
         finally:
-            patch.run, patch.log_change = saved_run, saved_log
+            host.run, host.log_change = saved_run, saved_log
         upgrade = next(c for c in calls if "upgrade" in c)
         self.assertIn("HOMEBREW_NO_INSTALL_CLEANUP=1", upgrade)
         self.assertLess(calls.index(["brew", "cleanup"]), calls.index(upgrade))

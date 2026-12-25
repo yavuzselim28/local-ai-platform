@@ -1,0 +1,215 @@
+"""Patch agent: ArgoCD and ingress-nginx, installed from upstream manifests.
+
+Patches always; minor/major versions automatically if the scout read the release notes and nothing affects this setup,
+otherwise queued for "ai ops approve"."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from agents.health import _gh_releases, _image_tag
+from agents.patch_base import Component, ai_stack
+from agents.scout import DAILY, assess, auto_ok, cached, model_ready, setup_context
+from i18n import tr
+from lib import ENVIRONMENT, FAIL, INFO, OK, WARN, Update, load_state, log_change, run, save_state, version_kind
+
+ARGOCD_MANIFEST = "https://raw.githubusercontent.com/argoproj/argo-cd/{v}/manifests/install.yaml"
+# variant "cloud" (service type LoadBalancer) or "kind", see settings.py
+INGRESS_MANIFEST = ("https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-{v}/deploy/static/provider/"
+                    + ENVIRONMENT.ingress + "/deploy.yaml")
+
+
+def _delete_ingress_admission_jobs() -> None:   # jobs are immutable → delete before applying
+    run(["kubectl", "delete", "job", "-n", "ingress-nginx", "ingress-nginx-admission-create",
+         "ingress-nginx-admission-patch", "--ignore-not-found"], timeout=60)
+
+
+# Kubernetes components installed from upstream manifests (no Helm): update = new manifest
+# apply, rollback = reapply the old manifest.
+K8S = {
+    "ArgoCD": {"ns": "argocd", "deploy": "argocd-server", "manifest": ARGOCD_MANIFEST,
+               "repo": "argoproj/argo-cd", "tag_prefix": "", "prepare": None},
+    "ingress-nginx": {"ns": "ingress-nginx", "deploy": "ingress-nginx-controller", "manifest": INGRESS_MANIFEST,
+                      "repo": "kubernetes/ingress-nginx", "tag_prefix": "controller-",
+                      "prepare": _delete_ingress_admission_jobs},
+}
+
+
+def k8s_versions(name: str) -> tuple[str, list[str]]:
+    """(installed version, release tags newest first) of a component in K8S."""
+    cfg = K8S[name]
+    current = _image_tag(cfg["ns"], cfg["deploy"])
+    pre = cfg["tag_prefix"]
+    tags = [t.removeprefix(pre) for t in _gh_releases(cfg["repo"]) if t.startswith(pre + "v")]
+    return current, tags
+
+
+def newer_version(current: str, tags: list[str]) -> tuple[str, str] | None:
+    """Newest minor/major version above `current`: (version, "minor"|"major") or None."""
+    newer = [t for t in tags if version_kind(current, t) in ("minor", "major")]
+    return (newer[0], version_kind(current, newer[0])) if newer else None
+
+
+def rollout_ok(ns: str, kinds=("deployment", "statefulset"), timeout: int = 300) -> tuple[bool, str]:
+    for kind in kinds:
+        rc, names = run(["kubectl", "get", kind, "-n", ns, "-o", "name"], timeout=20)
+        if rc != 0:
+            return False, tr("{kind} in {ns} cannot be queried: {names}", kind=kind, ns=ns, names=names[-150:])
+        for name in names.split():
+            rc, out = run(["kubectl", "rollout", "status", name, "-n", ns, f"--timeout={timeout}s"], timeout=timeout + 30)
+            if rc != 0:
+                return False, f"{name}: {out[-200:]}"
+    return True, ""
+
+
+class Kubernetes(Component):
+    def update(self) -> None:
+        if not self.dry_run and not model_ready() and self.needs_model():
+            self.act(tr("started the Daily model briefly so that the scout can read the release notes"))
+            with ai_stack("ai-qwen-scout.log") as up:
+                if not up:
+                    self.r.add(tr("Release scout"), tr("Model"), WARN, tr("the Daily model did not start — minor/major versions are only "
+                                                     "queued (log: ops/state/ai-qwen-scout.log)"))
+                for name in K8S:
+                    self.component(name)
+            return
+        for name in K8S:
+            self.component(name)
+
+    def needs_model(self) -> bool:
+        """Is there a minor/major version whose release notes no model has read yet?"""
+        for name in K8S:
+            current, tags = k8s_versions(name)
+            jump = current and tags and newer_version(current, tags)
+            if jump and not cached(name, current, jump[0], setup_context(name))[1]:
+                return True
+        return False
+
+    def component(self, name: str) -> None:
+        current, tags = k8s_versions(name)
+        if not current or not tags:
+            return self.r.add(name, "Version", WARN, tr("version cannot be determined"))
+        jump = newer_version(current, tags)
+        if not jump:
+            if not self.dry_run:
+                self._unqueue(name)   # queue entry done (e.g. updated by hand)
+        else:
+            target, kind = jump
+            label = tr("major version") if kind == "major" else tr("minor version")
+            a = assess(Update(name, current, target, kind))
+            before = load_state("pending").get(name, {})
+            if before.get("failed") and before.get("target") == target:   # not the same failure every day
+                self._queue(name, current, target, kind, before["reason"], a, failed=True)
+            elif auto_ok(a):
+                self.act(tr("{name} {current} → {target} ({label}; Scout: does not affect your setup; rollback to "
+                            "{current} on failure)",
+                            name=name, current=current, target=target, label=label))
+                if self.dry_run:
+                    return
+                self._unqueue(name)
+                if self.apply(name, current, target, "auto", a):
+                    return
+                self._queue(name, current, target, kind, tr("the automatic attempt failed — whether it was rolled back is in the report"), a, failed=True)
+                return
+            else:
+                if not a or a.get("source") != DAILY:
+                    reason = tr("the release notes could not be read by the model")
+                else:
+                    reason = tr("Scout: affects your setup — {summary}", summary=a.get('summary', ''))
+                self._queue(name, current, target, kind, reason, a)
+        # patches within the installed minor version: always automatic
+        minor = ".".join(current.split(".")[:2]) + "."
+        same_minor = [t for t in tags if t.startswith(minor)]
+        if not same_minor or not version_kind(current, same_minor[0]):
+            return self.r.add(name, "Patch", OK, tr("current patch level ({current})", current=current))
+        target = same_minor[0]
+        self.act(tr("{name} {current} → {target} (patch; rollback to {current} on failure)",
+                    name=name, current=current, target=target))
+        if not self.dry_run:
+            self.apply(name, current, target, "auto")
+
+    def apply(self, name: str, current: str, target: str, trigger: str, assessment: dict | None = None) -> bool:
+        """Apply the manifest of `target` → check rollout + image → otherwise reapply the manifest of `current`."""
+        cfg = K8S[name]
+        ns, manifest, prepare = cfg["ns"], cfg["manifest"], cfg["prepare"]
+        if prepare:
+            prepare()
+        rc, out = run(["kubectl", "apply", "-n", ns, "--server-side", "--force-conflicts", "-f",
+                       manifest.format(v=target)], timeout=600)
+        ok, detail = (rc == 0, out[-200:])
+        if ok:
+            ok, detail = rollout_ok(ns)
+        if ok and _image_tag(ns, cfg["deploy"]) == target:
+            self.r.add(name, "Update", OK, tr("{current} → {target}, all pods ready", current=current, target=target))
+            log_change(name, current, target, trigger, "ok", tr("all pods ready"), assessment)
+            return True
+        if prepare:
+            prepare()
+        rc, out = run(["kubectl", "apply", "-n", ns, "--server-side", "--force-conflicts", "-f",
+                       manifest.format(v=current)], timeout=600)
+        back, why = rollout_ok(ns) if rc == 0 else (False, out[-150:])
+        if back and (now := _image_tag(ns, cfg["deploy"])) != current:   # healthy, but is it the old version?
+            back, why = False, tr("installed is {now}", now=now or tr("unknown"))
+        self.r.add(name, "Update", FAIL, tr("{target} not healthy → ", target=target) + (tr("back to {current}", current=current) if back else
+                   tr("rollback to {current} NOT confirmed ({why}) — please check", current=current, why=why)) + f". {detail}")
+        log_change(name, current, target, trigger, "rolled back" if back else "failed", detail, assessment)
+        return False
+
+    def pinned(self, pins: dict[str, str]) -> None:
+        """Release channel: exactly these versions."""
+        for name in K8S:
+            current, target = _image_tag(K8S[name]["ns"], K8S[name]["deploy"]), pins.get(name.lower(), "")
+            if not current or not target:
+                self.r.add(name, "Version", WARN, tr("version cannot be determined"))
+            elif current == target:
+                self.r.add(name, "Version", OK, tr("as in the release ({current})", current=current))
+            elif not version_kind(current, target):
+                self.r.add(name, "Version", INFO, tr("{current} is newer than in the release ({target}) — no downgrade",
+                                                     current=current, target=target))
+            else:
+                self.act(tr("{name} {current} → {target} (release; rollback to {current} on failure)",
+                            name=name, current=current, target=target))
+                if not self.dry_run:
+                    self.apply(name, current, target, "auto")
+
+    def _queue(self, name: str, current: str, target: str, kind: str, reason: str, a: dict | None, failed: bool = False) -> None:
+        """Queue for "ai ops approve" (replaces an older entry for the same component)."""
+        if self.dry_run:
+            return self.act(tr("queue {name} {current} → {target} for approval (ai ops approve) — {reason}",
+                               name=name, current=current, target=target, reason=reason))
+        self.r.add(name, tr("Approval needed"), WARN, tr("{current} → {target} is waiting for you: ai ops approve — {reason}",
+                                                    current=current, target=target, reason=reason))
+        pending = load_state("pending")
+        old = pending.get(name, {})
+        pending[name] = {"current": current, "target": target, "kind": kind, "reason": reason, "failed": failed,
+                         "summary": (a or {}).get("summary", ""), "assessment": a,
+                         "since": old.get("since") if old.get("target") == target else
+                         datetime.now().isoformat(timespec="seconds")}
+        save_state("pending", pending)
+
+    @staticmethod
+    def _unqueue(name: str) -> None:
+        pending = load_state("pending")
+        if pending.pop(name, None) is not None:
+            save_state("pending", pending)
+
+    def approve(self, name: str) -> bool:
+        """Install an update approved by a human (ai ops approve)."""
+        item = load_state("pending").get(name)
+        if not item:
+            return False
+        current, _ = k8s_versions(name)
+        if not current:
+            self.r.add(name, "Version", FAIL, tr("installed version cannot be determined"))
+            return False
+        if not version_kind(current, item["target"]):
+            self._unqueue(name)
+            self.r.add(name, "Update", OK, tr("already on {current}", current=current))
+            return True
+        self.act(tr("{name} {current} → {target} (approved; rollback to {current} on failure)",
+                    name=name, current=current, target=item['target']))
+        if self.dry_run:
+            return True
+        ok = self.apply(name, current, item["target"], "approved", item.get("assessment"))
+        if ok:
+            self._unqueue(name)
+        return ok

@@ -1,0 +1,110 @@
+"""Patch agent: software of the Mac itself — Homebrew, Docker Desktop, mlx-lm."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from agents.patch_base import Component, ai_stack
+from i18n import tr
+from lib import FAIL, INFO, OK, REPO_DIR, WARN, docker_desktop_update, http_status, log_change, run, version_kind
+
+PIPX_PY = Path.home() / ".local/pipx/venvs/mlx-lm/bin/python"
+
+
+class Brew(Component):
+    def update(self) -> None:
+        if not self.dry_run:
+            # Upgrades below run with HOMEBREW_NO_INSTALL_CLEANUP: otherwise brew deletes the old Cellar version
+            # of python@3.x while this very process runs on it (crash of 2026-12-10: "unknown encoding: idna",
+            # no report for 4 days). The old versions are removed here instead, one run later, when this
+            # process already runs on the new interpreter.
+            run(["brew", "cleanup"], timeout=600)
+            rc, out = run(["brew", "update", "--quiet"], timeout=600)
+            if rc != 0:
+                return self.r.add("Brew", "update", WARN, tr("brew update failed: {out}", out=out[-150:]))
+        rc, out = run(["brew", "outdated", "--json=v2"], timeout=120, stderr=False)
+        if rc != 0:
+            return self.r.add("Brew", "outdated", WARN, out[-150:])
+        d = json.loads(out)
+        formulae = [f["name"] for f in d.get("formulae", []) if not f.get("pinned")]
+        casks = [c["name"] for c in d.get("casks", [])]
+        # Docker Desktop: never via brew — the cask needs sudo, and without a password brew still quits Docker first,
+        # so every pod restarted and the update failed anyway (2026-12-14). DockerDesktop uses its own updater.
+        casks = [c for c in casks if c != "docker-desktop"]
+        if not formulae and not casks:
+            return self.r.add("Brew", tr("Packages"), OK, tr("everything up to date"))
+        for label, names, flag in ((tr("formulae"), formulae, "--formula"), (tr("apps"), casks, "--cask")):
+            if not names:
+                continue
+            self.act(f"brew upgrade {flag} {' '.join(names)}")
+            if self.dry_run:
+                continue
+            rc, out = run(["env", "HOMEBREW_NO_INSTALL_CLEANUP=1", "brew", "upgrade", flag, *names], timeout=1800)
+            log_change(f"Brew ({label})", "", ", ".join(names), "auto", "ok" if rc == 0 else "failed",
+                       "" if rc == 0 else out[-200:])
+            self.r.add("Brew", label, OK if rc == 0 else WARN,
+                       tr("updated: {names}", names=", ".join(names)) if rc == 0 else tr("error: {out}", out=out[-200:]))
+
+
+class DockerDesktop(Component):
+    def update(self) -> None:
+        """Built-in updater (no sudo); Docker restarts → wait for the new version and Kubernetes."""
+        current, latest = docker_desktop_update()
+        if not current:
+            return self.r.add("Docker Desktop", "Version", INFO, tr("not running — update check skipped"))
+        if not latest:
+            return self.r.add("Docker Desktop", "Version", OK, tr("up to date ({current})", current=current))
+        self.act(tr("Docker Desktop {current} → {latest} (its own updater, Docker restarts)",
+                    current=current, latest=latest))
+        if self.dry_run:
+            return
+        rc, out = run(["docker", "desktop", "update", "--quiet"], timeout=1800)
+        ok = rc == 0 and self.job.wait(lambda: docker_desktop_update()[0] == latest and self.job.k8s_ready(), 900, 15)
+        if not self.job.k8s_ready():   # e.g. the updater failed after quitting Docker
+            run(["open", "-a", "Docker"], timeout=30)
+            self.job.wait(self.job.k8s_ready, 600, 10)
+        log_change("Docker Desktop", current, latest, "auto", "ok" if ok else "failed", "" if ok else out[-200:])
+        self.r.add("Docker Desktop", "Update", OK if ok else WARN,
+                   tr("{current} → {latest}, Docker + Kubernetes ready again", current=current, latest=latest) if ok else
+                   tr("update to {latest} failed (Kubernetes {state}): {out}", latest=latest, state=tr("ready") if self.job.k8s_ready() else tr("NOT ready"), out=out[-150:]))
+
+
+class MlxLm(Component):
+    def update(self) -> None:
+        rc, current = run([str(PIPX_PY), "-c", "import mlx_lm; print(mlx_lm.__version__)"], timeout=60)
+        latest = self.job.wanted("mlx-lm")
+        if rc != 0 or not latest:
+            return self.r.add("mlx-lm", "Version", WARN, tr("version cannot be determined"))
+        if not version_kind(current, latest):
+            return self.r.add("mlx-lm", "Version", OK, tr("up to date ({current})", current=current))
+        if http_status("http://localhost:8083/health") or http_status("http://127.0.0.1:8081/v1/models"):
+            return self.r.add("mlx-lm", "Update", INFO, tr("{current} → {latest} available, the AI stack is running — will be "
+                                                     "installed by the next run without running models",
+                                                     current=current, latest=latest))
+        self.act(tr("mlx-lm {current} → {latest} (test with ai test --live, otherwise back to {current})",
+                    current=current, latest=latest))
+        if self.dry_run:
+            return
+        rc, out = run(["pipx", "install", "--force", f"mlx-lm=={latest}"], timeout=900)
+        ok, detail = rc == 0, out[-200:]
+        if ok:
+            ok, detail = self._test_ai_stack()
+        if ok:
+            log_change("mlx-lm", current, latest, "auto", "ok", tr("ai test --live passed"))
+            return self.r.add("mlx-lm", "Update", OK, tr("{current} → {latest}, ai test --live passed", current=current, latest=latest))
+        rc, out = run(["pipx", "install", "--force", f"mlx-lm=={current}"], timeout=900)
+        if rc != 0:
+            detail = tr("{latest} faulty ({detail}), reinstalling {current} failed: {out}",
+                        latest=latest, detail=detail, current=current, out=out[-200:])
+            log_change("mlx-lm", current, latest, "auto", "failed", detail)
+            return self.r.add("mlx-lm", "Update", FAIL, detail)
+        log_change("mlx-lm", current, latest, "auto", "rolled back", detail)
+        self.r.add("mlx-lm", "Update", FAIL, tr("{latest} faulty → back to {current}. {detail}", latest=latest, current=current, detail=detail))
+
+    @staticmethod
+    def _test_ai_stack() -> tuple[bool, str]:
+        with ai_stack() as up:
+            if not up:
+                return False, tr("the stack did not start (log: ops/state/ai-qwen-test.log)")
+            rc, out = run(["python3", str(REPO_DIR / "scripts/test_gateway.py"), "--live"], timeout=900, cwd=REPO_DIR)
+            return rc == 0, out[-300:]
