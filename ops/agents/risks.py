@@ -10,7 +10,6 @@ import fcntl
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
 import time
@@ -25,11 +24,11 @@ LEVELS = ["critical", "high", "medium", "low"]
 # defect has 0.34 to 0.57, different ones reach 0.43. In doubt a second entry: a new defect must not vanish behind a decision.
 SAME = 0.5
 LOCK_S = 10
-FILE = re.compile(r"[\w.-]*(?:/[\w.-]+)+|[\w-][\w.-]*\.(?:py|sh|zsh|ya?ml|json|toml|md|tpl|tmpl|txt|tf)\b|Dockerfile")
+FILE = re.compile(r"[\w.-]*(?:/[\w.-]*)+|[\w-][\w.-]*\.(?:py|sh|zsh|ya?ml|json|toml|md|tpl|tmpl|txt|tf)\b|Dockerfile")
 
 
 def files(location: str) -> list[str]:
-    return sorted({name.rstrip(".") for name in FILE.findall(location)})
+    return sorted({name.strip("/").rstrip("./") for name in FILE.findall(location)} - {""})
 
 
 def _names(location: str) -> set[str]:
@@ -60,7 +59,10 @@ def same(item: dict, finding: dict) -> bool:
 
 def load(store: Path) -> list[dict]:
     path = store / "risks.json"
-    return json.loads(path.read_text()) if path.is_file() else []
+    items = json.loads(path.read_text()) if path.is_file() else []
+    for item in items:
+        item.setdefault("also", [])
+    return items
 
 
 @contextlib.contextmanager
@@ -94,15 +96,13 @@ def _event(item: dict, status: str, commit: str, note: str = "") -> None:
     item["history"].append({"time": item["decided"], "status": status, "commit": commit, "note": note})
 
 
-def _contains(sha: str, fix: str, git) -> bool:
-    """Is the fix part of the reviewed commit? If that cannot be told, the finding counts."""
+def _older(sha: str, fix: str, git) -> bool:
+    """Was a commit reviewed that is surely older than the fix? In any other case (rebased, unknown) the finding counts."""
     try:
-        git("merge-base", "--is-ancestor", fix, sha)
-    except subprocess.CalledProcessError as exc:
-        return exc.returncode != 1
-    except Exception:  # noqa: BLE001
-        return True
-    return True
+        git("merge-base", "--is-ancestor", sha, fix)
+    except Exception:  # noqa: BLE001 — exit code 1 is the answer no
+        return False
+    return sha != fix
 
 
 def _add(items: list[dict], finding: dict, reviewer: str, sha: str, git, match=same) -> dict:
@@ -113,11 +113,11 @@ def _add(items: list[dict], finding: dict, reviewer: str, sha: str, git, match=s
         items.append(item)
         _event(item, "open", sha)
     elif item["status"] == "fixed":
-        if not _contains(sha, item["commit"], git):
+        if _older(sha, item["commit"], git):
             return item                 # another checkout, still without the fix
         _event(item, "open", sha, "found again")
-    if not identical(item, finding) and finding["reason"] not in item["also"]:
-        item["also"].append(finding["reason"])      # whoever decides sees every wording, even if two defects ended up here
+    if not identical(item, finding) and finding["reason"] not in [a["reason"] for a in item["also"]]:
+        item["also"].append({"reason": finding["reason"], "fix": finding["fix"]})       # whoever decides sees every wording, even if two defects ended up here
     worse = LEVELS.index(finding["severity"]) < LEVELS.index(item["severity"])
     if worse:
         item["severity"] = finding["severity"]
@@ -143,7 +143,9 @@ def accept(store: Path, sha: str, accepted: list[tuple[str, dict, str]], git) ->
     """[(reviewer, finding, reason)] of ai quality --accept: exactly these findings, nothing similar."""
     with editing(store) as items:
         for name, finding, reason in accepted:
-            _event(_add(items, finding, name, sha, git, match=identical), "accepted", sha, reason)
+            item = _add(items, finding, name, sha, git, match=identical)
+            if item["status"] != "fixed":       # else fixed in a newer commit
+                _event(item, "accepted", sha, reason)
 
 
 def fixed(store: Path, ids: list[int], sha: str) -> None:
@@ -162,8 +164,10 @@ def why_again(item: dict, git) -> str:
     names = files(item["location"])
     try:
         tracked = git("ls-tree", "-r", "--name-only", item["commit"]).splitlines()      # as it was then: it may be gone now
-        paths = [p for p in tracked if any(p == n or p.endswith("/" + n) for n in names)]
-        touched = names and (not paths or git("diff", "--name-only", item["commit"], "HEAD", "--", *paths))
+        paths = []
+        for n in names:         # a file, the end of its path or a folder; else it may have been added since then
+            paths += [p for p in tracked if f"/{n}/" in f"/{p}/"] or [f":(glob)**/{n}"]
+        touched = names and git("diff", "--name-only", item["commit"], "HEAD", "--", *paths)
     except Exception:  # noqa: BLE001 — rather ask once too often
         return tr("cannot be compared: commit {commit} is not in this checkout", commit=item["commit"][:7])
     return tr("the file has changed since then") if touched else ""
@@ -176,9 +180,10 @@ def to_decide(items: list[dict], git) -> list[tuple[dict, str]]:
 
 
 def _line(item: dict, full: bool = False) -> str:
-    texts = [" ".join(t.split()) for t in [item["reason"], *item["also"]]]
-    if not full:
-        texts = [texts[0] if len(texts[0]) <= 200 else texts[0][:200] + " …"]
+    reason = " ".join(item["reason"].split())
+    texts = [reason if len(reason) <= 200 else reason[:200] + " …"]
+    if full:
+        texts = [t for x in [item, *item["also"]] for t in (" ".join(x["reason"].split()), tr("Suggestion: {fix}", fix=x["fix"]))]
     return f"  R{item['id']:<4} {item['severity']:8}  {item['location']}" + "".join(f"\n        {t}" for t in texts)
 
 
@@ -209,7 +214,6 @@ def decide(store: Path, sha: str, git) -> int:
     todo = to_decide(load(store), git)
     for n, (item, why) in enumerate(todo, 1):
         print(f"\n[{n}/{len(todo)}]\n{_line(item, full=True)}" + (f"\n        → {why}" if why else ""))
-        print("        " + tr("Suggestion: {fix}", fix=item["fix"]))
         answer = input(tr("a = accept, f = fixed, Enter = later, q = quit: ")).strip().lower()
         if answer == "q":
             break

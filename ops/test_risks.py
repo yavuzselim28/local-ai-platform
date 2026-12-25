@@ -26,6 +26,10 @@ def unchanged(*_args):
     return ""
 
 
+def unrelated(*_args):
+    raise subprocess.CalledProcessError(1, "git")
+
+
 def tree(*args):
     return "ops/a.py" if args[0] == "ls-tree" else ""
 
@@ -45,10 +49,12 @@ class TestRisks(unittest.TestCase):
     def test_two_reviewers_one_entry(self):
         risks.record(self.store, review(F), unchanged)
         risks.record(self.store, review(dict(F, location="ops/a.py — load_all", severity="high",
-                                             reason="If reading fails halfway the connection remains open and requests hang."), name="claude"), unchanged)
+                                             fix="use with", reason="If reading fails halfway the connection remains open and requests hang."), name="claude"), unchanged)
         item, = self.items()
         self.assertEqual((item["severity"], item["reviewers"], len(item["also"])), ("high", ["claude", "codex"], 1))
-        self.assertIn("requests hang.", risks._line(item, full=True))      # both wordings are shown before a decision
+        shown = risks._line(item, full=True)
+        for text in (F["reason"], F["fix"], "requests hang.", "use with"):      # everything is shown before a decision
+            self.assertIn(text, shown)
 
     def test_different_findings_stay_apart(self):
         risks.record(self.store, review(F, OTHER, dict(F, location="ops/b.py: load_all()"), dict(F, location="ops/a.py: save_all()")), unchanged)
@@ -78,7 +84,7 @@ class TestRisks(unittest.TestCase):
         self.assertEqual(self.items()[0]["status"], "open")           # all or nothing
         risks.fixed(self.store, [1], NEW)
         self.assertEqual(risks.to_decide(self.items(), unchanged), [])
-        risks.record(self.store, review(F), unchanged)
+        risks.record(self.store, review(F), unrelated)
         self.assertEqual([h["status"] for h in self.items()[0]["history"]], ["open", "fixed", "open"])
 
     def test_acceptance_runs_out(self):
@@ -88,12 +94,12 @@ class TestRisks(unittest.TestCase):
         def git(*a, diff=""):
             return "ops/a.py\nx/ops/hooks/pre-push\nb.py" if a[0] == "ls-tree" else diff
         self.assertEqual(risks.to_decide(items, git), [])
-        for location, paths in (("ops/a.py: load_all()", ["ops/a.py"]), ("a.py", ["ops/a.py"]), ("hooks/pre-push, b.py.", ["x/ops/hooks/pre-push", "b.py"])):
+        for location, paths in (("ops/a.py: load_all()", ["ops/a.py"]), ("a.py", ["ops/a.py"]), ("hooks/pre-push, b.py.", ["b.py", "x/ops/hooks/pre-push"]),
+                                ("ops/", ["ops/a.py", "x/ops/hooks/pre-push"]), ("a.py, new.py on load/save", ["ops/a.py", ":(glob)**/load/save", ":(glob)**/new.py"])):
             asked = []
             risks.why_again(dict(items[0], location=location), lambda *a, asked=asked: asked.append(a) or git(*a))
             self.assertEqual(asked[-1], ("diff", "--name-only", SHA, "HEAD", "--", *paths))
         self.assertIn("geändert", risks.why_again(items[0], lambda *a: git(*a, diff="ops/a.py")))
-        self.assertIn("geändert", risks.why_again(dict(items[0], location="gone.py"), git))
         self.assertEqual(risks.why_again(dict(items[0], location="the whole design"), git), "")
         self.assertIn(SHA[:7], risks.why_again(items[0], lambda *a: 1 / 0))         # commit not here
         items[0]["decided"] = time.time() - 31 * 86400
@@ -129,12 +135,13 @@ class TestRisks(unittest.TestCase):
         self.assertEqual([(i["status"], i["severity"]) for i in self.items()], [("open", "critical")])
 
     def test_review_of_a_commit_without_the_fix(self):
-        def git(*_args):
-            raise subprocess.CalledProcessError(1, "git")
         risks.record(self.store, review(F), unchanged)
         risks.fixed(self.store, [1], NEW)
-        risks.record(self.store, review(F), git)
+        risks.record(self.store, review(F), unchanged)          # older than the fix, says git
+        self.accept()
         self.assertEqual(self.items()[0]["status"], "fixed")
+        risks.record(self.store, review(F, sha=NEW), unchanged)     # the fix itself
+        self.assertEqual(self.items()[0]["status"], "open")
 
     def test_a_held_lock_does_not_hang_and_a_failure_leaves_nothing(self):
         self.accept()
