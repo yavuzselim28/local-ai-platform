@@ -18,7 +18,9 @@ button{cursor:pointer;background:#17213a;color:inherit;font:inherit;border:1px s
 button:hover,button:focus-visible{border-color:white}
 #clock{color:var(--dim);font-size:16px;letter-spacing:2px}
 #notice{color:var(--gold);line-height:1.6;margin:18px 0 12px;font-size:13px;min-height:22px}
-.layout{display:grid;grid-template-columns:minmax(0,1fr) 325px;gap:16px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(330px,28vw,390px);gap:16px;align-items:start}
+#left,#rail{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0}
+#meeting{border-color:#335c67}
 .panel,aside{background:#0d1327;border:1px solid var(--line);border-radius:16px;overflow:hidden}
 .panel{padding:18px}
 #board{display:block;width:100%;margin:16px 0;background:#070c1e;border-radius:12px;border:1px solid #263968}
@@ -28,7 +30,7 @@ button:hover,button:focus-visible{border-color:white}
 .slot.running .bot{filter:drop-shadow(0 0 5px var(--c))}
 .legend{color:var(--dim);font-size:12px;justify-content:center;gap:20px}
 .runningText{color:var(--mint)}
-#models{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:16px}
+#models{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
 .model{background:#101a31;border:1px solid var(--line);border-radius:10px;padding:14px}
 .model b{display:block;margin:7px 0 0;font-size:13px}
 aside section{padding:18px;border-bottom:1px solid var(--line)}
@@ -41,21 +43,21 @@ p{font:14px/1.5 system-ui;color:#bdc8e3}
 #source{font-size:11px;margin-top:12px;color:var(--dim)}
 #active button{width:100%;display:flex;justify-content:space-between;margin-top:8px;font-size:13px}
 #active p,#feed p{margin-top:12px}
-#room{max-height:min(420px,55vh);overflow:auto;overscroll-behavior:contain;scrollbar-color:#405997 transparent}
+#room{margin-top:8px;max-height:min(420px,55vh);overflow:auto;overscroll-behavior:contain;scrollbar-color:#405997 transparent}
 #answering{color:var(--mint);margin-top:10px}
 #answering:empty{display:none}
-#who{padding:9px;background:#070c1e;color:inherit;border:1px solid #354366;border-radius:8px;font:inherit}
+#who{flex:1 0 100%;min-width:0;padding:9px;background:#070c1e;color:inherit;border:1px solid #354366;border-radius:8px;font:inherit}
 #room p{margin-top:12px;white-space:pre-wrap;overflow-wrap:anywhere}
 #room b{color:var(--sky)}
-#compose{margin-top:14px}
-#draft{flex:1;min-width:220px;padding:10px;background:#070c1e;color:inherit;border:1px solid #354366;border-radius:8px;font:inherit}
+#compose{margin-top:14px;justify-content:flex-start}
+#draft{flex:1 0 100%;min-width:0;resize:vertical;padding:10px;background:#070c1e;color:inherit;border:1px solid #354366;border-radius:8px;font:inherit}
 #roomError{color:var(--gold)}
 button:disabled{opacity:.5}
 [hidden]{display:none!important}
 .log{display:grid;grid-template-columns:72px 1fr auto;font-size:12px;gap:6px;padding-top:14px}
 .log time,footer{color:var(--dim)}
 footer{margin-top:15px;line-height:1.7;font-size:12px}
-@media(max-width:980px){.layout{grid-template-columns:1fr}aside{display:grid;grid-template-columns:1fr 1fr}aside section:first-child{grid-row:span 2}}
+@media(max-width:980px){.layout{grid-template-columns:minmax(0,1fr)}#left,#rail{display:contents}#plan{order:-2}#meeting{order:-1}aside{display:grid;grid-template-columns:1fr 1fr}aside section:first-child{grid-row:span 2}}
 @media(max-width:620px){main{padding-top:16px}.panel{padding:9px}aside{display:block}#models{grid-template-columns:1fr 1fr}.legend{gap:9px}.scroll{overflow:auto}#board{min-width:645px}button{padding:8px}}
 </style>
 <main>
@@ -65,20 +67,21 @@ footer{margin-top:15px;line-height:1.7;font-size:12px}
 </header>
 <div id="notice" role="status"></div>
 <div class="layout">
-<div>
-<div class="panel">
+<div id="left">
+<div class="panel" id="plan">
 <div class="row"><span class="cap">01 &nbsp; <span data-t>Mission plan</span></span><strong id="count" class="runningText"></strong></div>
 <div class="scroll"><svg id="board" viewBox="0 0 900 502" aria-label="Agents"></svg></div>
 <div class="legend"><span class="runningText">◆ <span data-t>Active</span></span><span>◇ <span data-t>No signal</span></span><span data-t>Click a figure for details</span></div>
 </div>
 <div id="models"></div>
-<div class="panel" style="margin-top:16px"><span class="cap" data-t>Activity since this page was opened</span><div id="history"></div></div>
-<div class="panel" style="margin-top:16px"><div class="row"><span class="cap" data-t>Meeting room</span><strong id="roomState" class="runningText"></strong></div><div id="room"></div><p id="answering" role="status"></p>
+<div class="panel"><span class="cap" data-t>Activity since this page was opened</span><div id="history"></div></div>
+</div>
+<div id="rail">
+<div class="panel" id="meeting"><div class="row"><span class="cap" data-t>Meeting room</span><strong id="roomState" class="runningText"></strong></div><div id="room"></div><p id="answering" role="status"></p>
 <form id="compose" class="row"><textarea id="draft" maxlength="4000" rows="2" required></textarea>
 <select id="who"><option value="claude,codex" data-t>Claude and Codex answer</option><option value="claude" data-t>Claude answers</option><option value="codex" data-t>Codex answers</option><option value="" data-t>Nobody answers</option></select>
 <button id="send"></button><button type="button" id="newTopic" data-t>New topic</button><button type="button" id="closeTopic"></button></form>
 <p id="roomError" role="status"></p></div>
-</div>
 <aside>
 <section><span class="cap">02 &nbsp; <span data-t>Agent in focus</span></span>
 <div id="focus"><div id="portrait"></div><div><h2 id="name"></h2><strong id="status"></strong></div></div>
@@ -86,6 +89,7 @@ footer{margin-top:15px;line-height:1.7;font-size:12px}
 <section><span class="cap">03 &nbsp; <span data-t>Activity</span></span><div id="active"></div></section>
 <section><span class="cap">04 &nbsp; <span data-t>Latest gateway requests</span></span><div id="feed"></div></section>
 </aside>
+</div>
 </div>
 <footer><span data-t>Models show whether they can be reached, not how busy they are.</span>
 <br><span data-t>Claude reports its status itself. For Codex, recent means written to in the last 30 seconds.</span></footer>
