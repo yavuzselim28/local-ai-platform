@@ -23,7 +23,7 @@ Plain `ai meeting` lists open IDs and shows the newest open topic, falling back
 to the latest closed topic. Closing preserves the history. Messages are limited
 to 4000 characters each. There is no reply limit.
 
-`ai dashboard` shows the latest messages and lets you open a topic, write and close it. Decisions are recorded with the command.
+`ai dashboard` shows the latest messages and lets you open a topic, write and close it. A closed topic leaves the page; `ai meeting history 2` still shows it. Decisions are recorded with the command.
 
 ## Answers on the dashboard
 

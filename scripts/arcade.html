@@ -322,18 +322,19 @@ function renderRoom(room){
  $('newTopic').hidden=$('closeTopic').hidden=!topic;
  $('roomState').textContent=room?.id?'#'+room.id+' · '+(room.open?T('open'):T('closed'))+(room.topics>1?' · '+T('{n} open topics',{n:room.topics}):''):'';
  $('answering').textContent=[...(room?.answering||[]).map(a=>T('{name} is answering …',{name:people[a]})),
-  ...(room?.failed||[]).map(([a,why])=>T('{name} could not answer: {why}',{name:people[a],why}))].join(' · ');
- const shows=JSON.stringify([room?.id,room?.messages]);
+  ...(room?.open&&room.failed||[]).map(([a,why])=>T('{name} could not answer: {why}',{name:people[a],why}))].join(' · ');
+ const messages=room?.open?room.messages:[];      // a closed topic leaves the page, its history stays
+ const shows=JSON.stringify([room?.id,room?.open,messages]);
  if(shows===shown)return;           // keeps the place while reading, and what is selected
  const box=$('room'),follow=box.scrollHeight-box.scrollTop-box.clientHeight<40||!shown;
  shown=shows;
- box.replaceChildren(...(room?.messages||[]).map(([ts,author,kind,text])=>{
+ box.replaceChildren(...messages.map(([ts,author,kind,text])=>{
   const row=document.createElement('p'),who=document.createElement('b');
   who.textContent=people[author]||'?';
   row.append(clock(ts*1000)+' · ',who,(kinds[kind]?' · '+kinds[kind]:'')+': '+text);     // text only, never as HTML
   return row;
  }));
- if(!room?.messages?.length){const p=document.createElement('p');p.textContent=T('Nothing yet.');box.append(p)}
+ if(!messages.length){const p=document.createElement('p');p.textContent=room?.id&&!room.open?T('Topic #{n} is closed. To read it again: ai meeting history {n}',{n:room.id}):T('Nothing yet.');box.append(p)}
  if(follow)box.scrollTop=box.scrollHeight;
 }
 function animate(t){
