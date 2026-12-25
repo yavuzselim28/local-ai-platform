@@ -444,7 +444,7 @@ class TestSopsSetup(unittest.TestCase):
                         f' old) [ -z "{cluster_key}" ] || echo fpr:::::::::{cluster_key};; esac;; esac; exit 0'),
                 ("kubectl", 'v() { cat "$CALLS.secret" "$CALLS.mark" | cksum | tr " " -; }; field() { printf %s "$b" | sed -n "s|.*\\"$1\\":\\"\\([^\\"]*\\)\\".*|\\1|p"; }\n'
                             f'case "$*" in *"-o name"*) {"echo secret/sops-gpg" if present else "exit 0"};; *" exec "*) {exec_};;'
-                            ' *"get secret"*) echo "$(v)|$(cat "$CALLS.mark")|$(base64 < "$CALLS.secret" | tr -d "\\n")";;'
+                            ' *"get secret"*) printf "{\\"metadata\\":{\\"resourceVersion\\":\\"%s\\",\\"annotations\\":{\\"local-ai-platform/written-by\\":\\"%s\\"}},\\"data\\":{\\"private.asc\\":\\"%s\\"}}" "$(v)" "$(cat "$CALLS.mark")" "$(base64 < "$CALLS.secret" | tr -d "\\n")";;'
                             ' *"patch secret"*|*"create -f -"*) b=$(cat); echo x >> "$CALLS.n"; n=$(grep -c x "$CALLS.n"); h=create; case "$*" in *patch*) h=patch;; esac;'
                             f' [ $h = create ] || [ "$(field resourceVersion)" = "$(v)" ] || {{ echo "$h conflict" >> {stored}; exit 1; }};'
                             f' echo "$h $(field private.asc | base64 -d)" >> {stored}; keep() {{ field private.asc | base64 -d > "$CALLS.secret"; field local-ai-platform/written-by > "$CALLS.mark"; }}; {write};; esac')):
@@ -467,6 +467,8 @@ class TestSopsSetup(unittest.TestCase):
                 ({"exec_": "exit 1", "write": "[ $n = 2 ] && exit 1; keep"}, False, [f"patch {new}", f"patch {old}"], "NICHT zurückspielen"),
                 ({"paste": 'printf repaired > "$CALLS.secret"'}, False, ["patch conflict"], "jemand anderes"),          # since it was read
                 ({"paste": 'echo "BEGIN PGP PRIVATE KEY BLOCK good" > "$CALLS.secret"; echo other > "$CALLS.mark"'}, False, ["patch conflict"], "jemand anderes"),   # same key, other run
+                ({"write": 'keep; printf repaired > "$CALLS.secret"', "exec_": "exit 1"}, False, [f"patch {new}"], "jemand anderes"),   # by hand, our mark stays
+                ({"paste": 'printf "a|b" > "$CALLS.mark"'}, False, ["patch conflict"], "unverändert"),
                 ({"gpg": 'case "$*" in *--show-keys*) exit 2;; esac', "cluster_key": "OTHER"}, False, [], "nicht prüfbar"),   # not "damaged"
                 ({"cluster_key": "OTHER"}, False, [], "anderer gültiger Schlüssel")):
             with self.subTest(args):
@@ -479,6 +481,8 @@ class TestSopsSetup(unittest.TestCase):
         p, writes = self.sops_setup("exit 0")
         self.assertTrue([w for w in writes if "create -f -" in w], p.stderr)
         self.assertTrue([w for w in writes if "--import" in w])
+        made = [c for c in self.calls.read_text().splitlines() if "--quick-" in c]
+        self.assertEqual([next(w for w in c.split() if "25519" in w) for c in made], ["ed25519", "cv25519"])    # short enough for any notes field
         self.setUp()
         p, writes = self.sops_setup("exit 0", keyring="exit 2")        # gpg cannot say whether there is a key
         self.assertNotEqual(p.returncode, 0)

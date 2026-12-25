@@ -21,7 +21,12 @@ while IFS= read -r arg; do KUBE+=("$arg"); done < <(python3 scripts/settings.py 
 [ ${#KUBE[@]} -gt 0 ] || { echo "✗ No cluster configured (environment.json)" >&2; exit 1; }
 kubectl() { command kubectl "${KUBE[@]}" "$@"; }
 MARK=local-ai-platform/written-by ME=$(uuidgen)      # every write carries the mark of its run: only an own write is ever taken back
-in_secret() { kubectl -n argocd get secret sops-gpg -o jsonpath="{.metadata.resourceVersion}|{.metadata.annotations.$MARK}|{.data.private\.asc}"; }
+in_secret() {   # version|mark|content; a mark is a UUID, anything else in that annotation was not written here
+  kubectl -n argocd get secret sops-gpg -o json | python3 -c 'import json, re, sys
+s = json.load(sys.stdin)
+mark = (s["metadata"].get("annotations") or {}).get(sys.argv[1], "")
+print(s["metadata"]["resourceVersion"], mark if re.fullmatch("[0-9A-Fa-f-]*", mark) else "?", (s.get("data") or {}).get("private.asc", ""), sep="|")' "$MARK"
+}
 key_fpr() { gpg --batch --show-keys --with-colons 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }   # of a key on stdin
 FPR=$(gpg --list-keys --with-colons "$NAME" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}' || true)   # none yet: gpg fails, that is fine here
 # gpg fails for "no such key" as well as for a broken keyring or agent: only a gpg that works can say there is none
@@ -58,7 +63,8 @@ put_back() {   # what was there before may still have worked; said only if it is
   now=$(in_secret) || { t "  Secret not readable, the previous content was NOT put back" >&2; return 0; }
   IFS='|' read -r version mark now <<< "$now"
   [ "$now" != "$DATA" ] || { t "  The secret is unchanged" >&2; return 0; }
-  [ "$mark" = "$ME" ] ||      # also if it is the same key: then another run repaired it
+  # both have to be ours: the same key with another mark was repaired by another run, another key with our mark by hand
+  [ "$mark" = "$ME" ] && [ "$now" = "$(printf '%s\n' "$CLIP" | base64 | tr -d '\n')" ] ||
     { t "  Somebody else changed the secret meanwhile, it stays that way" >&2; return 0; }
   if printf '%s' "$DATA" | base64 -d | store "$version" &&
      now=$(in_secret) && [ "${now##*|}" = "$DATA" ] && restart; then
@@ -68,10 +74,11 @@ put_back() {   # what was there before may still have worked; said only if it is
 
 if [ -z "$FPR" ] && [ -z "$IN_CLUSTER" ]; then          # fresh setup: make the key, never in the real keyring
   T=$(mktemp -d); chmod 700 "$T"; trap 'gpgconf --homedir "$T" --kill gpg-agent 2>/dev/null; rm -rf "$T"' EXIT
-  # RSA: readable by every GnuPG 2.x, whatever version the repo server ships
-  GNUPGHOME=$T gpg --batch --passphrase '' --quick-gen-key "$NAME" rsa3072 default never 2>/dev/null
+  # Curve 25519 (GnuPG 2.1+): the private part has about 900 characters. RSA has 5100, the notes of a password manager
+  # may cut that off without a word (4096), and then the cluster holds the only copy
+  GNUPGHOME=$T gpg --batch --passphrase '' --quick-gen-key "$NAME" ed25519 default never 2>/dev/null
   GNUPGHOME=$T gpg --batch --passphrase '' --quick-add-key \
-    "$(GNUPGHOME=$T gpg --list-keys --with-colons "$NAME" | awk -F: '/^fpr/{print $10; exit}')" rsa3072 encr never 2>/dev/null
+    "$(GNUPGHOME=$T gpg --list-keys --with-colons "$NAME" | awk -F: '/^fpr/{print $10; exit}')" cv25519 encr never 2>/dev/null
   GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | store
   GNUPGHOME=$T gpg --batch --armor --export "$NAME" | gpg --batch --import 2>/dev/null
   GNUPGHOME=$T gpg --batch --armor --export-secret-keys "$NAME" | pbcopy

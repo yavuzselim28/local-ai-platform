@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib
 import os
 import sys
 
@@ -58,6 +59,10 @@ def is_due(cal: dict, last: float | None, now: datetime) -> tuple[bool, datetime
     from status import prev_run
     slot = prev_run(cal, now)
     return (last is None or datetime.fromtimestamp(last) < slot - AUTO_LEAD), slot
+
+
+# everything the agents of a patch run import only when they need it (ops/test_ops.py compares)
+LATE = ("agents.release", "agents.rotate", "ai_remote", "gateway.config", "gateway.watchdog", "settings", "status")
 
 
 def wait_for_cluster(seconds: int = 300) -> None:
@@ -183,6 +188,8 @@ def main() -> int:
             wait_for_cluster()
         if a.command == "patch":
             channel = update_channel()
+            for name in LATE:      # a release run exchanges the files under this process: do not mix old and new modules
+                importlib.import_module(name)
             results = [PatchAgent(mode, dry_run=a.dry_run, channel=channel, retry_failed=not a.auto).run(),
                        run_health(with_updates=channel == "latest")]   # state after the updates
             name = "patch" + ("-dryrun" if a.dry_run else "")

@@ -299,6 +299,7 @@ class _Undo:
 
     def __init__(self) -> None:
         self.steps: list[tuple[str, list[str], Callable[[], bool]]] = []
+        self.undone: list[str] = []
 
     def add(self, what: str, cmd: list[str], others: Callable[[], bool] = lambda: False) -> None:
         self.steps.append((what, cmd, others))
@@ -311,12 +312,15 @@ class _Undo:
                     time.sleep(5)
                 try:
                     if others():
+                        if attempt:      # an earlier try may have worked although it reported an error
+                            self.undone.append(what)
                         break
                 except RuntimeError as e:     # not readable: do not guess
                     out = str(e)
                     continue
                 rc, out = run(cmd, timeout=60)
                 if rc == 0:
+                    self.undone.append(what)
                     break
             else:
                 failed.append(f"{what}: {out[-150:]}")
@@ -390,21 +394,21 @@ def _pause(me: str, undo: _Undo) -> str:
     out = ""
     for _ in range(PAUSE_TRIES):
         paused, owner, seen = _application()
+        if (paused, owner) == ("true", me):     # "modified", but by our own first try, whose answer got lost
+            return ""
+        undo.steps = [s for s in undo.steps if s[0] != PAUSED]       # that attempt was refused
         if paused == "true" and owner:
             return BUSY
-        unpause = (PAUSED, _patch("argocd", "application", ("test", _note(OWNER), me), ("remove", _note(OWNER)),
-                                  ("replace", _note(SKIP), paused) if paused else ("remove", _note(SKIP))),
-                   lambda: _application()[:2] != ("true", me))
+        # Noted before the attempt: a timeout can hide that it was applied. Without our mark there is nothing to take back
+        undo.add(PAUSED, _patch("argocd", "application", ("test", _note(OWNER), me), ("remove", _note(OWNER)),
+                                ("replace", _note(SKIP), paused) if paused else ("remove", _note(SKIP))),
+                 lambda: _application()[:2] != ("true", me))
         rc, out = run(["kubectl", "-n", "argocd", "annotate", "application", WEBUI_APP, "--overwrite",
                        f"--resource-version={seen}", f"{OWNER}={me}", f"{SKIP}=true"], timeout=20)
         if rc == 0:
-            undo.add(*unpause)
             return ""
-        with contextlib.suppress(RuntimeError):      # a timeout can hide that it was applied after all
-            if _application()[:2] == ("true", me):
-                undo.add(*unpause)
-                break
         if "has been modified" not in out:
+            time.sleep(5)      # it may still be on its way: looking too early would find nothing to take back
             break
     return tr("ArgoCD not paused: {out}", out=out[-150:])
 
@@ -477,7 +481,7 @@ def restore(path: Path, version: str = "") -> tuple[bool, str]:
         swapped, detail = _exchange(path, image, undo, version)
     finally:
         failed = undo.run()
-        if any(step[0] == PAUSED for step in undo.steps):
+        if PAUSED in undo.undone:
             argo_refresh(WEBUI_APP)
     if failed:   # e.g. ArgoCD still paused: nobody would notice later, so this is not a clean rollback
         return False, (tr("{name} {state}, but cleaning up failed: {failed}", name=path.name, state=tr("is restored") if swapped else tr("is NOT restored ({detail})", detail=detail), failed='; '.join(failed)))

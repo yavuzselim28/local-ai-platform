@@ -80,6 +80,35 @@ class TestConfirm(unittest.TestCase):
                     self.assertEqual(memory_cli.choose(rows), chosen)
 
 
+class TestDelete(unittest.TestCase):
+    """Private memories: "deleted" is said only about what the service confirmed."""
+    def test_only_confirmed_deletions_count(self):
+        ids = [str(n) for n in range(600)]
+        for answers, ok, said in (([{"deleted": 500, "errors": 0}, {"deleted": 100}], True, ["✓ 600 "]),
+                                  ([{"deleted": 497, "errors": 3}, {"deleted": 100}], False, ["✓ 597 ", "3 konnten NICHT"]),
+                                  ([{"error": "no palace"}, {"error": "no palace"}], False, ["600 konnten NICHT"]),
+                                  ([{"deleted": 500}, {"deleted": 100, "revisions_error": "x"}], False, ["✓ 600 ", "Frühere Fassungen"])):
+            with self.subTest(answers), mock.patch.object(memory_cli, "call", side_effect=answers), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(memory_cli.delete(ids), ok)
+                for part in said:
+                    self.assertIn(part, out.getvalue())
+                self.assertEqual("✓" in out.getvalue(), "✓" in said[0])
+
+    def test_command(self):
+        """--yes or a confirmed question deletes, "no" does not; what is left over is an error for scripts too."""
+        for yes, answer, deleted, calls, code in ((True, None, 2, 1, 0), (True, None, 1, 1, 1), (False, True, 2, 1, 0),
+                                                  (False, True, 1, 1, 1), (False, False, 2, 0, 0)):
+            with self.subTest(yes=yes, answer=answer, deleted=deleted), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.multiple(memory_cli, resolve=lambda ids: ids, confirm=lambda *a, answer=answer, **k: answer), \
+                    mock.patch.object(memory_cli, "call", return_value={"deleted": deleted}) as call:
+                got = 0
+                try:
+                    memory_cli.cmd_delete(mock.Mock(ids=["a", "b"], yes=yes))
+                except SystemExit as e:
+                    got = e.code
+                self.assertEqual((call.call_count, got), (calls, code))
+
+
 class TestPurge(unittest.TestCase):
     """The old state is deleted only if every memory of every user is there again, unchanged; the service is off until then."""
     def setUp(self):

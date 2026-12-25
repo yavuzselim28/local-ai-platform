@@ -135,12 +135,20 @@ def confirm(question: str, full: bool = False) -> bool:
         return False
 
 
-def delete(ids: list[str]) -> None:
+def delete(ids: list[str]) -> bool:
+    """Only what the service confirms counts as deleted; False if anything is left."""
+    done, revisions = 0, True
     for start in range(0, len(ids), 500):
         res = call("mempalace_delete_drawers", drawer_ids=ids[start:start + 500])
-        if res.get("errors"):
-            print(tr("{yellow}{errors} could not be deleted{reset}", yellow=YELLOW, errors=res['errors'], reset=RESET))
-    print(tr("✓ {count} memories deleted", count=len(ids)))
+        done += res.get("deleted") or 0
+        revisions = revisions and not res.get("revisions_error")
+    if done:
+        print(tr("✓ {count} memories deleted", count=done))
+    if done < len(ids):
+        print(tr("{red}{count} could NOT be deleted, they are still there{reset}", red=RED, count=len(ids) - done, reset=RESET))
+    if not revisions:
+        print(tr("{red}Earlier versions of deleted memories could not be removed{reset}", red=RED, reset=RESET))
+    return done == len(ids) and revisions
 
 
 # ── Commands ─────────────────────────────────────────────────
@@ -179,8 +187,8 @@ def cmd_show(a):
 
 def cmd_delete(a):
     ids = resolve(a.ids)
-    if a.yes or confirm(tr("Delete {count} memories for good?", count=len(ids))):
-        delete(ids)
+    if (a.yes or confirm(tr("Delete {count} memories for good?", count=len(ids)))) and not delete(ids):
+        sys.exit(1)
 
 
 def cmd_forget(a):
@@ -191,10 +199,10 @@ def cmd_forget(a):
     print(tr("{count} matching memories:", count=len(rows)))
     print_rows(rows, "text", numbered=True)
     picked = choose(rows)
-    if picked:
-        delete([r["drawer_id"] for r in picked])
-    else:
-        print(tr("Nothing deleted."))
+    if not picked:
+        return print(tr("Nothing deleted."))
+    if not delete([r["drawer_id"] for r in picked]):
+        sys.exit(1)
 
 
 # ── Stop/start the service (for purge) ────────────────────────
@@ -325,9 +333,11 @@ def cmd_clear(a):
     with tarfile.open(backup, "w:gz") as tar:   # service keeps running: copy for emergencies, not for rollback
         tar.add(Path.home() / ".mempalace", arcname=".mempalace", filter=lambda t: None if "/locks" in t.name else t)
     print(f"Backup: {backup}")
-    delete([d["drawer_id"] for d in rows])
+    complete = delete([d["drawer_id"] for d in rows])
     print(tr("{dim}Remains stay in the database file and in the backup until you run 'ai memory purge'.{reset}",
              dim=DIM, reset=RESET))
+    if not complete:
+        sys.exit(1)
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -599,7 +599,6 @@
   "Number not in the list — nothing deleted": "Nummer außerhalb der Liste — nichts gelöscht",
   "not found": "nicht gefunden",
   "not unique": "nicht eindeutig",
-  "{yellow}{errors} could not be deleted{reset}": "{yellow}{errors} konnten nicht gelöscht werden{reset}",
   "✓ {count} memories deleted": "✓ {count} Erinnerung(en) gelöscht",
   "{bold}Memory{reset}: {count} memories ({rooms}), {size:.1f} MB on disk": "{bold}Gedächtnis{reset}: {count} Erinnerungen ({rooms}), {size:.1f} MB auf der Platte",
   "\n{bold}Latest{reset}:": "\n{bold}Neueste{reset}:",
@@ -808,5 +807,7 @@
   "updated: {names}": "aktualisiert: {names}",
   "answers": "antwortet",
   "daily model": "Daily-Modell",
-  "keyword search": "Stichwortsuche"
+  "keyword search": "Stichwortsuche",
+  "{red}{count} could NOT be deleted, they are still there{reset}": "{red}{count} konnten NICHT gelöscht werden, sie sind noch da{reset}",
+  "{red}Earlier versions of deleted memories could not be removed{reset}": "{red}Frühere Fassungen gelöschter Erinnerungen ließen sich nicht entfernen{reset}"
 }

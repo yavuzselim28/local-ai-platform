@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -1740,6 +1740,34 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
                     self.assertEqual(seen, [False])
                     self.assertEqual((self.cluster.replicas, self.cluster.pause), (1, pause))
 
+    def test_pause_that_nobody_could_confirm_is_taken_back(self):
+        """Applied, answer lost, and the API server does not answer for a while: ArgoCD must not stay paused unnoticed."""
+        def outage(c):
+            c.fail = {"get application": 1}
+        self.db.time.sleep = lambda s: self.cluster.fail.clear()        # back before the second try
+        ok, why = self.restore(hidden=(f"{SKIP}=true",), on={f"{SKIP}=true": outage})
+        self.assertEqual((ok, self.cluster.notes, self.cluster.replicas), (False, {"other": "x"}, 1))
+        self.db.time.sleep = lambda s: None                             # stays away: at least the report says so
+        ok, why = self.restore(hidden=(f"{SKIP}=true",), on={f"{SKIP}=true": outage})
+        self.assertFalse(ok)
+        self.assertIn("ArgoCD weiterhin pausiert", why)
+
+    def test_own_pause_is_recognized_when_its_answer_was_a_conflict(self):
+        """kubectl repeats a request whose answer got lost; the second one then conflicts with the first."""
+        cluster = self.cluster = self.db.run = FakeCluster()
+        inner, first = cluster.apply, [True]
+
+        def twice(cmd, line):
+            out = inner(cmd, line)
+            if f"{SKIP}=true" in line and first:
+                first.clear()
+                cluster.refused = 1
+                return "the object has been modified; please apply your changes to the latest version"
+            return out
+        cluster.apply = twice
+        self.assertTrue(self.db.restore(self.path)[0])
+        self.assertEqual((cluster.notes, cluster.replicas), ({"other": "x"}, 1))
+
     def test_only_one_of_two_restores_gets_the_pause(self):
         """Both have seen an idle cluster; the other one writes its pause first."""
         def other(c):
@@ -1817,7 +1845,7 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
         events, age = [failed_pull], [5]
 
         def pods(*states):
-            born = (datetime.now(UTC) - timedelta(minutes=age[0])).strftime("%Y-%m-%dT%H:%M:%SZ")
+            born = (datetime.now(timezone.utc) - timedelta(minutes=age[0])).strftime("%Y-%m-%dT%H:%M:%SZ")
             sets = [{"metadata": {"creationTimestamp": born}, "spec": {"template": {"spec": {"containers": [
                 {"name": "open-webui", "image": "x/open-webui:v0.14.3"}]}}}}]
             items = [{"spec": {"containers": [{"name": "sidecar", "image": "x/proxy:1"}, {"name": "open-webui", "image": f"x/open-webui:{tag}"}]},
@@ -2320,6 +2348,25 @@ class TestWatch(unittest.TestCase):
                  if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
         self.assertEqual(names - {"__future__", "json", "plistlib", "subprocess", "sys", "dataclasses", "datetime", "pathlib", "i18n"}, set())
         ast.parse((lib.OPS_DIR.parent / "scripts/i18n.py").read_text(), feature_version=(3, 9))
+
+
+class TestLateImports(unittest.TestCase):
+    def test_all_are_loaded_before_a_release_run_exchanges_the_files(self):
+        import ast
+        import ops
+        own = {p.stem for d in ("scripts", "ops") for p in (lib.OPS_DIR.parent / d).glob("*.py")} | {"gateway", "agents"}
+        late = set()
+        for name in ("health", "patch", "release", "rotate", "scout", "reporter", "webui_db"):
+            for f in ast.walk(ast.parse((lib.OPS_DIR / f"agents/{name}.py").read_text())):
+                for n in ast.walk(f) if isinstance(f, ast.FunctionDef) else ():
+                    if isinstance(n, ast.ImportFrom) and n.module.split(".")[0] in own:
+                        late |= {f"{n.module}.{a.name}" for a in n.names} if n.module in ("gateway", "agents") else {n.module}
+                    elif isinstance(n, ast.Import):
+                        late |= {a.name for a in n.names if a.name.split(".")[0] in own}
+        self.assertTrue(late)
+        self.assertEqual(late - set(ops.LATE), set())
+        for name in ops.LATE:
+            __import__(name)
 
 
 class TestHostLock(unittest.TestCase):
