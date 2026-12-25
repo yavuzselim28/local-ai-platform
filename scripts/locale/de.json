@@ -999,7 +999,6 @@
   "read a meeting by number": "Besprechung anhand ihrer Nummer lesen",
   "[NUMBER]": "[NUMMER]",
   "post a local message": "lokale Nachricht schreiben",
-  "MESSAGE": "NACHRICHT",
   "record a decision without granting release approval": "Entscheidung ohne Release-Freigabe festhalten",
   "close a topic and prevent further replies": "Thema schließen und weitere Antworten verhindern",
   "start Claude Code with the room tools": "Claude Code mit den Raumwerkzeugen starten",
@@ -1030,5 +1029,8 @@
   "Open topic": "Thema eröffnen",
   "No answer. Check above whether it arrived. The text is still here.": "Keine Antwort. Sieh oben nach, ob es angekommen ist. Der Text ist noch da.",
   "Close #{n}": "#{n} schließen",
-  "more: ai meeting history {n}": "weiter: ai meeting history {n}"
+  "more: ai meeting history {n}": "weiter: ai meeting history {n}",
+  "This may be another room. Check the text before you send it.": "Das ist vielleicht ein anderer Raum. Prüfe den Text, bevor du ihn sendest.",
+  "Message, end with Ctrl-D:": "Nachricht, Ende mit Ctrl-D:",
+  "[MESSAGE]": "[NACHRICHT]"
 }

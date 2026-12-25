@@ -1,5 +1,6 @@
 """Offline checks for the project room. No live model calls or project messages."""
 import concurrent.futures
+import io
 import json
 import os
 import subprocess
@@ -70,6 +71,15 @@ class TestMeeting(unittest.TestCase):
         self.assertEqual(view["topics"], [1, 2])
         self.assertEqual(view["id"], first)
         self.assertEqual([m["text"] for m in view["messages"]], ["one again"])
+
+    def test_private_text_comes_from_standard_input(self):
+        with patch("meeting.database", return_value=self.room.path), patch("builtins.print"):
+            for args, text in ((["start"], "one"), (["send"], "two\nlines"), (["decide"], "three")):
+                with patch("sys.stdin", io.StringIO(text)):
+                    meeting.main(args)
+            with patch("sys.stdin", io.StringIO("")), self.assertRaises(ValueError):
+                meeting.main(["send"])
+        self.assertEqual([(m["kind"], m["text"]) for m in self.room.read()["messages"]], [("topic", "one"), ("message", "two\nlines"), ("decision", "three")])
 
     def test_what_can_be_written(self):
         topic = self.room.start("hello")

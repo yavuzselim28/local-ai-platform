@@ -12,6 +12,9 @@ ai meeting stop
 ai meeting history 1
 ```
 
+Other accounts of the Mac can see the arguments of running commands. For something private leave the text out:
+`ai meeting send` then asks for it (end with Ctrl-D), or takes it from a pipe. The dashboard is just as private.
+
 Several topics may stay open. With more than one open, specify the destination
 for writes, for example `ai meeting send --topic 2 "Ready for review"`,
 `ai meeting decide --topic 2 "Keep the current limits"` or `ai meeting stop --topic 2`.

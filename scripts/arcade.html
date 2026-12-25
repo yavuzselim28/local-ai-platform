@@ -90,7 +90,7 @@ const $=id=>document.getElementById(id);
 const texts={};     // filled in by the server
 function takeToken(){if(location.hash.length>1&&location.protocol!=='file:'){sessionStorage.setItem('token',location.hash.slice(1));history.replaceState(null,'',location.pathname)}}
 takeToken();
-addEventListener('hashchange',takeToken);      // the address of a new start, pasted into a tab that is open
+addEventListener('hashchange',()=>{takeToken();otherRoom()});      // the address of a new start, pasted into a tab that is open
 const T=(s,v={})=>(texts[s]||s).replace(/\{(\w+)\}/g,(m,k)=>v[k]??m);
 document.querySelectorAll('[data-t]').forEach(e=>e.textContent=T(e.textContent));
 const agents=[
@@ -274,18 +274,24 @@ function render(data){
 }
 const people={user:T('You'),claude:'Claude',codex:'Codex'};
 const kinds={topic:T('Topic'),proposal:T('Proposal'),review:T('Review'),decision:T('Decision')};
-let topic=0,sending=false;
+let topic=0,sending=false,writes=0;      // writes: an answer that was asked for before one is out of date
+function otherRoom(){      // maybe of another clone, where the numbers mean something else
+ writes++;topic=0;$('room').replaceChildren();$('roomState').textContent='';$('send').textContent=T('Open topic');$('newTopic').hidden=$('closeTopic').hidden=true;
+ if($('draft').value)$('roomError').textContent=T('This may be another room. Check the text before you send it.');
+}
 $('draft').placeholder=T('Message to Claude and Codex');
 $('draft').setAttribute('aria-label',$('draft').placeholder);
 async function write(action){
  if(sending||demo)return;
  sending=true;$('roomError').textContent='';
- const text=$('draft').value;
+ const text=$('draft').value,mine=++writes;
  try{
   const res=await fetch('/meeting',{method:'POST',headers:{'X-Arcade-Token':sessionStorage.getItem('token')||'','Content-Type':'application/json'},
    body:JSON.stringify({action,topic,text}),signal:AbortSignal.timeout(7000)});
   if(res.status!==200&&res.status!==409)throw Error();
   const reply=await res.json();
+  if(mine!==writes){sending=false;return}
+  writes++;
   if(reply.error)$('roomError').textContent=reply.error;
   else{if(action!=='stop'&&$('draft').value===text)$('draft').value='';renderRoom(reply.meeting)}      // typed on meanwhile: stays
  }catch{$('roomError').textContent=T('No answer. Check above whether it arrived. The text is still here.')}
@@ -328,6 +334,7 @@ reducedMotion.addEventListener('change',()=>{
 });
 async function tick(){
  let data,msg;
+ const asked=writes;
  if(demo){
   const n=Math.floor((Date.now()-epoch)/5000);
   data={activity:{active:[{eval:1},{report:1},{ocr:1},{review:1},{chat:1}][n%5],recent:[]},
@@ -347,7 +354,7 @@ async function tick(){
  }
  $('notice').textContent=msg;
  render(data);
- renderRoom(data.meeting);
+ if(asked===writes)renderRoom(data.meeting);
  setTimeout(tick,demo?5000:2500);
 }
 function updateClock(){ $('clock').textContent=clock(Date.now()) }

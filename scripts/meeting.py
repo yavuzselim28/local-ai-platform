@@ -116,16 +116,25 @@ def launch(agent):
 def build_parser():
     parser = argparse.ArgumentParser(prog="ai meeting")
     commands = parser.add_subparsers(dest="command")
-    commands.add_parser("start").add_argument("text", nargs="?", default="mac-setup")
+    commands.add_parser("start").add_argument("text", nargs="?")
     for action in ("send", "decide", "stop"):
         sub = commands.add_parser(action)
         sub.add_argument("--topic", type=int, help=tr("topic number (required if several are open)"))
         if action != "stop":
-            sub.add_argument("text")
+            sub.add_argument("text", nargs="?")
     for action in ("status", *AGENTS):
         commands.add_parser(action)
     commands.add_parser("history").add_argument("topic", type=int, nargs="?")
     return parser
+
+
+def text_of(given):
+    """Without a text on the command line it comes from standard input: every account of this Mac can see the arguments of a process."""
+    if given is not None:
+        return given
+    if sys.stdin.isatty():
+        print(tr("Message, end with Ctrl-D:"), file=sys.stderr)
+    return sys.stdin.read()
 
 
 def main(argv=None):
@@ -134,7 +143,7 @@ def main(argv=None):
         return launch(a.command)
     room = Room(database())
     if a.command == "start":
-        print(tr("Meeting #{topic} opened.", topic=room.start(a.text)))
+        print(tr("Meeting #{topic} opened.", topic=room.start(text_of(a.text))))
         return
     view = room.read(getattr(a, "topic", None))
     if a.command in ("stop", "send", "decide") and a.topic is None and len(view["topics"]) > 1:
@@ -144,7 +153,7 @@ def main(argv=None):
         room.stop(topic)
         print(tr("Meeting closed."))
     elif a.command in ("send", "decide"):
-        print("#" + str(room.post(topic, a.text, kind="decision" if a.command == "decide" else "message")))
+        print("#" + str(room.post(topic, text_of(a.text), kind="decision" if a.command == "decide" else "message")))
     elif not topic:
         print(tr("No meeting found."))
     else:
