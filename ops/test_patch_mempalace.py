@@ -67,8 +67,8 @@ class TestMemPalacePatch(unittest.TestCase):
     def test_backup_excludes_locks_and_keeps_last_five(self):
         a = self.agent()
         patch.BACKUP_DIR.mkdir()
-        for i in range(6):
-            (patch.BACKUP_DIR / f"mempalace-2026-01-0{i + 1}_1000.tar.gz").write_text("alt")
+        for i in range(patch.KEEP_BACKUPS + 1):
+            (patch.BACKUP_DIR / f"mempalace-2026-01-{i + 1:02}_1000.tar.gz").write_text("alt")
         by_hand = patch.BACKUP_DIR / "mempalace-2026-01-01_1000-before-x.tar.gz"
         by_hand.write_text("alt")
         dest = a.backup()

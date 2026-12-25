@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+import contextlib
 import json
 import os
 import re
@@ -188,9 +189,25 @@ def automatic_backups(folder: Path, prefix: str, suffix: str) -> list[Path]:
 
 
 def prune_backups(folder: Path, prefix: str, suffix: str, keep: int) -> None:
-    """Keep the last `keep` automatic backups."""
+    """Keep the last `keep` automatic backups, and the last one that was proven to work (agents/recovery.py)."""
+    proven = load_state("recovery").get("good", {}).get(prefix)
     for old in automatic_backups(folder, prefix, suffix)[:-keep]:
-        old.unlink()
+        if old.name != proven:
+            old.unlink()
+
+
+@contextlib.contextmanager
+def private_file(dest: Path):
+    """A new file for the block, only for the owner. It gets its name only once the block is through: an interrupted backup
+    must not look like one."""
+    part = dest.with_name(f".{dest.name}.part")
+    try:
+        part.unlink(missing_ok=True)
+        part.touch(0o600)
+        yield part
+        os.replace(part, dest)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 # ── GitOps: GitHub → ArgoCD → Cluster ────────────────────────

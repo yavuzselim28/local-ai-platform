@@ -104,7 +104,10 @@ class TestTrials(RecoveryCase):
         self.assertFalse(self.trial("webui", "never asked"))                    # no backup at all: again tomorrow
         self.database()
         self.assertTrue(self.trial("webui", "fine"))
-        self.assertTrue(self.trial("webui", ValueError("damaged")))
+        self.assertEqual(self.state["good"], {"webui": "webui-2026-12-20_093000.db"})
+        self.database("webui-2026-12-21_093000.db")
+        self.assertFalse(self.trial("webui", ValueError("damaged")))            # again tomorrow
+        self.assertEqual(self.state["good"], {"webui": "webui-2026-12-20_093000.db"})
         self.assertFalse(self.trial("webui", rec.CannotTry("no Docker")))
         self.assertFalse(self.trial("webui", OSError("disk full")))
         self.assertEqual([level for _, level in self.checks()], [lib.FAIL, lib.OK, lib.FAIL, lib.WARN, lib.WARN])

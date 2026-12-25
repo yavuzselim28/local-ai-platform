@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import testing  # noqa: F401  (first: language, state folder)
+import lib
 
 
 class FakeCluster:
@@ -688,8 +689,28 @@ class TestWebuiDb(unittest.TestCase):
             self.copy_ok = False
             self.assertIsNone(self.db.backup())            # a partial copy must not push out a good backup
             self.assertEqual(set((self.data / "b").iterdir()), set(made))
+
+            def interrupted(cmd, **k):
+                if cmd[1] == "cp":
+                    part = Path(cmd[-1])
+                    self.assertEqual(part.stat().st_mode & 0o777, 0o600)       # private while it is written
+                    self.assertEqual(lib.automatic_backups(part.parent, "webui", ".db"), sorted(made, key=made.index))
+                    raise KeyboardInterrupt
+                return fake(cmd, **k)
+            self.db.run = interrupted
+            with self.assertRaises(KeyboardInterrupt):
+                self.db.backup()
+            self.assertEqual(set((self.data / "b").iterdir()), set(made))
         finally:
             self.db.run, self.db.BACKUP_DIR = saved
+
+    def test_the_last_proven_backup_stays(self):
+        names = [f"webui-2026-12-{d:02}_0930.db" for d in range(1, 8)]
+        for n in names:
+            (self.data / n).touch()
+        with mock.patch.object(self.db, "KEEP", 2), mock.patch.object(lib, "load_state", return_value={"good": {"webui": names[2]}}):
+            self.db.prune(self.data)
+        self.assertEqual(sorted(p.name for p in self.data.iterdir()), [names[2], *names[-2:]])
 
     def test_prune_orders_old_and_new_names(self):
         names = ["webui-2026-12-24_0930.db", "webui-2026-12-24_093005.db", "webui-2026-12-24_093005-2.db",

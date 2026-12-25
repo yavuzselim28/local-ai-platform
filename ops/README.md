@@ -163,5 +163,5 @@ repo; ingress-nginx 1.12.8 → 1.15.1 via `ai ops approve`.
 ArgoCD 3.3.8 → 3.3.19, ingress-nginx 1.12.0 → 1.12.8; run under launchd.
 
 Logs: `~/Library/Logs/ops-daily*.log`, `ops-watch.log`. Backups: `~/Backups/webui-*.db`,
-`~/Backups/mempalace-*.tar.gz` (last 14 and 5; files with a name added by hand, `webui-…-before-x.db`, are never deleted). State: `ops/state/` (restart counters, scout cache, approvals
+`~/Backups/mempalace-*.tar.gz` (last 14 each, and the last one proven to work; files with a name added by hand, `webui-…-before-x.db`, are never deleted). State: `ops/state/` (restart counters, scout cache, approvals
 `pending.json`, change log `changes.jsonl`, lock). Reports and state are not in git.

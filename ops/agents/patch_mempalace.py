@@ -11,9 +11,9 @@ from pathlib import Path
 from agents.patch_base import Component, pipx_install
 from i18n import tr
 from lib import (BACKUP_DIR, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
-                 http_json, http_status, load_state, log_change, new_backup, prune_backups, run, save_state, version_kind)
+                 http_json, http_status, load_state, log_change, new_backup, private_file, prune_backups, run, save_state, version_kind)
 
-KEEP_BACKUPS = 5
+KEEP_BACKUPS = 14              # one per day, clearly longer than the week between two trials (agents/recovery.py)
 LAUNCHD_UNKNOWN = 113          # exit code of "launchctl print" for a service that is not loaded
 
 
@@ -51,11 +51,9 @@ class MemPalace(Component):
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         dest = new_backup(BACKUP_DIR, "mempalace", ".tar.gz")
         try:
-            dest.touch(0o600)           # only for the owner, also while it is written
-            with tarfile.open(dest, "w:gz") as tar:
+            with private_file(dest) as part, tarfile.open(part, "w:gz") as tar:
                 tar.add(MEMPALACE_HOME, arcname=".mempalace", filter=lambda t: None if "/locks" in t.name else t)
         except OSError:
-            dest.unlink(missing_ok=True)
             return None
         prune_backups(BACKUP_DIR, "mempalace", ".tar.gz", KEEP_BACKUPS)
         return dest

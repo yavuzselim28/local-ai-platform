@@ -168,7 +168,7 @@ class Recovery(Component):
         if time.time() - load_state("recovery").get("trial", 0) > TRIAL_EVERY:
             self.act(tr("try out the newest backups with a copy"))
             if not self.dry_run and self.trials():
-                save_state("recovery", {"trial": time.time()})
+                save_state("recovery", {**load_state("recovery"), "trial": time.time()})
 
     def backup(self) -> None:
         """Without an update there would be no backup of the chats for weeks."""
@@ -185,7 +185,7 @@ class Recovery(Component):
         self.r.add("Open WebUI", "Backup", OK if new else FAIL, new.name if new else tr("backup failed. Newest one: {name}", name=last.name if last else "–"))
 
     def trials(self) -> bool:
-        """True if all of them took place, whatever came out."""
+        """True if all backups work. Otherwise the next daily run tries again. The last one that works is never pruned."""
         complete = True
         for kind, suffix, label, trial in TRIALS:
             if kind == "mempalace" and not (ENVIRONMENT.host and MEMPALACE_PY.exists()):
@@ -198,7 +198,10 @@ class Recovery(Component):
             try:
                 with tempfile.TemporaryDirectory(prefix="ai-recovery-", ignore_cleanup_errors=True) as d:
                     self.r.add(label, tr("Backup trial"), OK, f"{source.name}: {trial(source, Path(d))}")
+                state = load_state("recovery")
+                save_state("recovery", {**state, "good": {**state.get("good", {}), kind: source.name}})
             except ValueError as e:
+                complete = False
                 self.r.add(label, tr("Backup trial"), FAIL, f"{source.name}: {e}")
             except (CannotTry, OSError, subprocess.SubprocessError) as e:
                 complete = False

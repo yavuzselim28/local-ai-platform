@@ -20,7 +20,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from lib import BACKUP_DIR, WEBUI_APP, WEBUI_NS, argo_refresh, new_backup, prune_backups, run
+from lib import BACKUP_DIR, WEBUI_APP, WEBUI_NS, argo_refresh, new_backup, private_file, prune_backups, run
 from i18n import tr  # noqa: E402
 
 KEEP = 14           # one per day (agents/recovery.py) and those before updates
@@ -185,15 +185,17 @@ def backup() -> Path | None:
         return None
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     dest = new_backup(BACKUP_DIR, "webui", ".db")
-    dest.touch(0o600)                   # accounts and chats: only for the owner, also while it is written
-    rc, _ = run(["kubectl", "exec", "-n", WEBUI_NS, pod, "--", "python3", "-c", BACKUP_PY], timeout=120)
-    if rc == 0:
-        rc, _ = run(["kubectl", "cp", f"{WEBUI_NS}/{pod}:/tmp/webui-backup.db", str(dest)], timeout=120)
-        run(["kubectl", "exec", "-n", WEBUI_NS, pod, "--", "rm", "-f", "/tmp/webui-backup.db"], timeout=20)
-    if rc != 0 or not intact(dest):
-        dest.unlink(missing_ok=True)    # a partial file would count as one of the KEEP backups and push out a good one
+    try:
+        with private_file(dest) as part:
+            rc, _ = run(["kubectl", "exec", "-n", WEBUI_NS, pod, "--", "python3", "-c", BACKUP_PY], timeout=120)
+            if rc == 0:
+                rc, _ = run(["kubectl", "cp", f"{WEBUI_NS}/{pod}:/tmp/webui-backup.db", str(part)], timeout=120)
+                run(["kubectl", "exec", "-n", WEBUI_NS, pod, "--", "rm", "-f", "/tmp/webui-backup.db"], timeout=20)
+            if rc != 0 or not intact(part):
+                raise OSError("no intact copy")     # a partial one would push out a good one
+            part.chmod(0o600)
+    except OSError:
         return None
-    dest.chmod(0o600)
     prune(BACKUP_DIR)
     return dest
 
