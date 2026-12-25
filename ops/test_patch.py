@@ -65,12 +65,12 @@ class TestPatchModes(unittest.TestCase):
             a.mlxlm.update()
         self.assertEqual((log, a.r.level), (["failed"], lib.FAIL))
 
-    def mlx_update(self, evaluate, stack=lambda *a: contextlib.nullcontext(True)):
+    def mlx_update(self, evaluate, stack=lambda *a: contextlib.nullcontext(True), status=lambda url: None):
         """(installed versions, [(name, level)] of the report) of an update that passes the live test."""
         installed, a = [], PatchAgent("daily")
         a.pins = {"mlx-lm": "2.0"}
         run = lambda cmd, **kw: (0, "1.0") if cmd[0] != "pipx" else (installed.append(cmd[-1]), (0, ""))[1]  # noqa: E731
-        with mock.patch.multiple(host, run=run, http_status=lambda url: None, log_change=lambda *x, **k: None, ai_stack=stack), \
+        with mock.patch.multiple(host, run=run, http_status=status, log_change=lambda *x, **k: None, ai_stack=stack), \
                 mock.patch.object(a.mlxlm, "_test_ai_stack", lambda: (True, "")), \
                 mock.patch.multiple(host.evaluation, evaluate=evaluate, save=lambda r: None):
             a.mlxlm.update()
@@ -94,6 +94,11 @@ class TestPatchModes(unittest.TestCase):
             yield True
             raise patch_base.StackLeft("still there")
         self.assertEqual(self.mlx_update(lambda: {}, stays), ([], [("Update", lib.WARN)]))
+
+    def test_mlx_lm_waits_if_the_stack_is_started_during_the_evaluation(self):
+        started = []
+        result = self.mlx_update(lambda: started.append(1) or {}, status=lambda url: 200 if started else None)
+        self.assertEqual(result, ([], [("Update", lib.INFO)]))
 
     def test_a_stack_started_for_a_test_leaves_nothing_behind(self):
         """Also if the launcher dies without ending its servers, or does not listen."""

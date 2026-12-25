@@ -1,0 +1,9 @@
+# Vulnerabilities that were looked at and do not apply to Open WebUI (ai ops scan). Each entry needs a reason and the exact version
+# of the package: with the next version it is reported again.
+ignore:
+  - vulnerability: GHSA-f4j7-r4q5-qw2c
+    package: {name: chromadb, version: 1.5.9}
+    reason: "In the HTTP server of ChromaDB. The container only runs Open WebUI itself, CHROMA_HTTP_HOST is not set."
+  - vulnerability: GHSA-36p7-vc44-83pf
+    package: {name: chromadb, version: 1.5.9}
+    reason: "Same HTTP server, not started here."

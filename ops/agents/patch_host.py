@@ -71,6 +71,9 @@ class DockerDesktop(Component):
                    tr("update to {latest} failed (Kubernetes {state}): {out}", latest=latest, state=tr("ready") if self.job.k8s_ready() else tr("NOT ready"), out=out[-150:]))
 
 
+STACK = ("http://localhost:8083/health", "http://127.0.0.1:8081/v1/models")
+
+
 class MlxLm(Component):
     def update(self) -> None:
         rc, current = run([str(PIPX_PY), "-c", "import mlx_lm; print(mlx_lm.__version__)"], timeout=60)
@@ -79,7 +82,7 @@ class MlxLm(Component):
             return self.r.add("mlx-lm", "Version", WARN, tr("version cannot be determined"))
         if not version_kind(current, latest):
             return self.r.add("mlx-lm", "Version", OK, tr("up to date ({current})", current=current))
-        if http_status("http://localhost:8083/health") or http_status("http://127.0.0.1:8081/v1/models"):
+        if any(http_status(url) for url in STACK):
             return self.r.add("mlx-lm", "Update", INFO, tr("{current} → {latest} available, the AI stack is running — will be "
                                                      "installed by the next run without running models",
                                                      current=current, latest=latest))
@@ -91,6 +94,8 @@ class MlxLm(Component):
             before = self._evaluate()
         except StackLeft as e:          # never replace a program that is still running
             return self.r.add("mlx-lm", "Update", WARN, str(e))
+        if any(http_status(url) for url in STACK):      # started by the user during the evaluation
+            return self.r.add("mlx-lm", "Update", INFO, tr("the AI stack was started meanwhile, the update waits for the next run"))
         rc, out = run(pipx_install("mlx-lm", latest), timeout=900)
         ok, detail = rc == 0, out[-200:]
         if ok:

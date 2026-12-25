@@ -36,7 +36,7 @@ COMMANDS = {
                  [NO_AI, QUIET]),
     "scan": (N_("look for known vulnerabilities"),
              N_("Scans the images in the cluster and the AI programs with grype. Warns only about what is exploited or likely to be.\n"
-                "The daily run does this once a week by itself. Accepted ones, with their reason: .grype.yaml"),
+                "The daily run does this once a week by itself. Accepted ones, with their reason: ops/grype"),
              [NO_AI, QUIET]),
     "approve": (N_("review and approve queued major updates"),
                 N_("Minor/major versions where the scout found something relevant wait here for your y/n."),

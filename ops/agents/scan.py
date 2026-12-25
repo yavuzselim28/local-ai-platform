@@ -2,7 +2,8 @@
 
 Hundreds of findings per image are normal, most of them never matter. A warning is only worth it if a vulnerability is known
 to be exploited (CISA KEV) or likely to be (EPSS). What was looked at and does not apply here is written with its reason and
-the exact package version into .grype.yaml: with the next version of the package it is reported again.
+the exact package version into ops/grype/NAME.yaml, only for that image or program: with the next version of the package it
+is reported again.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ EVERY = 6.5 * 86400
 LIKELY = 0.1                    # EPSS: probability of being exploited within 30 days
 SYSTEM = {"kube-system", "local-path-storage"}      # part of Docker Desktop and kind, updated with them
 SCAN_S, SHOWN = 600, 5
+CONFIGS = REPO_DIR / "ops/grype"
 
 
 def images() -> tuple[dict[str, str], list[str]]:
@@ -49,9 +51,10 @@ def programs() -> dict[str, str]:
     return {f"dir:{p}": p.name for name in ("mlx-lm", "mlx-vlm", "mempalace") if (p := PIPX_VENVS / name).is_dir()}
 
 
-def scan(source: str) -> dict:
+def scan(source: str, name: str) -> dict:
     """{"urgent": {id: text}, "total": number of critical and high ones}; ValueError without a result."""
-    rc, out = run(["grype", source, "-q", "-o", "json", "-c", str(REPO_DIR / ".grype.yaml")], timeout=SCAN_S, stderr=False)
+    configs = [CONFIGS / "base.yaml", CONFIGS / f"{name.rsplit('/', 1)[-1]}.yaml"]
+    rc, out = run(["grype", source, "-q", "-o", "json", *(x for c in configs if c.is_file() for x in ("-c", str(c)))], timeout=SCAN_S, stderr=False)
     try:
         matches = json.loads(out)["matches"] if rc == 0 else None
     except (ValueError, KeyError):
@@ -62,14 +65,14 @@ def scan(source: str) -> dict:
     for m in matches:
         v, package = m["vulnerability"], m["artifact"]
         same = [v, *m.get("relatedVulnerabilities", [])]
-        name = next((x["id"] for x in same if x["id"].startswith("CVE-")), v["id"])
+        cve = next((x["id"] for x in same if x["id"].startswith("CVE-")), v["id"])
         if v["severity"] in ("Critical", "High"):
-            total.add(name)
+            total.add(cve)
         exploited = any(x.get("knownExploited") for x in same)
         likely = max((e.get("epss", 0) for x in same for e in x.get("epss") or []), default=0)
         if exploited or likely >= LIKELY and v["severity"] != "Negligible":        # rated by the distribution of the package
             fixed = (v.get("fix") or {}).get("versions") or []
-            urgent[name] = (f"{name} {package['name']} {package['version']} ("
+            urgent[cve] = (f"{cve} {package['name']} {package['version']} ("
                             + (tr("is being exploited") if exploited else tr("{n} % likely to be exploited", n=round(likely * 100)))
                             + ", " + (tr("fixed in {version}", version=fixed[0]) if fixed else tr("no fix")) + ")")
     return {"urgent": urgent, "total": len(total)}
@@ -87,7 +90,7 @@ class Scan(Component):
     def check(self) -> bool:
         """True if everything was scanned."""
         if not shutil.which("grype", path=ENV["PATH"]):
-            self.r.add(tr("Security"), "grype", INFO, tr("not installed (brew install grype)"))
+            self.r.add(tr("Security"), "grype", WARN, tr("not installed (brew install grype)"))
             return False
         complete = True
         if run(["grype", "db", "update", "-q"], timeout=300)[0] != 0:   # without network an older list is still useful
@@ -102,11 +105,11 @@ class Scan(Component):
                 self.r.add(tr("Security"), "Images", WARN, tr("not scanned: {error}", error=", ".join(unknown)))
         except (OSError, ValueError) as e:
             complete = False
-            self.r.add(tr("Security"), "Images", INFO, tr("not scanned: {error}", error=e))
+            self.r.add(tr("Security"), "Images", WARN, tr("not scanned: {error}", error=e))
 
         def one(source):
             try:
-                return scan(source)
+                return scan(source, sources[source])
             except (OSError, ValueError, KeyError, TypeError) as e:
                 return e
         with ThreadPoolExecutor(3) as pool:

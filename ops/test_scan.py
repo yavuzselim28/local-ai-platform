@@ -20,7 +20,7 @@ def match(name, severity="Critical", epss=0.0, exploited=False, fixed=(), relate
 class TestScan(unittest.TestCase):
     def result(self, *matches, rc=0, out=None):
         with mock.patch.object(s, "run", return_value=(rc, out if out is not None else json.dumps({"matches": list(matches)}))):
-            return s.scan("dir:/x")
+            return s.scan("dir:/x", "a/mempalace")
 
     def test_only_what_matters_is_urgent(self):
         r = self.result(match("CVE-1", exploited=True, fixed=["1.1"]), match("CVE-2", epss=.5), match("CVE-3", epss=.01),
@@ -58,7 +58,7 @@ class TestScan(unittest.TestCase):
     def check(self, results, images=None, database=0):
         job = Job(lib.Result(agent="scan"))
         with mock.patch.multiple(s, programs=lambda: {k: k for k in results}, images=images or (lambda: ({}, [])), run=lambda *a, **k: (database, ""),
-                                 scan=mock.Mock(side_effect=lambda source: results[source]() if callable(results[source]) else results[source])), \
+                                 scan=mock.Mock(side_effect=lambda source, name: results[source]() if callable(results[source]) else results[source])), \
                 mock.patch.object(s.shutil, "which", return_value="/x/grype"):
             return s.Scan(job).check(), [(c.name, c.level) for c in job.r.checks]
 
@@ -72,7 +72,7 @@ class TestScan(unittest.TestCase):
         def down():
             raise OSError("Kubernetes does not answer")
         self.assertEqual(self.check({"a": broken}), (False, [("a", lib.WARN)]))
-        self.assertEqual(self.check({"a": clean}, images=down), (False, [("Images", lib.INFO), ("a", lib.OK)]))
+        self.assertEqual(self.check({"a": clean}, images=down), (False, [("Images", lib.WARN), ("a", lib.OK)]))
         self.assertEqual(self.check({"a": clean}, images=lambda: ({}, ["pod/x"])), (False, [("Images", lib.WARN), ("a", lib.OK)]))
         self.assertEqual(self.check({"a": clean}, database=1), (False, [("grype", lib.INFO), ("a", lib.OK)]))
 
@@ -86,10 +86,25 @@ class TestScan(unittest.TestCase):
                 self.assertEqual((check.call_count, save.call_count), (runs, saves))
 
     def test_exceptions_end_with_the_version(self):
-        entries = (Path(s.REPO_DIR) / ".grype.yaml").read_text().split("\ndb:")[0].split("- vulnerability:")[1:]
-        self.assertTrue(entries)
-        for entry in entries:
-            self.assertRegex(entry, r"package: \{name: \S+, version: \S+\}\n +reason: \".{20,}\"")
+        files = [f for f in s.CONFIGS.glob("*.yaml") if f.name != "base.yaml"]
+        self.assertTrue(files)
+        self.assertNotIn("ignore", (s.CONFIGS / "base.yaml").read_text())
+        for f in files:
+            for entry in f.read_text().split("- vulnerability:")[1:]:
+                self.assertRegex(entry, r"package: \{name: \S+, version: \S+\}\n +reason: \".{20,}\"")
+
+    def test_exceptions_only_for_what_was_looked_at(self):
+        for name, files in (("mempalace", ["base.yaml", "mempalace.yaml"]), ("open-webui/open-webui", ["base.yaml", "open-webui.yaml"]),
+                            ("other/chroma-server", ["base.yaml"])):
+            with mock.patch.object(s, "run", return_value=(0, '{"matches": []}')) as run:
+                s.scan("x", name)
+                self.assertEqual([Path(a).name for a in run.call_args[0][0] if a.endswith(".yaml")], files)
+
+    def test_missing_grype_is_no_clean_result(self):
+        job = Job(lib.Result(agent="scan"))
+        with mock.patch.object(s.shutil, "which", return_value=None):
+            self.assertFalse(s.Scan(job).check())
+        self.assertEqual(job.r.level, lib.WARN)         # exit code 1 of ai ops scan
 
 
 if __name__ == "__main__":

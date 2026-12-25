@@ -219,6 +219,25 @@ class TestSandbox(unittest.TestCase):
         with mock.patch.object(ev, "CODE_OUTPUT", 10_000):
             self.assertFalse(ev.run_code("print('x' * 100_000, flush=True)", ""))
 
+    def test_below_a_shared_prefix_only_python_is_open(self):
+        with tempfile.TemporaryDirectory() as d:
+            prefix = Path(d).resolve()
+            (prefix / "lib/python3").mkdir(parents=True)
+            (prefix / "etc").mkdir()
+            with mock.patch.object(ev.sys, "base_prefix", str(prefix)), \
+                    mock.patch.object(ev.sysconfig, "get_path", lambda name: str(prefix / "lib/python3")):
+                rules = ev.sandbox()
+        self.assertIn(f'(subpath "{prefix}/lib/python3")', rules)
+        self.assertNotIn(f'"{prefix}")', rules)
+
+    def test_awake_only_during_the_block(self):
+        with mock.patch.object(ev.subprocess, "Popen") as popen, self.assertRaises(KeyError), ev.awake():
+            popen.return_value.terminate.assert_not_called()
+            raise KeyError
+        popen.return_value.terminate.assert_called_once()
+        with mock.patch.object(ev.subprocess, "Popen", side_effect=OSError), ev.awake():
+            pass
+
     def test_missing_sandbox_is_no_wrong_answer(self):
         with mock.patch.object(ev, "SANDBOX", "(broken"), self.assertRaises(ev.NotReady):
             ev.run_code("x = 1", "")
@@ -378,6 +397,9 @@ class TestCommand(unittest.TestCase):
                 ev.save(dict(result(), time=1_798_000_000 + n))
         self.assertEqual(len(ev.saved()), 3)
         (ev.STORE / "0.json").write_text("{broken")
+        self.assertEqual(len(ev.saved()), 3)
+        for n, change in enumerate(({"tasks": {"a": {}}}, {"speed": {"qwen-fast": None}}, {"time": None}, {"models": []}, {"versions": None})):
+            (ev.STORE / f"{n}.json").write_text(json.dumps({**result(), **change}))        # readable, but not complete
         self.assertEqual(len(ev.saved()), 3)
         with mock.patch.object(os, "replace", side_effect=OSError("full")), self.assertRaises(OSError):
             ev.save(result())

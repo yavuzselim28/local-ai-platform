@@ -21,6 +21,7 @@ import statistics
 import socket
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import threading
 import time
@@ -44,9 +45,9 @@ ASK_S, ALL_S = 300, 1200                    # for one answer and for everything:
 GROUPS = {"answers": N_("questions"), "code": N_("programming"), "image": N_("image task")}
 LOOKUP = {"type": "function", "function": {"name": "lookup", "description": "Look up a book by number", "parameters": {
     "type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}}}
-SANDBOX = """(version 1)(deny default)(allow process-exec (subpath (param "PYTHON")))(allow sysctl-read)(allow file-read-metadata)
-(allow file-read* (literal "/") (subpath (param "PYTHON")) (subpath "/opt/homebrew/opt") (subpath "/System") (subpath "/usr/lib")
- (subpath "/usr/share") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random"))"""
+SANDBOX = """(version 1)(deny default)(allow sysctl-read)(allow file-read-metadata)
+(allow file-read* (literal "/") (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (literal "/dev/null")
+ (literal "/dev/urandom") (literal "/dev/random"))"""
 
 
 class NotReady(RuntimeError):
@@ -127,13 +128,24 @@ def code_of(answer: str) -> str:
     return max(blocks, key=len) if blocks else answer
 
 
+def sandbox() -> str:
+    """SANDBOX and what Python itself needs. Below a prefix like /usr/local there is more than Python."""
+    exe, base = Path(sys.executable).resolve(), Path(sys.base_prefix).resolve()
+    if ".framework" in base.as_posix():
+        parts = [f"(subpath {json.dumps(str(base))})"]
+    else:
+        parts = [f"(subpath {json.dumps(str(Path(p).resolve()))})" for p in {sysconfig.get_path("stdlib"), sysconfig.get_path("platstdlib")}]
+        parts += [f"(literal {json.dumps(str(p))})" for p in (exe, *base.glob("lib/libpython*"))]
+    return f"{SANDBOX}(allow process-exec {' '.join(parts)})(allow file-read* {' '.join(parts)})"
+
+
 def run_code(code: str, tests: str) -> bool:
     """Does the code pass? A secret word at the very end: ending early with exit code 0 is no success."""
     word = secrets.token_hex(16)
     limit = (f"import resource; resource.setrlimit(resource.RLIMIT_CPU, ({CODE_S}, {CODE_S}))\n"
              f"resource.setrlimit(resource.RLIMIT_FSIZE, ({CODE_OUTPUT}, {CODE_OUTPUT}))\n")
     program = f"{limit}exec(compile({code!r}, 'answer', 'exec'), globals())\n{tests}\nprint({word!r})\n"
-    cmd = ["/usr/bin/sandbox-exec", "-D", f"PYTHON={Path(sys.base_prefix).resolve()}", "-p", SANDBOX,
+    cmd = ["/usr/bin/sandbox-exec", "-p", sandbox(),
            str(Path(sys.executable).resolve()), "-I", "-S", "-c", program]
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:        # a file: the system limits its size
         p = subprocess.Popen(cmd, cwd="/", env={}, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
@@ -193,10 +205,28 @@ def measure(model: str, port: int, left=lambda: ASK_S) -> dict:
 
 def evaluate(port: int = config.GATEWAY_PORT, tasks=TASKS, say=lambda text: None, extra: dict | None = None) -> dict:
     """Ask everything. extra: fields for every request, to try other settings."""
+    with awake():
+        return _evaluate(port, tasks, say, extra)
+
+
+@contextlib.contextmanager
+def awake():
+    """The Mac does not fall asleep during the block."""
+    try:
+        proc = subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL)
+    except OSError:         # not worth giving up for
+        proc = None
+    try:
+        yield
+    finally:
+        if proc:
+            proc.terminate()
+            proc.wait()
+
+
+def _evaluate(port: int, tasks, say, extra: dict | None) -> dict:
     begin = time.monotonic()            # stands still while the Mac sleeps
     deadline = begin + ALL_S
-    with contextlib.suppress(OSError):      # ends with this process
-        subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL)
 
     def left() -> float:
         if (rest := deadline - time.monotonic()) <= 0:
@@ -240,7 +270,8 @@ def compare(old: dict, new: dict) -> tuple[list[str], list[str]]:
 def load(path: Path) -> dict | None:
     with contextlib.suppress(OSError, ValueError):
         data = json.loads(path.read_text())
-        if isinstance(data, dict) and {"tasks", "speed", "versions", "models"} <= set(data):
+        with contextlib.suppress(KeyError, TypeError, AttributeError):       # of an older version or cut by hand
+            data["seconds"] + data["time"], data["versions"].get("mlx-lm"), set(data["models"].values()), summary(data), compare(data, data)
             return data
     return None
 

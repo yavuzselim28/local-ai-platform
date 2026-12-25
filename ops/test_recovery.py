@@ -112,7 +112,22 @@ class TestTrials(RecoveryCase):
         self.assertFalse(self.trial("webui", OSError("disk full")))
         self.assertEqual([level for _, level in self.checks()], [lib.FAIL, lib.OK, lib.FAIL, lib.WARN, lib.WARN])
 
-    def webui(self, backup, answer=(0, '{"user": 1, "chat": 3}'), image=0, pull=0, start=0, running="true", left=""):
+    def test_a_copy_that_stays_is_said(self):
+        self.database()
+        folders = []
+        with mock.patch.object(rec, "TRIALS", (("webui", ".db", "Open WebUI", lambda source, d: folders.append(d) or "fine"),)):
+            rec.Recovery(self.job).trials()
+            self.assertFalse(folders[0].exists())
+            with mock.patch.object(rec.shutil, "rmtree"), mock.patch.object(rec, "wait_until", lambda check, *a: check()):
+                rec.Recovery(self.job).trials()
+        self.addCleanup(folders[1].rmdir)
+        self.assertEqual([level for _, level in self.checks()], [lib.OK, lib.OK, lib.WARN])
+        self.assertIn(str(folders[1]), self.job.r.checks[-1].message)
+
+    def test_only_a_refusal_proves_the_password(self):
+        self.assertIsNone(rec.post_status(f"http://127.0.0.1:{rec.free_port()}/mcp", {}))        # nobody there is no refusal
+
+    def webui(self, backup, answer=(0, '{"user": 1, "chat": 3}'), image=0, pull=0, start=0, running="true false", left=""):
         self.commands = []
 
         def run(cmd, **k):
@@ -140,10 +155,10 @@ class TestTrials(RecoveryCase):
         backup = self.database()
         for answer in ((1, ""), (0, '{"user": 1, "chat": 2}')):
             with self.subTest(answer), self.assertRaises(ValueError):
-                self.webui(backup, answer)
+                self.webui(backup, answer, running="false false")
             self.assertIn(["docker", "rm", "-f"], [c[:3] for c in self.commands])      # whatever happened, the container goes
         with self.assertRaisesRegex(ValueError, "no such table"):
-            self.webui(backup, (1, ""), running="false")                       # ended by itself: its log says why
+            self.webui(backup, (1, ""), running="false false")                       # ended by itself: its log says why
         with self.assertRaises(ValueError):
             self.webui(self.database("webui-2026-12-21_093000.db", users=0), (0, '{"user": 0, "chat": 3}'))
         broken = self.folder / "webui-2026-12-22_093000.db"
@@ -154,6 +169,9 @@ class TestTrials(RecoveryCase):
 
     def test_open_webui_cannot_be_tried(self):
         backup = self.database()
+        for state in ("true false", "false true", "Cannot connect to the Docker daemon"):       # no proof against the backup
+            with self.subTest(state), self.assertRaises(rec.CannotTry):
+                self.webui(backup, (1, ""), running=state)
         for more in ({"image": 1, "pull": 1}, {"start": 125}):
             with self.subTest(more), self.assertRaises(rec.CannotTry):
                 self.webui(backup, **more)

@@ -1,0 +1,4 @@
+# For every scan. ai ops scan updates the list itself; without network an older one is better than none.
+db:
+  auto-update: false
+  validate-age: false

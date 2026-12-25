@@ -16,6 +16,8 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import urllib.error
+import urllib.request
 import uuid
 import zlib
 from pathlib import Path
@@ -45,6 +47,11 @@ def newest(kind: str, suffix: str) -> Path | None:
     return next(reversed(automatic_backups(BACKUP_DIR, kind, suffix)), None)
 
 
+def deleted(folder: str) -> bool:
+    shutil.rmtree(folder, ignore_errors=True)
+    return not Path(folder).exists()
+
+
 def age(path: Path | None) -> float:
     return time.time() - path.stat().st_mtime if path else float("inf")
 
@@ -72,7 +79,9 @@ def cleaned_up(clean):
 def try_webui(backup: Path, folder: Path) -> str:
     if why := webui_db.problem(backup):
         raise ValueError(why)
-    before = counts(backup)
+    before, data = counts(backup), folder / "data"
+    data.mkdir()
+    shutil.copyfile(backup, data / "webui.db")
     version = _image_tag(WEBUI_NS, WEBUI_APP)
     image = f"{IMAGE}:{version}"
     if not version:
@@ -82,16 +91,17 @@ def try_webui(backup: Path, folder: Path) -> str:
         rc, out = run(["docker", "pull", "-q", image], timeout=PULL_S)
         if rc != 0:
             raise CannotTry(tr("the image of Open WebUI {version} cannot be loaded: {error}", version=version, error=out[-200:]))
-    data = folder / "data"
-    data.mkdir()
-    shutil.copyfile(backup, data / "webui.db")
     name = f"ai-recovery-{uuid.uuid4().hex[:8]}"
     seen: list[str] = []
 
     def answers() -> bool:
         code, text = run(["docker", "exec", name, "python3", "-c", COUNT_PY], timeout=20, stderr=False)
         seen[:] = [text.strip()] if code == 0 else []
-        return bool(seen) or run(["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=20)[1] == "false"
+        return bool(seen) or ended() == "false false"
+
+    def ended() -> str:
+        """"false false": it ended by itself. "… true": it needed more memory than it may have."""
+        return run(["docker", "inspect", "-f", "{{.State.Running}} {{.State.OOMKilled}}", name], timeout=20)[1]
 
     def removed() -> str:
         """Also after a failed start: the container can exist although docker did not answer in time."""
@@ -110,7 +120,8 @@ def try_webui(backup: Path, folder: Path) -> str:
             raise CannotTry(tr("the container did not start: {error}", error=out[-200:]))
         if not wait_until(answers, START_S, 3) or not seen:
             log = run(["docker", "logs", "--tail", "5", name], timeout=20)[1]
-            raise ValueError(tr("Open WebUI {version} does not start with it: {log}", version=version, log=" ".join(log.split())[-300:]))
+            # still running but no answer, out of memory, docker gone: none of that is proven to be the fault of the backup
+            raise (ValueError if ended() == "false false" else CannotTry)(tr("Open WebUI {version} does not start with it: {log}", version=version, log=" ".join(log.split())[-300:]))
         after = json.loads(seen[0])
     if after != before or not after["user"]:
         raise ValueError(tr("accounts or chats are missing after the start: {before} → {after}", before=before, after=after))
@@ -121,6 +132,17 @@ def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def post_status(url: str, data: dict) -> int | None:
+    request = urllib.request.Request(url, data=json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except OSError:
+        return None
 
 
 def try_mempalace(backup: Path, folder: Path) -> str:
@@ -150,8 +172,8 @@ def try_mempalace(backup: Path, folder: Path) -> str:
             raise ValueError(tr("integrity check failed"))
         search = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
             "name": "mempalace_search", "arguments": {"query": "ops test", "limit": 1}}}
-        if http_json(f"{url}/mcp", timeout=60, data=search) is not None:
-            raise CannotTry(tr("MemPalace answers without a password"))
+        if (status := post_status(f"{url}/mcp", search)) not in (401, 403):
+            raise CannotTry(tr("MemPalace does not refuse a request without a password (HTTP {status})", status=status))
         reply = http_json(f"{url}/mcp", timeout=60, data=search, headers=auth)
         if not reply or "result" not in reply or reply["result"].get("isError"):
             raise ValueError(tr("search failed: {reply}", reply=str(reply)[:150]))
@@ -195,9 +217,9 @@ class Recovery(Component):
                 complete = False
                 self.r.add(label, tr("Backup trial"), FAIL, tr("there is no backup"))
                 continue
+            d = tempfile.mkdtemp(prefix="ai-recovery-")
             try:
-                with tempfile.TemporaryDirectory(prefix="ai-recovery-", ignore_cleanup_errors=True) as d:
-                    self.r.add(label, tr("Backup trial"), OK, f"{source.name}: {trial(source, Path(d))}")
+                self.r.add(label, tr("Backup trial"), OK, f"{source.name}: {trial(source, Path(d))}")
                 state = load_state("recovery")
                 save_state("recovery", {**state, "good": {**state.get("good", {}), kind: source.name}})
             except ValueError as e:
@@ -206,4 +228,7 @@ class Recovery(Component):
             except (CannotTry, OSError, subprocess.SubprocessError) as e:
                 complete = False
                 self.r.add(label, tr("Backup trial"), WARN, tr("{name} could not be tried: {error}", name=source.name, error=e))
+            finally:
+                if not wait_until(lambda d=d: deleted(d), 10, 2):
+                    self.r.add(label, tr("Backup trial"), WARN, tr("the copy could not be deleted, please remove it: {folder}", folder=d))
         return complete

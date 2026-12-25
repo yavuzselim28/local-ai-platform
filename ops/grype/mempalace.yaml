@@ -1,5 +1,5 @@
-# Vulnerabilities that were looked at and do not apply here (ai ops scan). Each entry needs a reason and the exact version of
-# the package: with the next version it is reported again.
+# Vulnerabilities that were looked at and do not apply to MemPalace (ai ops scan). Each entry needs a reason and the exact version
+# of the package: with the next version it is reported again.
 ignore:
   - vulnerability: GHSA-f4j7-r4q5-qw2c
     package: {name: chromadb, version: 1.5.9}
@@ -7,6 +7,3 @@ ignore:
   - vulnerability: GHSA-36p7-vc44-83pf
     package: {name: chromadb, version: 1.5.9}
     reason: "Same HTTP server, not started here."
-db:                      # ai ops scan updates it itself; without network an older list is better than none
-  auto-update: false
-  validate-age: false
