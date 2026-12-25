@@ -39,6 +39,7 @@ def clean(text):
 class Room:
     def __init__(self, path):
         self.path = path
+        self.first = 0          # ID of the message that opened the last topic
 
     @contextlib.contextmanager
     def connect(self, write=False):
@@ -78,8 +79,8 @@ class Room:
         text = clean(text)
         with self.connect(True) as db:
             topic = db.execute("INSERT INTO topics(open) VALUES(1)").lastrowid
-            db.execute("INSERT INTO messages(topic, author, kind, text, ts) VALUES(?, 'user', 'topic', ?, ?)",
-                       (topic, text, int(time.time())))
+            self.first = db.execute("INSERT INTO messages(topic, author, kind, text, ts) VALUES(?, 'user', 'topic', ?, ?)",
+                                    (topic, text, int(time.time()))).lastrowid
             return topic
 
     def stop(self, topic):

@@ -51,12 +51,15 @@ class TestAnswers(unittest.TestCase):
     def said(self):
         return [(m["author"], m["text"]) for m in self.room.read()["messages"]]
 
+    def ask(self, topic, agents):
+        self.answers.ask(topic, self.room.read(topic)["messages"][-1]["id"], agents)
+
     def idle(self):
         return not self.answers.busy
 
     def test_one_answer_of_each_and_no_more(self):
         topic = self.room.start("What does {this} do?")
-        self.answers.ask(topic, ["claude", "codex"])
+        self.ask(topic, ["claude", "codex"])
         self.assertEqual(self.answers.state(topic)["answering"], ["claude", "codex"])
         self.assertEqual(self.answers.state(topic + 1), {"answering": [], "failed": []})
         wait(self.idle)
@@ -70,19 +73,19 @@ class TestAnswers(unittest.TestCase):
 
     def test_only_who_was_asked(self):
         topic = self.room.start("one")
-        self.answers.ask(topic, [])
-        self.answers.ask(topic, ["codex"])
+        self.ask(topic, [])
+        self.ask(topic, ["codex"])
         wait(self.idle)
         self.assertEqual((self.calls("claude"), self.calls("codex")), (0, 1))
 
     def test_written_meanwhile_gives_one_more_answer(self):
         self.script("codex", "while not (here / 'go').exists(): time.sleep(0.02)\npathlib.Path(sys.argv[2]).write_text('done')")
         topic = self.room.start("one")
-        self.answers.ask(topic, ["codex"])
+        self.ask(topic, ["codex"])
         wait(lambda: self.calls("codex") == 1)
         for text in ("two", "three"):
             self.room.post(topic, text)
-            self.answers.ask(topic, ["codex"])
+            self.ask(topic, ["codex"])
         (self.dir / "go").touch()
         wait(self.idle)
         self.assertEqual(self.calls("codex"), 2)
@@ -91,48 +94,86 @@ class TestAnswers(unittest.TestCase):
     def test_failures_are_shown_and_end_with_the_next_question(self):
         topic = self.room.start("one")
         for body, why in (("sys.exit('usage limit reached')", "usage limit reached"), ("", "no answer"), ("time.sleep(60)", "no answer after")):
-            with self.subTest(why), patch.object(meeting_answers, "ANSWER_S", 1), patch.object(meeting_answers, "tr", lambda text, **k: text):
+            with self.subTest(why), patch.object(meeting_answers, "ANSWER_S", 1 if "sleep" in body else 60), patch.object(meeting_answers, "tr", lambda text, **k: text):
                 self.script("codex", body)
-                self.answers.ask(topic, ["codex"])
+                self.ask(topic, ["codex"])
                 wait(self.idle)
                 (agent, reason), = self.answers.state(topic)["failed"]
                 self.assertEqual(agent, "codex")
                 self.assertIn(why, reason)
         for reply in ("[]", "{", '{"subtype": "error", "result": "x"}', '{"subtype": "success", "is_error": true, "result": "x"}', '{"subtype": "success"}'):
             self.script("claude", f"print({reply!r})")
-            self.answers.ask(topic, ["claude"])
+            self.ask(topic, ["claude"])
             wait(self.idle)
             self.assertIn("claude", dict(self.answers.state(topic)["failed"]), reply)
         with patch.object(meeting_answers, "signed_in", side_effect=FileNotFoundError("codex")):
-            self.answers.ask(topic, ["codex"])
+            self.ask(topic, ["codex"])
             wait(self.idle)
         self.assertEqual(self.said(), [("user", "one")])
         self.script("codex", "pathlib.Path(sys.argv[2]).write_text('back')")
-        self.answers.ask(topic, ["codex"])
+        self.ask(topic, ["codex"])
         wait(self.idle)
         self.assertNotIn("codex", dict(self.answers.state(topic)["failed"]))
         self.assertEqual(self.said()[-1], ("codex", "back"))
 
+    def test_what_was_written_later_stays_here(self):
+        self.script("codex", "while not (here / 'go').exists(): time.sleep(0.02)\npathlib.Path(sys.argv[2]).write_text('done')")
+        first = self.room.start("one")
+        self.ask(first, ["codex"])
+        wait(lambda: self.calls("codex") == 1)
+        second = self.room.start("two")
+        self.ask(second, ["codex", "codex"])            # waits
+        self.room.post(second, "for nobody")
+        (self.dir / "go").touch()
+        wait(self.idle)
+        prompt = (self.dir / "codex.prompt").read_text()
+        self.assertIn('"two"', prompt)
+        self.assertNotIn("for nobody", prompt)
+        self.assertEqual(self.calls("codex"), 2)
+
+    def test_failures_belong_to_their_topic(self):
+        first, second = self.room.start("one"), self.room.start("two")
+        self.script("codex", "sys.exit('limit')")
+        self.ask(first, ["codex"])
+        wait(self.idle)
+        self.script("codex", "pathlib.Path(sys.argv[2]).write_text('done')")
+        self.ask(second, ["codex"])
+        wait(self.idle)
+        self.assertEqual((len(self.answers.state(first)["failed"]), self.answers.state(second)["failed"]), (1, []))
+
+    def test_an_unexpected_error_does_not_block_the_next_question(self):
+        topic = self.room.start("one")
+        with patch.object(meeting_answers, "prompt_for", side_effect=KeyError("x")):
+            self.ask(topic, ["codex"])
+            wait(self.idle)
+        self.assertEqual(len(self.answers.state(topic)["failed"]), 1)
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")), self.assertRaises(RuntimeError):
+            self.ask(topic, ["codex"])
+        self.ask(topic, ["codex"])
+        wait(self.idle)
+        self.assertEqual(self.said()[-1], ("codex", "I am Codex"))
+
     def test_closed_topic_costs_nothing(self):
         topic = self.room.start("one")
         self.room.stop(topic)
-        self.answers.ask(topic, ["codex"])
+        self.ask(topic, ["codex"])
         wait(self.idle)
         self.assertEqual(self.calls("codex"), 0)
 
     def test_end_of_the_dashboard_ends_everything(self):
         self.script("codex", "p = subprocess.Popen(['sleep', '60'])\n(here / 'child').write_text(str(p.pid))\ntime.sleep(60)")
         topic = self.room.start("one")
-        self.answers.ask(topic, ["codex"])
+        self.ask(topic, ["codex"])
         wait(lambda: (self.dir / "child").exists() and (self.dir / "child").read_text())
         self.answers.close()
-        wait(self.idle)
+        self.assertTrue(self.idle(), "close waits until the copies of the project are gone")
+        self.assertFalse(Path((self.dir / "codex.calls").read_text().strip()).exists())
 
         def gone():
             state = subprocess.run(["ps", "-o", "stat=", "-p", (self.dir / "child").read_text()], capture_output=True, text=True).stdout.strip()
             return not state or state.startswith("Z")
         wait(gone)
-        self.answers.ask(topic, ["claude"])
+        self.ask(topic, ["claude"])
         self.assertEqual((self.said(), self.calls("claude"), threading.active_count()), ([("user", "one")], 0, 1))
 
     def test_text_of_an_answer(self):

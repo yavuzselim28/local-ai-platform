@@ -4,7 +4,10 @@ import errno
 import http.client
 import json
 import os
+import signal
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -103,8 +106,8 @@ class TestArcade(unittest.TestCase):
             self.assertFalse(arcade.meeting()["open"])
 
     def test_who_answers(self):
-        asked = []
-        with patch.object(arcade.answers, "ask", lambda topic, agents: asked.append((topic, agents))):
+        asked = []          # the room is the temporary one of setUp
+        with patch.object(arcade.answers, "ask", lambda *question: asked.append(question)):
             arcade.write_meeting({"action": "start", "text": "one", "agents": ["claude", "codex"]})
             arcade.write_meeting({"action": "send", "topic": 1, "text": "two", "agents": ["codex"]})
             arcade.write_meeting({"action": "send", "topic": 1, "text": "three"})
@@ -113,7 +116,7 @@ class TestArcade(unittest.TestCase):
                     arcade.write_meeting({"action": "send", "topic": 1, "text": "no", "agents": agents})
             with self.assertRaises(ValueError):
                 arcade.write_meeting({"action": "send", "topic": 7, "text": "no such topic", "agents": ["codex"]})
-        self.assertEqual(asked, [(1, ["claude", "codex"]), (1, ["codex"]), (1, [])])
+        self.assertEqual(asked, [(1, 1, ["claude", "codex"]), (1, 2, ["codex"]), (1, 3, [])])
         self.assertEqual([m[3] for m in arcade.meeting()["messages"]], ["one", "two", "three"])
 
     def test_events_do_not_expose_raw_logs(self):
@@ -235,6 +238,24 @@ class TestArcade(unittest.TestCase):
             self.assertEqual(arcade.main(["--no-open"]), 0)
         self.assertTrue(seen[0])
         self.assertFalse(arcade.token_file().exists())
+
+    def test_end_of_the_terminal_ends_it_properly(self):
+        code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); import arcade; arcade.PORT = 0; "
+                "arcade.room_file = lambda: pathlib.Path(sys.argv[2]) / 'room.sqlite'; "
+                "arcade.answers.close = lambda: print('closed', flush=True); sys.exit(arcade.main(['--no-open']))")
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig), tempfile.TemporaryDirectory() as d:
+                proc = subprocess.Popen([sys.executable, "-c", code, str(arcade.ROOT / "scripts"), d], stdout=subprocess.PIPE, text=True)
+                stuck = threading.Timer(20, proc.kill)
+                stuck.start()
+                self.addCleanup(stuck.cancel)
+                with proc.stdout:
+                    proc.stdout.readline()
+                    time.sleep(0.2)
+                    proc.send_signal(sig)
+                    self.assertEqual(proc.stdout.read(), "closed\n")
+                self.assertEqual(proc.wait(10), 0)
+                self.assertFalse((Path(d) / "arcade-token").exists())
 
     def test_page_in_both_languages(self):
         for code, text in (("en", "const texts={};"), ("de", "Einsatzplan")):

@@ -135,7 +135,10 @@ def clean_env():
 def signed_in(name, run):
     """Only with the subscription, never with an API key that is billed per request."""
     if name == "codex":
-        status = run(["codex", "login", "status"])
+        try:
+            status = run(["codex", "login", "status"])
+        except subprocess.CalledProcessError as e:
+            raise ValueError(tr("ChatGPT login required")) from e
         if "logged in using chatgpt" not in (status.stdout + status.stderr).lower():
             raise ValueError(tr("ChatGPT login required"))
         return

@@ -31,6 +31,8 @@ Next to the input field you choose who answers: both, one of them or nobody. The
 minute, and see the conversation so far.
 
 - One message gives at most one answer of each. An answer never causes another one. `ai meeting send` asks nobody.
+- Whoever answers reads the topic from its start up to the message it was asked about, including what you wrote for somebody else or
+  for nobody. Open a new topic for what one of them should not see.
 - They use your subscriptions of Claude and ChatGPT, never an API key. The conversation goes to both providers, with the project
   files they look up.
 - They read a temporary copy of the last commit. Uncommitted work, your home folder and the running services stay out of reach, and

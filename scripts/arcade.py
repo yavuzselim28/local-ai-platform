@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -220,10 +221,10 @@ def write_meeting(data):
     if not isinstance(agents, list) or any(a not in PEOPLE for a in agents):
         raise ValueError(tr("Invalid meeting message."))
     if action == "start":
-        answers.ask(room.start(data.get("text")), agents)
+        topic = room.start(data.get("text"))
+        answers.ask(topic, room.first, agents)
     elif action == "send":
-        room.post(topic, data.get("text"))
-        answers.ask(topic, agents)
+        answers.ask(topic, room.post(topic, data.get("text")), agents)
     elif action == "stop" and type(topic) is int and 0 <= topic < 2**63:
         room.stop(topic)
     else:
@@ -331,6 +332,8 @@ def main(argv=None):
         if not args.no_open:
             open_page(url)
         if server:
+            for sig in (signal.SIGTERM, signal.SIGHUP):         # also when the terminal window is closed: the answers have their own session
+                signal.signal(sig, signal.default_int_handler)
             try:
                 with contextlib.suppress(KeyboardInterrupt):
                     server.serve_forever()
