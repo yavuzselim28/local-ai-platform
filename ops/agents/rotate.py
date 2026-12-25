@@ -358,6 +358,22 @@ def check_rotation_ready(r: Result, deps: Deps | None = None) -> None:
                                         age=age, rotate_after_days=max(ROTATE_AFTER_DAYS - age, 0), shared=shared))
 
 
+@dataclass
+class Change:
+    """One rotation on its way."""
+    old: str = field(repr=False)          # the key Open WebUI really uses, what the way back leads to
+    new: str = field(repr=False)
+    keys: list[str] = field(repr=False)   # what the gateway accepted before; more than one: left by an interrupted rotation
+    webui: WebUI
+    trigger: str
+    reason: str
+    shared: bool                          # other clusters use the key too
+
+    @property
+    def label(self) -> str:
+        return f"{fingerprint(self.old)} → {fingerprint(self.new)}"
+
+
 class Rotator:
     def __init__(self, r: Result, deps: Deps | None = None, dry_run: bool = False,
                  after_days: int = ROTATE_AFTER_DAYS):
@@ -399,11 +415,33 @@ class Rotator:
     # ── how ───────────────────────────────────────────────────
     def rotate(self, trigger: str, reason: str = tr("started by hand")) -> bool:
         """Full rotation with rollback. True = rotated (or dry run passed its checks)."""
+        c = self._prepare(trigger, reason)
+        if not c:
+            return False
+        self.act(tr("rotate {component} ({reason}): {fingerprint} → new, without downtime",
+                    component=tr(COMPONENT), reason=reason, fingerprint=fingerprint(c.old)))
+        if self.dry_run:
+            self.r.add("Secrets", tr(COMPONENT), OK, tr("dry run: requirements met, rotation possible"))
+            return True
+        c.new = self.deps.new_key()
+        if not self._gateway_takes_both(c):
+            return False
+        commit = self._publish(c)
+        if commit is None:
+            return False
+        # informational: Open WebUI reads the secret in the cluster only on a fresh database
+        synced = self.deps.cluster_synced(fingerprint(c.new))
+        if problem := self._switch_webui(c):
+            return self._undo_webui(c, commit, problem)
+        return self._finish(c, commit, synced)
+
+    def _prepare(self, trigger: str, reason: str) -> Change | None:
+        """Changes nothing. None: not possible, the reason is in the report."""
         d = self.deps
-        keys = d.key_file.read()        # more than one: left by an interrupted rotation, all stay valid until this one is through
+        keys = d.key_file.read()        # all of them stay valid until this rotation is through
         if not keys:
             self.r.add("Secrets", tr(COMPONENT), INFO, tr("gateway without a key — nothing to rotate"))
-            return False
+            return None
         if updates() == "release":   # the checkout sits on a tag, a rotated key could not be committed
             return self._skip(tr("in release mode the key comes from the release ({reason})", reason=reason))
         shared = d.shared()
@@ -416,91 +454,89 @@ class Rotator:
         if why or webui is None:
             return self._skip(f"{why} ({reason})")
         try:
-            old = webui.gateway_key()   # the one really in use, what the way back leads to
+            old = webui.gateway_key()
         except WebUIError as e:
             return self._skip(f"{e} ({reason})")
+        return Change(old=old, new="", keys=keys, webui=webui, trigger=trigger, reason=reason, shared=shared)
 
-        self.act(tr("rotate {component} ({reason}): {fingerprint} → new, without downtime",
-                    component=tr(COMPONENT), reason=reason, fingerprint=fingerprint(old)))
-        if self.dry_run:
-            self.r.add("Secrets", tr(COMPONENT), OK, tr("dry run: requirements met, rotation possible"))
+    def _gateway_takes_both(self, c: Change) -> bool:
+        self.deps.key_file.write([c.new, *c.keys])
+        if self.deps.gateway_accepts(c.new, 200):
             return True
+        self.deps.key_file.write(c.keys)
+        return self._failed(c, tr("the gateway does not accept the new key — the old one stays"), back=True)
 
-        new = d.new_key()
-        fp_old, fp_new = fingerprint(old), fingerprint(new)
-        label = f"{fp_old} → {fp_new}"
-
-        # 1. gateway accepts new + old
-        d.key_file.write([new, *keys])
-        if not d.gateway_accepts(new, 200):
-            d.key_file.write(keys)
-            return self._failed(label, trigger, tr("the gateway does not accept the new key — the old one stays"), back=True)
-
-        # 2. git (source of truth)
+    def _publish(self, c: Change) -> str | None:
+        """Encrypted into git, the source of truth. The commit, None if that failed."""
+        d = self.deps
         try:
-            encrypted = d.encrypt(new)
+            encrypted = d.encrypt(c.new)
         except (RuntimeError, OSError, subprocess.SubprocessError) as e:
-            d.key_file.write(keys)
-            return self._failed(label, trigger, tr("encryption failed ({e}) — the old key stays", e=e), back=True)
+            d.key_file.write(c.keys)
+            self._failed(c, tr("encryption failed ({e}) — the old key stays", e=e), back=True)
+            return None
         ok, commit = d.push(d.secret_file, lambda _old_text: encrypted,
-                            f"chore(secrets): rotate gateway key {label} (Ops-Agent)")
-        if not ok and isinstance(commit, Unverified):   # the new key may be public already: throwing it away would lock us out
-            return self._failed(label, trigger, tr("{commit} — the gateway accepts both keys for now, Open WebUI uses the "
-                                                   "old one. Please check the state on GitHub",
-                                                   commit=commit), back=False)
-        if not ok:
-            d.key_file.write(keys)
-            return self._failed(label, trigger, tr("{commit} — the old key stays", commit=commit), back=True)
+                            f"chore(secrets): rotate gateway key {c.label} (Ops-Agent)")
+        if ok:
+            return commit
+        if isinstance(commit, Unverified):   # the new key may be public already: throwing it away would lock us out
+            self._failed(c, tr("{commit} — the gateway accepts both keys for now, Open WebUI uses the "
+                               "old one. Please check the state on GitHub",
+                               commit=commit), back=False)
+        else:
+            d.key_file.write(c.keys)
+            self._failed(c, tr("{commit} — the old key stays", commit=commit), back=True)
+        return None
 
-        # 3. cluster (informational: Open WebUI reads the secret only on a fresh database)
-        synced = d.cluster_synced(fp_new)
-
-        # 4. Open WebUI
+    @staticmethod
+    def _switch_webui(c: Change) -> str:
+        """Both settings and a real chat; "" if everything uses the new key."""
         try:
-            webui.set_gateway_key(new)
-            webui.set_ocr_token(new)
-            switched = webui.gateway_key() == new and webui.ocr_token() == new and webui.chat_ok()
-            problem = tr("a chat through Open WebUI with the new key failed")
+            c.webui.set_gateway_key(c.new)
+            c.webui.set_ocr_token(c.new)
+            if c.webui.gateway_key() == c.new and c.webui.ocr_token() == c.new and c.webui.chat_ok():
+                return ""
+            return tr("a chat through Open WebUI with the new key failed")
         except WebUIError as e:
-            switched, problem = False, f"Open WebUI: {e}"
-        if not switched:
-            return self._undo_webui(webui, old, keys, commit, label, trigger, problem)
+            return f"Open WebUI: {e}"
 
-        # 5. only the new key from now on
-        d.key_file.write([new])
-        old_rejected = all([d.gateway_accepts(k, 401) for k in keys])
-
+    def _finish(self, c: Change, commit: str, synced: bool) -> bool:
+        """Only the new key from now on. True if the old one is proven to be refused."""
+        d = self.deps
+        d.key_file.write([c.new])
+        old_rejected = all([d.gateway_accepts(k, 401) for k in c.keys])
         # Not confirmed = not finished: the old key is not kept anywhere to ask again later, so the next run rotates once more
         save_state(STATE, {**load_state(STATE), SECRET_NAME: {"rotated": datetime.now().isoformat(timespec="seconds"),
-                                                              "commit": commit[:12], "fingerprint": fp_new,
+                                                              "commit": commit[:12], "fingerprint": fingerprint(c.new),
                                                               **({} if old_rejected else {"unconfirmed": True})}})
         notes = [] if synced else [tr("secret in the cluster not in sync yet (check the ArgoCD app secrets)")]
         if not old_rejected:
             notes.append(tr("NOT confirmed that the old key is blocked — check the gateway, the next run rotates again"))
-        if shared:
+        if c.shared:
             notes.append(tr("Open WebUI of the other clusters still needs the new key by hand "
                             "(docs/runbooks/secret-rotation.md)"))
         level = FAIL if not old_rejected else WARN if notes else OK
-        self.r.add("Secrets", tr(COMPONENT), level, tr("rotated {label} (commit {commit}), Open WebUI switched", label=label, commit=commit[:7])
+        self.r.add("Secrets", tr(COMPONENT), level, tr("rotated {label} (commit {commit}), Open WebUI switched", label=c.label, commit=commit[:7])
                    + (f" — {'; '.join(notes)}" if notes else ""))
-        log_change(COMPONENT, fp_old, fp_new, trigger, "ok" if old_rejected else "unconfirmed", f"Commit {commit[:7]}; {reason}"
-                   + (f"; {'; '.join(notes)}" if notes else ""))
+        log_change(COMPONENT, fingerprint(c.old), fingerprint(c.new), c.trigger, "ok" if old_rejected else "unconfirmed",
+                   f"Commit {commit[:7]}; {c.reason}" + (f"; {'; '.join(notes)}" if notes else ""))
         return old_rejected
 
     # ── outcomes ──────────────────────────────────────────────
-    def _skip(self, why: str) -> bool:
+    def _skip(self, why: str) -> None:
         self.r.add("Secrets", tr(COMPONENT), WARN, tr("rotation not possible: {why}", why=why))
-        return False
 
-    def _failed(self, label: str, trigger: str, why: str, back: bool) -> bool:
-        self.r.add("Secrets", tr(COMPONENT), WARN if back else FAIL, tr("rotation {label} stopped: {why}", label=label, why=why))
-        log_change(COMPONENT, label.split(" → ")[0], label.split(" → ")[1], trigger,
+    def _failed(self, c: Change, why: str, back: bool) -> bool:
+        self.r.add("Secrets", tr(COMPONENT), WARN if back else FAIL, tr("rotation {label} stopped: {why}", label=c.label, why=why))
+        log_change(COMPONENT, fingerprint(c.old), fingerprint(c.new), c.trigger,
                    "rolled back" if back else "failed", why)
         return False
 
-    def _undo_webui(self, webui: WebUI, old: str, keys: list[str], commit: str, label: str, trigger: str, problem: str) -> bool:
+    def _undo_webui(self, c: Change, commit: str, problem: str) -> bool:
         """Open WebUI did not take the new key: put everything back on the old one (both are still accepted).
-        keys: what the gateway accepted before. All of them stay: git may hold another one than Open WebUI."""
+        All keys from before stay: git may hold another one than Open WebUI."""
+        webui, old = c.webui, c.old
+
         def restore(get: Callable[[], str], put: Callable[[str], None]) -> None:
             try:   # only what really changed — a setting that failed to change needs no reset
                 if get() == old:
@@ -514,7 +550,7 @@ class Rotator:
         undone = []
         for name, step in (("Open WebUI", lambda: (restore(webui.gateway_key, webui.set_gateway_key),
                                                    restore(webui.ocr_token, webui.set_ocr_token))),
-                           ("Commit", lambda: self._revert(commit, label))):
+                           ("Commit", lambda: self._revert(commit, c.label))):
             try:
                 step()
                 undone.append(name)
@@ -522,8 +558,8 @@ class Rotator:
                 problem += tr("; {name} NOT reset ({e})", name=name, e=e)
         back = undone == ["Open WebUI", "Commit"]
         if back:   # otherwise somebody may still use the new key: the gateway keeps accepting both
-            self.deps.key_file.write(keys)
-        return self._failed(label, trigger, f"{problem} — " + (tr("back to the old key") if back else
+            self.deps.key_file.write(c.keys)
+        return self._failed(c, f"{problem} — " + (tr("back to the old key") if back else
                             tr("clean-up incomplete, the gateway accepts both keys for now, please check!")), back=back)
 
     def _revert(self, commit: str, label: str) -> None:
