@@ -185,6 +185,7 @@ def backup() -> Path | None:
         return None
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     dest = new_backup(BACKUP_DIR, "webui", ".db")
+    dest.touch(0o600)                   # accounts and chats: only for the owner, also while it is written
     rc, _ = run(["kubectl", "exec", "-n", WEBUI_NS, pod, "--", "python3", "-c", BACKUP_PY], timeout=120)
     if rc == 0:
         rc, _ = run(["kubectl", "cp", f"{WEBUI_NS}/{pod}:/tmp/webui-backup.db", str(dest)], timeout=120)
@@ -192,7 +193,7 @@ def backup() -> Path | None:
     if rc != 0 or not intact(dest):
         dest.unlink(missing_ok=True)    # a partial file would count as one of the KEEP backups and push out a good one
         return None
-    dest.chmod(0o600)                   # accounts and chats
+    dest.chmod(0o600)
     prune(BACKUP_DIR)
     return dest
 

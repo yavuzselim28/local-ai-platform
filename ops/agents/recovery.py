@@ -7,8 +7,9 @@ because a trial failed: a person decides.
 from __future__ import annotations
 
 import contextlib
+import gzip
 import json
-import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -23,7 +24,7 @@ from agents import webui_db
 from agents.patch_base import Component, end_group, wait_until
 from agents.versions import _image_tag
 from i18n import tr
-from lib import BACKUP_DIR, ENV, ENVIRONMENT, FAIL, INFO, MEMPALACE_PY, OK, WARN, WEBUI_APP, WEBUI_NS, http_json, http_status, load_state, run, save_state
+from lib import BACKUP_DIR, ENV, ENVIRONMENT, FAIL, INFO, MEMPALACE_PY, OK, WARN, WEBUI_APP, WEBUI_NS, automatic_backups, http_json, http_status, load_state, run, save_state
 
 DAY = 86400
 BACKUP_EVERY, TRIAL_EVERY = 0.8 * DAY, 6.5 * DAY       # a bit less than a day and a week: the run does not start to the second
@@ -34,7 +35,6 @@ COUNT_PY = """import json, sqlite3, urllib.request
 assert json.load(urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5))['status']
 db = sqlite3.connect('file:/app/backend/data/webui.db?mode=ro', uri=True)
 print(json.dumps({t: db.execute('select count(*) from "%s"' % t).fetchone()[0] for t in ('user', 'chat')}))"""
-STAMP = r"-\d{4}-\d\d-\d\d_\d{4}(?:\d\d(?:-\d+)?)?"
 
 
 class CannotTry(RuntimeError):
@@ -42,9 +42,7 @@ class CannotTry(RuntimeError):
 
 
 def newest(kind: str, suffix: str) -> Path | None:
-    """The newest automatic backup, by its name."""
-    name = re.compile(re.escape(kind) + STAMP + re.escape(suffix))
-    return max((p for p in BACKUP_DIR.glob(f"{kind}-*{suffix}") if name.fullmatch(p.name)), key=lambda p: p.name, default=None)
+    return next(reversed(automatic_backups(BACKUP_DIR, kind, suffix)), None)
 
 
 def age(path: Path | None) -> float:
@@ -57,6 +55,19 @@ def counts(path: Path) -> dict[str, int]:
         return {t: db.execute(f'select count(*) from "{t}"').fetchone()[0] for t in ("user", "chat")}
 
 
+@contextlib.contextmanager
+def cleaned_up(clean):
+    """clean() → "" or what is left. That is always said, also if the trial itself went wrong."""
+    try:
+        yield
+    except BaseException as e:
+        if left := clean():
+            raise (ValueError if isinstance(e, ValueError) else CannotTry)(f"{e}; {left}") from e
+        raise
+    if left := clean():
+        raise CannotTry(left)
+
+
 # ── Trials: "" with details if it works, ValueError if the backup is bad, CannotTry if it could not be tried ──
 def try_webui(backup: Path, folder: Path) -> str:
     if why := webui_db.problem(backup):
@@ -66,7 +77,8 @@ def try_webui(backup: Path, folder: Path) -> str:
     image = f"{IMAGE}:{version}"
     if not version:
         raise CannotTry(tr("the running version of Open WebUI is not known"))
-    if run(["docker", "image", "inspect", image], timeout=20)[0] != 0:      # Kubernetes keeps its images under another name
+    loaded = run(["docker", "image", "inspect", image], timeout=20)[0] != 0
+    if loaded:                                                              # Kubernetes keeps its images under another name
         rc, out = run(["docker", "pull", "-q", image], timeout=PULL_S)
         if rc != 0:
             raise CannotTry(tr("the image of Open WebUI {version} cannot be loaded: {error}", version=version, error=out[-200:]))
@@ -74,23 +86,32 @@ def try_webui(backup: Path, folder: Path) -> str:
     data.mkdir()
     shutil.copyfile(backup, data / "webui.db")
     name = f"ai-recovery-{uuid.uuid4().hex[:8]}"
-    rc, out = run(["docker", "run", "-d", "--rm", "--name", name, "--network", "none", "--memory", "3g", "-e", "OFFLINE_MODE=true",
-                   "-e", "HF_HUB_OFFLINE=1", "-v", f"{data}:/app/backend/data", image], timeout=60)
-    if rc != 0:
-        raise CannotTry(tr("the container did not start: {error}", error=out[-200:]))
     seen: list[str] = []
 
     def answers() -> bool:
         code, text = run(["docker", "exec", name, "python3", "-c", COUNT_PY], timeout=20, stderr=False)
-        seen[:] = [text.strip()]
-        return code == 0
-    try:
-        if not wait_until(answers, START_S, 3):
+        seen[:] = [text.strip()] if code == 0 else []
+        return bool(seen) or run(["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=20)[1] == "false"
+
+    def removed() -> str:
+        """Also after a failed start: the container can exist although docker did not answer in time."""
+        def gone() -> bool:
+            run(["docker", "rm", "-f", name], timeout=60)
+            return run(["docker", "ps", "-aq", "--filter", f"name={name}"], timeout=20) == (0, "")
+        if not wait_until(gone, 30, 3):
+            return tr("the container {name} could not be removed", name=name)
+        if loaded:
+            run(["docker", "image", "rm", image], timeout=120)
+        return ""
+    with cleaned_up(removed):
+        rc, out = run(["docker", "run", "-d", "--name", name, "--network", "none", "--memory", "3g", "-e", "OFFLINE_MODE=true",
+                       "-e", "HF_HUB_OFFLINE=1", "-v", f"{data}:/app/backend/data", image], timeout=60)
+        if rc != 0:
+            raise CannotTry(tr("the container did not start: {error}", error=out[-200:]))
+        if not wait_until(answers, START_S, 3) or not seen:
             log = run(["docker", "logs", "--tail", "5", name], timeout=20)[1]
             raise ValueError(tr("Open WebUI {version} does not start with it: {log}", version=version, log=" ".join(log.split())[-300:]))
         after = json.loads(seen[0])
-    finally:
-        run(["docker", "rm", "-f", name], timeout=60)
     if after != before or not after["user"]:
         raise ValueError(tr("accounts or chats are missing after the start: {before} → {after}", before=before, after=after))
     return tr("Open WebUI {version} starts with it, {users} accounts, {chats} chats", version=version, users=after["user"], chats=after["chat"])
@@ -106,7 +127,7 @@ def try_mempalace(backup: Path, folder: Path) -> str:
     try:
         with tarfile.open(backup) as tar:
             tar.extractall(folder, filter="data")
-    except (EOFError, tarfile.TarError, zlib.error) as e:
+    except (EOFError, gzip.BadGzipFile, tarfile.TarError, zlib.error) as e:
         raise ValueError(tr("cannot be unpacked: {error}", error=f"{type(e).__name__}: {e}"[:200])) from e
     palace = folder / ".mempalace/palace"
     if not (palace / "chroma.sqlite3").is_file():
@@ -114,25 +135,26 @@ def try_mempalace(backup: Path, folder: Path) -> str:
     program = MEMPALACE_PY.with_name("mempalace")
     if not program.is_file():
         raise CannotTry(tr("not installed (memory/install.sh)"))
-    port = free_port()
-    url = f"http://127.0.0.1:{port}"
+    port, token = free_port(), secrets.token_urlsafe(32)        # nobody else on this Mac may read the copy
+    url, auth = f"http://127.0.0.1:{port}", {"Authorization": f"Bearer {token}"}
     with open(folder / "log", "w") as log:
         proc = subprocess.Popen([str(program), "serve", "--host", "127.0.0.1", "--port", str(port), "--palace", str(palace), "--read-only"],
-                                stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True, cwd=folder, env=ENV)
-    try:
+                                stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True, cwd=folder,
+                                env={**ENV, "MEMPALACE_MCP_HTTP_TOKEN": token})
+    with cleaned_up(lambda: "" if end_group(proc, 15) else tr(
+            "the MemPalace started for the trial could not be ended (process {pid})", pid=proc.pid)):
         if not wait_until(lambda: proc.poll() is not None or http_status(f"{url}/healthz") == 200, START_S, 1) or proc.poll() is not None:
             raise ValueError(tr("MemPalace does not start with it: {log}", log=" ".join((folder / "log").read_text(errors="replace").split())[-300:]))
-        state = http_json(f"{url}/statusz") or {}
+        state = http_json(f"{url}/statusz", headers=auth) or {}
         if not state.get("palace", {}).get("sqlite_integrity", {}).get("ok"):
             raise ValueError(tr("integrity check failed"))
-        reply = http_json(f"{url}/mcp", timeout=60, data={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-            "name": "mempalace_search", "arguments": {"query": "ops test", "limit": 1}}})
+        search = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "mempalace_search", "arguments": {"query": "ops test", "limit": 1}}}
+        if http_json(f"{url}/mcp", timeout=60, data=search) is not None:
+            raise CannotTry(tr("MemPalace answers without a password"))
+        reply = http_json(f"{url}/mcp", timeout=60, data=search, headers=auth)
         if not reply or "result" not in reply or reply["result"].get("isError"):
             raise ValueError(tr("search failed: {reply}", reply=str(reply)[:150]))
-    finally:
-        left = not end_group(proc, 15)
-    if left:
-        raise CannotTry(tr("the MemPalace started for the trial could not be ended (process {pid})", pid=proc.pid))
     return tr("MemPalace starts with it, and the search answers")
 
 
@@ -170,6 +192,7 @@ class Recovery(Component):
                 continue
             source = newest(kind, suffix)
             if not source:
+                complete = False
                 self.r.add(label, tr("Backup trial"), FAIL, tr("there is no backup"))
                 continue
             try:

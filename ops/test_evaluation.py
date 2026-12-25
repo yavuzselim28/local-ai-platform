@@ -3,8 +3,10 @@ import copy
 import io
 import json
 import os
+import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -167,14 +169,20 @@ class TestTasks(unittest.TestCase):
         self.assertFalse(ev.run_code("this is no code", CODE[0].tests))
 
     def test_answers(self):
-        self.assertEqual(set(ANSWERS), {t.id for t in TASKS if t.expect})
+        self.assertEqual(set(ANSWERS), {t.id for t in TASKS if t.expect or t.data})
         for task in TASKS:
-            if task.expect:
+            if task.expect or task.data:
                 with self.subTest(task.id):
                     self.assertTrue(matches(task, ANSWERS[task.id]))
                     self.assertFalse(matches(task, WRONG.get(task.id, "I do not know")))
         self.assertEqual(len({t.id for t in TASKS}), len(TASKS))
         self.assertTrue(all((ev.ROOT / "scripts/testdata" / t.image).is_file() for t in TASKS if t.image))
+
+    def test_json_is_compared_as_data(self):
+        task = next(t for t in TASKS if t.data)
+        for answer, ok in (('{"age": 42,\n "city": "Porto", "name": "Mira Holt"}', True), ('{"Name": "Mira Holt", "city": "Porto", "age": 42}', False),
+                           ('{"name": "Mira Holt", "city": "Porto", "age": "42"}', False), ('{"name": "Mira Holt"', False)):
+            self.assertIs(matches(task, answer), ok, answer)
 
     def test_tool(self):
         task = next(t for t in TASKS if t.tool)
@@ -185,18 +193,31 @@ class TestTasks(unittest.TestCase):
 
 class TestSandbox(unittest.TestCase):
     def test_code_of_the_model_reaches_nothing(self):
-        with tempfile.NamedTemporaryFile(dir=Path.home(), prefix=".ai-eval-test-") as secret, socket_server() as port:
+        other = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        with tempfile.NamedTemporaryFile(dir=Path.home(), prefix=".ai-eval-test-") as secret, tempfile.NamedTemporaryFile() as outside, \
+                socket_server() as port:
             for name, code in {"write": "open('/tmp/ai-eval-test', 'w')", "home": f"open({secret.name!r}).read()",
+                               "outside the home folder": f"open({outside.name!r}).read()", "kill": f"import os; os.kill({other.pid}, 9)",
                                "network": f"import socket; socket.create_connection(('127.0.0.1', {port}), 2)",
                                "process": "import os; os.fork()", "environment": "import os; assert os.environ.get('HOME')"}.items():
                 with self.subTest(name):
                     self.assertFalse(ev.run_code(code, ""))
         self.assertFalse(Path("/tmp/ai-eval-test").exists())
+        self.assertIsNone(other.poll())
         self.assertTrue(ev.run_code("import re, json, heapq, datetime", ""))      # what is needed works
 
     def test_endless_code_ends(self):
         with mock.patch.object(ev, "CODE_S", 1):
             self.assertFalse(ev.run_code("while True: pass", ""))
+
+    def test_memory_and_output_are_limited(self):
+        with mock.patch.object(ev, "CODE_MB", 150):
+            self.assertFalse(ev.run_code("import time; x = bytearray(300_000_000); time.sleep(3)", ""))
+            self.assertTrue(ev.run_code("x = bytearray(1_000_000)", ""))
+        with mock.patch.object(ev, "CODE_OUTPUT", 10_000):
+            self.assertFalse(ev.run_code("print('x' * 100_000, flush=True)", ""))
 
     def test_missing_sandbox_is_no_wrong_answer(self):
         with mock.patch.object(ev, "SANDBOX", "(broken"), self.assertRaises(ev.NotReady):
@@ -215,11 +236,14 @@ class socket_server:
                 self.send_header("X-Qwen-Route", route)
                 self.end_headers()
                 for e in events:
+                    if callable(e):
+                        e = e()
                     self.wfile.write(f"data: {e if isinstance(e, str) else json.dumps(e)}\n\n".encode())
 
             def log_message(self, *a):
                 pass
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.handle_error = lambda *a: None        # the client hangs up on purpose
 
     def __enter__(self):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -254,6 +278,33 @@ class TestAsking(unittest.TestCase):
                              (({"error": "x"}, "[DONE]"), {})):
             with self.subTest(events=events, **more), socket_server(*events, **more) as port, self.assertRaises(ev.NotReady):
                 ev.ask(self.BODY, port, 5)
+
+    def test_an_answer_that_never_ends(self):
+        def slow():
+            time.sleep(0.1)
+            return delta(content="x")
+        start = time.monotonic()
+        with socket_server(*[slow] * 40) as port, self.assertRaises(ev.NotReady):
+            ev.ask(self.BODY, port, 0.5)            # something arrives all the time, still it is over after half a second
+        self.assertLess(time.monotonic() - start, 3)
+        with mock.patch.object(ev, "ALL_S", 0), mock.patch.object(ev.versions, "_package", return_value="1.0"), self.assertRaises(ev.NotReady):
+            ev.evaluate(1)
+
+    def test_speed_counts_tokens_not_events(self):
+        def pause(text):
+            return lambda: time.sleep(0.05) or delta(content=text)
+        usage = {"choices": [], "usage": {"completion_tokens": 101}}
+        for parts in (["a"] * 9, ["aaa"] * 3):
+            with self.subTest(len(parts)), socket_server(*map(pause, parts), usage, "[DONE]") as port:
+                speed, span = ev.ask(self.BODY, port, 5)["tokens_s"], 0.05 * (len(parts) - 1)
+                self.assertTrue(100 / span / 3 < speed <= 100 / span * 1.05, speed)
+        with socket_server(pause("a"), pause("b"), "[DONE]") as port:
+            self.assertIsNone(ev.ask(self.BODY, port, 5)["tokens_s"])       # not known is not zero
+
+    def test_memory_that_cannot_be_read(self):
+        for text in ("", "other format"):
+            with mock.patch.object(ev.subprocess, "run", return_value=mock.Mock(stdout="17\n" + text)):
+                self.assertIsNone(ev.memory_gb(1))
 
     def test_all_tasks_in_one_run(self):
         def ask(body, port, timeout=0):

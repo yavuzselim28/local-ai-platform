@@ -893,10 +893,14 @@
   "look for known vulnerabilities": "nach bekannten Sicherheitslücken suchen",
   "Security": "Sicherheit",
   "not installed (brew install grype)": "nicht installiert (brew install grype)",
-  "the list of vulnerabilities could not be updated": "die Liste der Sicherheitslücken ließ sich nicht aktualisieren",
   "not scanned: {error}": "nicht geprüft: {error}",
   " and {n} more": " und {n} weitere",
   "nothing that is exploited or likely to be": "nichts, was ausgenutzt wird oder es wahrscheinlich bald wird",
   " · critical or high in total: {n}": " · kritisch oder hoch insgesamt: {n}",
-  "Scans the images in the cluster and the AI programs with grype. Warns only about what is exploited or likely to be.\nThe daily run does this once a week by itself. Accepted ones, with their reason: .grype.yaml": "Prüft die Images im Cluster und die KI-Programme mit grype. Warnt nur vor Lücken, die ausgenutzt werden oder es wahrscheinlich bald werden.\nDer tägliche Lauf macht das einmal pro Woche von selbst. Ausnahmen mit Begründung: .grype.yaml"
+  "Scans the images in the cluster and the AI programs with grype. Warns only about what is exploited or likely to be.\nThe daily run does this once a week by itself. Accepted ones, with their reason: .grype.yaml": "Prüft die Images im Cluster und die KI-Programme mit grype. Warnt nur vor Lücken, die ausgenutzt werden oder es wahrscheinlich bald werden.\nDer tägliche Lauf macht das einmal pro Woche von selbst. Ausnahmen mit Begründung: .grype.yaml",
+  "the list of vulnerabilities could not be updated, an older one is used": "die Liste der Sicherheitslücken ließ sich nicht aktualisieren, eine ältere wird benutzt",
+  "no images found": "keine Images gefunden",
+  "the container {name} could not be removed": "der Container {name} ließ sich nicht entfernen",
+  "MemPalace answers without a password": "MemPalace antwortet ohne Zugangswort",
+  "it takes longer than {n} minutes": "es dauert länger als {n} Minuten"
 }

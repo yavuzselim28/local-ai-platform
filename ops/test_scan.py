@@ -40,18 +40,24 @@ class TestScan(unittest.TestCase):
                 self.result(rc=rc, out=out)
 
     def test_images_by_digest_without_the_system(self):
-        def pod(namespace, *refs):
-            return {"metadata": {"namespace": namespace}, "status": {"containerStatuses": [{"imageID": r} for r in refs]}}
-        pods = [pod("ai", "ghcr.io/a/webui@sha256:1", ""), pod("kube-system", "registry.k8s.io/etcd@sha256:2"), pod("ai", "ghcr.io/a/webui@sha256:1"),
-                pod("ingress-nginx", "registry.k8s.io/ingress-nginx/controller@sha256:3"), {"metadata": {"namespace": "ai"}}]
+        def pod(namespace, phase="Running", init=(), **images):
+            spec = [{"name": n} for n in images]
+            return {"metadata": {"namespace": namespace, "name": "pod"}, "spec": {"containers": spec, "initContainers": [{"name": n} for n, _ in init]},
+                    "status": {"phase": phase, "containerStatuses": [{"name": n, "imageID": r} for n, r in images.items() if r is not None],
+                               "initContainerStatuses": [{"name": n, "imageID": r} for n, r in init]}}
+        pods = [pod("ai", web="ghcr.io/a/webui@sha256:1", local="sha256:9", waiting=None, init=[("copy", "x.io/b/init@sha256:4")]),
+                pod("kube-system", etcd="registry.k8s.io/etcd@sha256:2"), pod("ai", phase="Succeeded", job="x.io/b/job@sha256:5"),
+                pod("ingress-nginx", c="registry.k8s.io/ingress-nginx/controller@sha256:3")]
         with mock.patch.object(s, "run", return_value=(0, json.dumps({"items": pods}))):
-            self.assertEqual(s.images(), {"ghcr.io/a/webui@sha256:1": "a/webui", "registry.k8s.io/ingress-nginx/controller@sha256:3": "controller"})
-        with mock.patch.object(s, "run", return_value=(1, "")), self.assertRaises(OSError):
-            s.images()
+            self.assertEqual(s.images(), ({"ghcr.io/a/webui@sha256:1": "a/webui", "x.io/b/init@sha256:4": "b/init",
+                                           "registry.k8s.io/ingress-nginx/controller@sha256:3": "controller"}, ["pod/local", "pod/waiting"]))
+        for reply, error in (((1, ""), OSError), ((0, '{"items": []}'), ValueError)):
+            with mock.patch.object(s, "run", return_value=reply), self.assertRaises(error):
+                s.images()
 
     def check(self, results, images=None, database=0):
         job = Job(lib.Result(agent="scan"))
-        with mock.patch.multiple(s, programs=lambda: {k: k for k in results}, images=images or (lambda: {}), run=lambda *a, **k: (database, ""),
+        with mock.patch.multiple(s, programs=lambda: {k: k for k in results}, images=images or (lambda: ({}, [])), run=lambda *a, **k: (database, ""),
                                  scan=mock.Mock(side_effect=lambda source: results[source]() if callable(results[source]) else results[source])), \
                 mock.patch.object(s.shutil, "which", return_value="/x/grype"):
             return s.Scan(job).check(), [(c.name, c.level) for c in job.r.checks]
@@ -67,6 +73,7 @@ class TestScan(unittest.TestCase):
             raise OSError("Kubernetes does not answer")
         self.assertEqual(self.check({"a": broken}), (False, [("a", lib.WARN)]))
         self.assertEqual(self.check({"a": clean}, images=down), (False, [("Images", lib.INFO), ("a", lib.OK)]))
+        self.assertEqual(self.check({"a": clean}, images=lambda: ({}, ["pod/x"])), (False, [("Images", lib.WARN), ("a", lib.OK)]))
         self.assertEqual(self.check({"a": clean}, database=1), (False, [("grype", lib.INFO), ("a", lib.OK)]))
 
     def test_once_a_week_and_again_if_incomplete(self):
@@ -79,7 +86,7 @@ class TestScan(unittest.TestCase):
                 self.assertEqual((check.call_count, save.call_count), (runs, saves))
 
     def test_exceptions_end_with_the_version(self):
-        entries = (Path(s.REPO_DIR) / ".grype.yaml").read_text().split("- vulnerability:")[1:]
+        entries = (Path(s.REPO_DIR) / ".grype.yaml").read_text().split("\ndb:")[0].split("- vulnerability:")[1:]
         self.assertTrue(entries)
         for entry in entries:
             self.assertRegex(entry, r"package: \{name: \S+, version: \S+\}\n +reason: \".{20,}\"")

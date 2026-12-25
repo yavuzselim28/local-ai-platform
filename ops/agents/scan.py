@@ -21,18 +21,26 @@ SYSTEM = {"kube-system", "local-path-storage"}      # part of Docker Desktop and
 SCAN_S, SHOWN = 600, 5
 
 
-def images() -> dict[str, str]:
-    """What runs in the cluster, by digest: {reference: short name}."""
+def images() -> tuple[dict[str, str], list[str]]:
+    """What runs in the cluster: {reference with digest: short name}, and the containers that cannot be told exactly."""
     rc, out = run(["kubectl", "get", "pods", "-A", "-o", "json"], timeout=30, stderr=False)
     if rc != 0:
         raise OSError(tr("Kubernetes does not answer"))
-    found = {}
+    found, unknown = {}, []
     for pod in json.loads(out)["items"]:
-        for c in [] if pod["metadata"]["namespace"] in SYSTEM else pod.get("status", {}).get("containerStatuses", []):
-            ref = c.get("imageID", "").removeprefix("docker-pullable://")
-            if "@sha256:" in ref:
-                found[ref] = ref.split("@")[0].removeprefix("registry.k8s.io/").split("/", 1)[-1]
-    return found
+        if pod["metadata"]["namespace"] in SYSTEM or pod.get("status", {}).get("phase") in ("Succeeded", "Failed"):
+            continue
+        for kind in ("containers", "initContainers", "ephemeralContainers"):
+            status = {c["name"]: c.get("imageID", "") for c in pod.get("status", {}).get(kind[:-1] + "Statuses") or []}
+            for c in pod["spec"].get(kind) or []:
+                ref = status.get(c["name"], "").removeprefix("docker-pullable://")
+                if "@sha256:" in ref:
+                    found[ref] = ref.split("@")[0].removeprefix("registry.k8s.io/").split("/", 1)[-1]
+                else:
+                    unknown.append(f"{pod['metadata']['name']}/{c['name']}")
+    if not found:
+        raise ValueError(tr("no images found"))
+    return found, unknown
 
 
 def programs() -> dict[str, str]:
@@ -84,10 +92,14 @@ class Scan(Component):
         complete = True
         if run(["grype", "db", "update", "-q"], timeout=300)[0] != 0:   # without network an older list is still useful
             complete = False
-            self.r.add(tr("Security"), "grype", INFO, tr("the list of vulnerabilities could not be updated"))
+            self.r.add(tr("Security"), "grype", INFO, tr("the list of vulnerabilities could not be updated, an older one is used"))
         sources = programs()
         try:
-            sources |= images()
+            found, unknown = images()
+            sources |= found
+            if unknown:
+                complete = False
+                self.r.add(tr("Security"), "Images", WARN, tr("not scanned: {error}", error=", ".join(unknown)))
         except (OSError, ValueError) as e:
             complete = False
             self.r.add(tr("Security"), "Images", INFO, tr("not scanned: {error}", error=e))

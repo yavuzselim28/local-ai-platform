@@ -4,8 +4,8 @@
   ai eval --last     show the last results again
 
 Meant for before and after an update of mlx-lm or another model. It only reports, it never blocks or changes anything.
-Do not chat meanwhile, that makes the times worse. Code written by the model runs in the sandbox of macOS: no network, no
-writing, no access to the home folder.
+Do not chat meanwhile, that makes the times worse. Code written by the model runs in the sandbox of macOS: it can read Python
+itself and nothing else, not write, not reach the network or other processes, and time, memory and output are limited.
 """
 from __future__ import annotations
 
@@ -18,8 +18,11 @@ import os
 import re
 import secrets
 import statistics
+import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -36,12 +39,14 @@ KEEP = 60
 SPEED = "Describe in detail how a bicycle works, from the pedals to the wheels."
 SPEED_TOKENS, SPEED_RUNS = 150, 3
 LOST, SLOWER, BIGGER = 2, 0.25, 0.20        # what is worth a warning, see ops/README.md for the measured noise
-CODE_S = 10
+CODE_S, CODE_MB, CODE_OUTPUT = 10, 1000, 1_000_000
+ASK_S, ALL_S = 300, 1200                    # for one answer and for everything: the daily run must not wait for ever
 GROUPS = {"answers": N_("questions"), "code": N_("programming"), "image": N_("image task")}
 LOOKUP = {"type": "function", "function": {"name": "lookup", "description": "Look up a book by number", "parameters": {
     "type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}}}
-SANDBOX = """(version 1)(allow default)(deny network*)(deny file-write*)(deny process-fork)(deny mach-lookup)(deny appleevent-send)
-(deny file-read* (subpath (param "HOME")))(allow file-read* (subpath (param "PYTHON")))"""
+SANDBOX = """(version 1)(deny default)(allow process-exec (subpath (param "PYTHON")))(allow sysctl-read)(allow file-read-metadata)
+(allow file-read* (literal "/") (subpath (param "PYTHON")) (subpath "/opt/homebrew/opt") (subpath "/System") (subpath "/usr/lib")
+ (subpath "/usr/share") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random"))"""
 
 
 class NotReady(RuntimeError):
@@ -49,13 +54,19 @@ class NotReady(RuntimeError):
 
 
 # ── Asking ─────────────────────────────────────────────────────
-def ask(body: dict, port: int, timeout: float = 600) -> dict:
-    """One streamed request: content, tool calls, tokens and times."""
+def ask(body: dict, port: int, timeout: float = ASK_S) -> dict:
+    """One streamed request: content, tool calls, tokens and times. timeout: for the whole answer."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    text, calls, stamps, done = "", {}, [], False
+    text, calls, stamps, done, tokens = "", {}, [], False, None
     start = time.monotonic()
+    end = None
     try:
-        conn.request("POST", "/v1/chat/completions", json.dumps({"stream": True, "temperature": 0, **body}),
+        conn.connect()
+        end = threading.Timer(timeout, _hang_up, [conn.sock])       # the timeout of the socket starts again with every byte
+        end.daemon = True
+        end.start()
+        conn.request("POST", "/v1/chat/completions",
+                     json.dumps({"stream": True, "stream_options": {"include_usage": True}, "temperature": 0, **body}),
                      {"Content-Type": "application/json", OFF_HEADER: "off", **config.auth_headers()})
         response = conn.getresponse()
         if response.status != 200:
@@ -74,6 +85,7 @@ def ask(body: dict, port: int, timeout: float = 600) -> dict:
             event = json.loads(line[5:])
             if event.get("error"):
                 raise NotReady(str(event["error"])[:200])
+            tokens = (event.get("usage") or {}).get("completion_tokens") or tokens
             delta = ((event.get("choices") or [{}])[0]).get("delta") or {}
             if any(delta.get(k) for k in ("content", "reasoning", "reasoning_content", "tool_calls")):
                 stamps.append(time.monotonic())
@@ -85,12 +97,19 @@ def ask(body: dict, port: int, timeout: float = 600) -> dict:
     except (OSError, http.client.HTTPException, ValueError) as e:
         raise NotReady(f"{type(e).__name__}: {e}"[:200]) from e
     finally:
+        if end:
+            end.cancel()
         conn.close()
     if not done:
         raise NotReady(tr("the answer broke off"))
     span = stamps[-1] - stamps[0] if len(stamps) > 1 else 0
     return {"text": text, "calls": list(calls.values()), "seconds": time.monotonic() - start,
-            "first": stamps[0] - start if stamps else None, "tokens_s": (len(stamps) - 1) / span if span else None}
+            "first": stamps[0] - start if stamps else None, "tokens_s": (tokens - 1) / span if span and tokens else None}
+
+
+def _hang_up(sock: socket.socket) -> None:
+    with contextlib.suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
 
 
 def request(task: Task) -> dict:
@@ -111,17 +130,32 @@ def code_of(answer: str) -> str:
 def run_code(code: str, tests: str) -> bool:
     """Does the code pass? A secret word at the very end: ending early with exit code 0 is no success."""
     word = secrets.token_hex(16)
-    limit = f"import resource; resource.setrlimit(resource.RLIMIT_CPU, ({CODE_S}, {CODE_S}))\n"
+    limit = (f"import resource; resource.setrlimit(resource.RLIMIT_CPU, ({CODE_S}, {CODE_S}))\n"
+             f"resource.setrlimit(resource.RLIMIT_FSIZE, ({CODE_OUTPUT}, {CODE_OUTPUT}))\n")
     program = f"{limit}exec(compile({code!r}, 'answer', 'exec'), globals())\n{tests}\nprint({word!r})\n"
-    cmd = ["/usr/bin/sandbox-exec", "-D", f"HOME={Path.home()}", "-D", f"PYTHON={Path(sys.base_prefix).resolve()}", "-p", SANDBOX,
+    cmd = ["/usr/bin/sandbox-exec", "-D", f"PYTHON={Path(sys.base_prefix).resolve()}", "-p", SANDBOX,
            str(Path(sys.executable).resolve()), "-I", "-S", "-c", program]
-    try:
-        p = subprocess.run(cmd, cwd="/", env={}, stdin=subprocess.DEVNULL, capture_output=True, timeout=CODE_S + 5)
-    except subprocess.TimeoutExpired:
-        return False
-    if b"sandbox-exec:" in p.stderr or b"sandbox_apply" in p.stderr:
-        raise NotReady(tr("the sandbox for the code does not work: {error}", error=p.stderr.decode("utf-8", "replace")[-200:]))
-    return p.returncode == 0 and p.stdout.decode("utf-8", "replace").strip().endswith(word)
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:        # a file: the system limits its size
+        p = subprocess.Popen(cmd, cwd="/", env={}, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        try:
+            deadline = time.monotonic() + CODE_S + 5
+            while p.poll() is None and time.monotonic() < deadline and _megabytes(p.pid) < CODE_MB:
+                time.sleep(0.05)
+        finally:
+            if stopped := p.poll() is None:
+                p.kill()
+            p.wait()
+        out.seek(0)
+        err.seek(0)
+        output, error = out.read().decode("utf-8", "replace"), err.read().decode("utf-8", "replace")
+    if "sandbox-exec:" in error or "sandbox_apply" in error:
+        raise NotReady(tr("the sandbox for the code does not work: {error}", error=error[-200:]))
+    return not stopped and p.returncode == 0 and output.strip().endswith(word)
+
+
+def _megabytes(pid: int) -> float:
+    out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True, timeout=10).stdout.strip()
+    return int(out) / 1024 if out else 0
 
 
 def judge(task: Task, reply: dict) -> bool:
@@ -137,38 +171,49 @@ def judge(task: Task, reply: dict) -> bool:
 # ── Measuring ──────────────────────────────────────────────────
 def memory_gb(port: int) -> float | None:
     """Memory of a model server including what the GPU uses of it."""
-    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, IndexError):
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, IndexError, TypeError):
         pid = subprocess.run(["lsof", "-nP", f"-tiTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True, timeout=10).stdout.split()[0]
         out = subprocess.run(["footprint", "-f", "bytes", "-p", pid], capture_output=True, text=True, timeout=30).stdout
         return round(int(re.search(r"phys_footprint: (\d+) B", out)[1]) / 1e9, 1)
     return None
 
 
-def measure(model: str, port: int) -> dict:
+def _median(values: list, digits: int) -> float | None:
+    return round(statistics.median(values), digits) if None not in values else None
+
+
+def measure(model: str, port: int, left=lambda: ASK_S) -> dict:
     """The first request loads and warms up and is not counted."""
     body = {"model": model, "max_tokens": SPEED_TOKENS, "messages": [{"role": "user", "content": SPEED}]}
-    ask({**body, "max_tokens": 5}, port)
-    runs = [ask(body, port) for _ in range(SPEED_RUNS)]
-    return {"tokens_s": round(statistics.median(r["tokens_s"] or 0 for r in runs), 1),
-            "first_s": round(statistics.median(r["first"] or 0 for r in runs), 2),
+    ask({**body, "max_tokens": 5}, port, left())
+    runs = [ask(body, port, left()) for _ in range(SPEED_RUNS)]
+    return {"tokens_s": _median([r["tokens_s"] for r in runs], 1), "first_s": _median([r["first"] for r in runs], 2),
             "memory_gb": memory_gb(config.TARGETS[config.PUBLIC_MODELS[model][0]].port)}
 
 
 def evaluate(port: int = config.GATEWAY_PORT, tasks=TASKS, say=lambda text: None, extra: dict | None = None) -> dict:
     """Ask everything. extra: fields for every request, to try other settings."""
-    start = time.time()
-    result = {"time": round(start), "versions": {p: versions._package(versions.PIPX_VENVS / p / "bin/python", p) for p in ("mlx-lm", "mlx-vlm")},
+    begin = time.monotonic()            # stands still while the Mac sleeps
+    deadline = begin + ALL_S
+    with contextlib.suppress(OSError):      # ends with this process
+        subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL)
+
+    def left() -> float:
+        if (rest := deadline - time.monotonic()) <= 0:
+            raise NotReady(tr("it takes longer than {n} minutes", n=ALL_S // 60))
+        return min(ASK_S, rest)
+    result = {"time": round(time.time()), "versions": {p: versions._package(versions.PIPX_VENVS / p / "bin/python", p) for p in ("mlx-lm", "mlx-vlm")},
               "models": {name: t.hf_id for name, t in config.TARGETS.items()}, "tasks": {}, "speed": {}}
     for n, task in enumerate(tasks, 1):
         if task.model in ("qwen-fast", "qwen-coder") and task.model not in result["speed"]:
             say(tr("measuring the speed of {model} …", model=task.model))
-            result["speed"][task.model] = measure(task.model, port)
-        reply = ask({**request(task), **(extra or {})}, port)
+            result["speed"][task.model] = measure(task.model, port, left)
+        reply = ask({**request(task), **(extra or {})}, port, left())
         ok = judge(task, reply)
         result["tasks"][task.id] = {"ok": ok, "print": task.fingerprint, "group": task.group, "seconds": round(reply["seconds"], 1),
                                     **({} if ok else {"answer": reply["text"][-3000:] or json.dumps(reply["calls"])})}
         say(f"{'✓' if ok else '✗'} {n:2}/{len(tasks)}  {tr(GROUPS[task.group]):14} {task.id:12} {reply['seconds']:5.1f} s")
-    result["seconds"] = round(time.time() - start)
+    result["seconds"] = round(time.monotonic() - begin)
     return result
 
 
@@ -223,7 +268,7 @@ def summary(result: dict) -> str:
     for t in result["tasks"].values():
         groups.setdefault(t["group"], []).append(t["ok"])
     parts = [f"{tr(GROUPS[name])} {sum(oks)}/{len(oks)}" for name, oks in groups.items()]
-    speed = [f"{m.removeprefix('qwen-')} {s['tokens_s']} {tr('tokens/s')}" + (f", {s['memory_gb']} GB" if s.get("memory_gb") else "")
+    speed = [f"{m.removeprefix('qwen-')} {s['tokens_s'] or '?'} {tr('tokens/s')}" + (f", {s['memory_gb']} GB" if s.get("memory_gb") else "")
              for m, s in result["speed"].items()]
     return " · ".join(parts + speed)
 

@@ -83,9 +83,9 @@ class TestSchedule(RecoveryCase):
                 self.assertEqual((trials.call_count, bool(self.state)), (runs, saved))
 
     def test_newest_by_name_and_only_automatic_ones(self):
-        for name in ("webui-2026-12-08_2059.db", "webui-2026-12-25_115554.db", "webui-2026-12-26_0900-before-x.db", "webui-2026-12-25_115554-2.db"):
+        for name in ("webui-2026-12-08_2059.db", "webui-2026-12-25_115554.db", "webui-2026-12-26_0900-before-x.db", "webui-2026-12-25_115554-2.db", "webui-2026-12-25_115554-10.db"):
             (self.folder / name).touch()
-        self.assertEqual(rec.newest("webui", ".db").name, "webui-2026-12-25_115554.db")
+        self.assertEqual(rec.newest("webui", ".db").name, "webui-2026-12-25_115554-10.db")
         self.assertIsNone(rec.newest("mempalace", ".tar.gz"))
 
     def test_a_crash_does_not_cost_the_report(self):
@@ -101,7 +101,7 @@ class TestTrials(RecoveryCase):
             return rec.Recovery(self.job).trials()
 
     def test_bad_backup_is_an_error_a_missing_program_is_not(self):
-        self.assertTrue(self.trial("webui", "never asked"))                     # no backup at all
+        self.assertFalse(self.trial("webui", "never asked"))                    # no backup at all: again tomorrow
         self.database()
         self.assertTrue(self.trial("webui", "fine"))
         self.assertTrue(self.trial("webui", ValueError("damaged")))
@@ -109,7 +109,7 @@ class TestTrials(RecoveryCase):
         self.assertFalse(self.trial("webui", OSError("disk full")))
         self.assertEqual([level for _, level in self.checks()], [lib.FAIL, lib.OK, lib.FAIL, lib.WARN, lib.WARN])
 
-    def webui(self, backup, answer=(0, '{"user": 1, "chat": 3}'), image=0, pull=0, start=0):
+    def webui(self, backup, answer=(0, '{"user": 1, "chat": 3}'), image=0, pull=0, start=0, running="true", left=""):
         self.commands = []
 
         def run(cmd, **k):
@@ -117,7 +117,9 @@ class TestTrials(RecoveryCase):
             if cmd[1] == "run":
                 self.volume = Path(cmd[cmd.index("-v") + 1].split(":")[0])
                 self.assertEqual((self.volume / "webui.db").read_bytes(), backup.read_bytes())
-            return {"image": (image, ""), "pull": (pull, "no network"), "run": (start, "id"), "exec": answer, "logs": (0, "Traceback\nno such table")}.get(cmd[1], (0, ""))
+            if cmd[:3] == ["docker", "image", "rm"]:
+                return 0, ""
+            return {"inspect": (0, running), "ps": (0, left), "image": (image, ""), "pull": (pull, "no network"), "run": (start, "id"), "exec": answer, "logs": (0, "Traceback\nno such table")}.get(cmd[1], (0, ""))
         with tempfile.TemporaryDirectory() as d, mock.patch.multiple(rec, run=run, _image_tag=lambda *a: "0.14.3", START_S=0):
             return rec.try_webui(backup, Path(d))
 
@@ -127,7 +129,8 @@ class TestTrials(RecoveryCase):
         self.assertIn("3 Chats", self.webui(backup))
         started = next(c for c in self.commands if c[1] == "run")
         self.assertEqual(started[started.index("--network") + 1], "none")       # it must not reach the models or the internet
-        self.assertEqual(self.commands[-1][:3], ["docker", "rm", "-f"])
+        self.assertIn(["docker", "rm", "-f", started[started.index("--name") + 1]], self.commands)
+        self.assertNotIn("--rm", started)                                       # its log would be gone with it
         self.assertEqual((backup.read_bytes(), sorted(p.name for p in self.folder.iterdir())), (content, [backup.name]))
 
     def test_open_webui_backup_that_does_not_work(self):
@@ -135,7 +138,9 @@ class TestTrials(RecoveryCase):
         for answer in ((1, ""), (0, '{"user": 1, "chat": 2}')):
             with self.subTest(answer), self.assertRaises(ValueError):
                 self.webui(backup, answer)
-            self.assertEqual(self.commands[-1][:3], ["docker", "rm", "-f"])      # whatever happened, the container goes
+            self.assertIn(["docker", "rm", "-f"], [c[:3] for c in self.commands])      # whatever happened, the container goes
+        with self.assertRaisesRegex(ValueError, "no such table"):
+            self.webui(backup, (1, ""), running="false")                       # ended by itself: its log says why
         with self.assertRaises(ValueError):
             self.webui(self.database("webui-2026-12-21_093000.db", users=0), (0, '{"user": 0, "chat": 3}'))
         broken = self.folder / "webui-2026-12-22_093000.db"
@@ -149,12 +154,21 @@ class TestTrials(RecoveryCase):
         for more in ({"image": 1, "pull": 1}, {"start": 125}):
             with self.subTest(more), self.assertRaises(rec.CannotTry):
                 self.webui(backup, **more)
-        self.assertIn("3 Chats", self.webui(backup, image=1))                   # loaded first
+            if "start" in more:
+                self.assertIn(["docker", "rm", "-f"], [c[:3] for c in self.commands])  # it can exist although docker gave up
+        self.assertIn("3 Chats", self.webui(backup, image=1))                   # loaded first, and only then removed again
+        self.assertEqual(self.commands[-1][:3], ["docker", "image", "rm"])
+        self.webui(backup)
+        self.assertNotIn(["docker", "image", "rm"], [c[:3] for c in self.commands])
+        with mock.patch.object(rec, "wait_until", lambda check, *a: check()):
+            for answer in ((0, '{"user": 1, "chat": 3}'), (0, '{"user": 1, "chat": 2}')):
+                with self.subTest(answer), self.assertRaisesRegex((rec.CannotTry, ValueError), "ai-recovery-.*ließ sich nicht entfernen"):
+                    self.webui(backup, answer, left="abc")
         with mock.patch.object(rec, "_image_tag", lambda *a: ""), self.assertRaises(rec.CannotTry), tempfile.TemporaryDirectory() as d:
             rec.try_webui(backup, Path(d))
 
     SERVER = """#!/usr/bin/env python3
-import json, sys
+import json, os, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 args = sys.argv
@@ -164,10 +178,13 @@ if mode == "crash": sys.exit("cannot open the palace")
 class H(BaseHTTPRequestHandler):
     def send(self, data):
         self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(data).encode())
-    def do_GET(self): self.send({"palace": {"sqlite_integrity": {"ok": mode != "damaged"}}})
+    def allowed(self):
+        if self.headers["Authorization"] == "Bearer " + os.environ["MEMPALACE_MCP_HTTP_TOKEN"] or mode == "open" or self.path == "/healthz": return True
+        self.send_response(401); self.end_headers()
+    def do_GET(self): self.allowed() and self.send({"palace": {"sqlite_integrity": {"ok": mode != "damaged"}}})
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))        # answering earlier can break the connection
-        self.send({"result": {"isError": mode == "search"}})
+        self.allowed() and self.send({"result": {"isError": mode == "search"}})
     def log_message(self, *a): pass
 HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), H).serve_forever()
 """
@@ -185,7 +202,7 @@ HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), H).serve_forever(
         program.write_text(self.SERVER)
         program.chmod(0o755)
         started = []
-        popen = rec.subprocess.Popen
+        popen, rec_end = rec.subprocess.Popen, rec.end_group
 
         def start(cmd, *a, **k):
             proc = popen(cmd, *a, **k)
@@ -194,18 +211,25 @@ HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), H).serve_forever(
             return proc
         self.use(MEMPALACE_PY=self.folder / "python")
         with mock.patch.object(rec.subprocess, "Popen", side_effect=start):
-            for mode, good in (("fine", True), ("crash", False), ("damaged", False), ("search", False)):
+            for mode, good in (("fine", True), ("crash", False), ("damaged", False), ("search", False), ("open", None)):
                 with self.subTest(mode), tempfile.TemporaryDirectory() as d:
-                    context = contextlib.nullcontext() if good else self.assertRaises(ValueError)
+                    context = contextlib.nullcontext() if good else self.assertRaises(rec.CannotTry if good is None else ValueError)
                     with context:
                         rec.try_mempalace(self.palace(mode), Path(d))
-        self.assertEqual(len(started), 4)
+            with tempfile.TemporaryDirectory() as d, mock.patch.object(rec, "end_group", lambda *a: rec_end(*a) and False), \
+                    self.assertRaisesRegex(ValueError, "(?s)Integrität.*ließ sich nicht beenden"):        # both are said
+                rec.try_mempalace(self.palace("damaged"), Path(d))
+        self.assertEqual(len(started), 6)
         self.assertTrue(all(p.returncode is not None for p in started), "nothing may keep running")
 
     def test_archive_that_is_none(self):
         cut = self.folder / "mempalace-2026-12-24_093000.tar.gz"
         cut.write_bytes(self.palace("fine").read_bytes()[:60])
-        for path in (cut, self.palace("x", member="config.json")):
+        damaged = self.folder / "mempalace-2026-12-23_093000.tar.gz"
+        data = bytearray(self.palace("fine" * 5000).read_bytes())
+        data[-8:-4] = b"0000"                                       # the checksum of gzip
+        damaged.write_bytes(data)
+        for path in (cut, damaged, self.palace("x", member="config.json")):
             with self.subTest(path), tempfile.TemporaryDirectory() as d, self.assertRaises(ValueError):
                 rec.try_mempalace(path, Path(d))
 

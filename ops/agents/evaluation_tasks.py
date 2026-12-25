@@ -7,6 +7,7 @@ are no longer compared.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 
@@ -17,6 +18,7 @@ class Task:
     model: str                  # qwen-coder | qwen-fast | qwen-daily | qwen-vision
     prompt: str
     expect: str = ""            # pattern for the whole answer
+    data: str = ""              # or the JSON it has to be, in any order
     tests: str = ""             # Python that fails if the code of the answer is wrong
     tool: str = ""              # expected call of the tool "lookup", as JSON
     image: str = ""             # file in scripts/testdata
@@ -36,8 +38,8 @@ def _code(id: str, prompt: str, tests: str) -> Task:
                 tests=tests, max_tokens=900)
 
 
-def _fact(id: str, prompt: str, expect: str, model: str = "qwen-fast", max_tokens: int = 200) -> Task:
-    return Task(id, model, prompt, expect=expect, max_tokens=max_tokens)
+def _fact(id: str, prompt: str, expect: str, model: str = "qwen-fast", max_tokens: int = 200, data: str = "") -> Task:
+    return Task(id, model, prompt, expect=expect, data=data, max_tokens=max_tokens)
 
 
 RAISES = """
@@ -135,7 +137,7 @@ ANSWERS = [
           r"Clara\W*"),
     _fact("json", "Extract the data as JSON with exactly the keys name, city and age (number). Only the JSON, no code block: "
           "\"Last spring Mira Holt, 42, moved from Leeds to Porto.\"",
-          r'\{\s*"name":\s*"Mira Holt",\s*"city":\s*"Porto",\s*"age":\s*42\s*\}'),
+          "", data='{"name": "Mira Holt", "city": "Porto", "age": 42}'),
     _fact("sort", "Sortiere absteigend und antworte nur mit den Zahlen, durch Komma getrennt: 7, 42, 19, 3, 88, 21",
           r"88, ?42, ?21, ?19, ?7, ?3\W*"),
     _fact("swim", "What is the past participle of \"to swim\"? Answer with one word.", r"swum\W*"),
@@ -162,4 +164,9 @@ TASKS = ANSWERS + CODE + IMAGES         # by model: Coder and Vision are never l
 
 
 def matches(task: Task, answer: str) -> bool:
+    if task.data:
+        try:
+            return json.dumps(json.loads(answer), sort_keys=True) == json.dumps(json.loads(task.data), sort_keys=True)
+        except ValueError:
+            return False
     return bool(re.fullmatch(task.expect, answer.strip().strip("*").strip(), re.I))

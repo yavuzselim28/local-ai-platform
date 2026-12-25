@@ -179,12 +179,17 @@ def new_backup(folder: Path, prefix: str, suffix: str) -> Path:
     return path
 
 
-def prune_backups(folder: Path, prefix: str, suffix: str, keep: int) -> None:
-    """Keep the last `keep` automatic backups. Only names new_backup() gives (until 2026-12-24 without seconds) count:
-    files with a name added by hand (webui-…-before-x.db) are never deleted."""
+def automatic_backups(folder: Path, prefix: str, suffix: str) -> list[Path]:
+    """Oldest first. Only names new_backup() gives (until 2026-12-24 without seconds) count, not those with a name added by
+    hand (webui-…-before-x.db)."""
     auto = re.compile(rf"{re.escape(prefix)}-(\d{{4}}-\d\d-\d\d_\d{{4}})(?:(\d\d)(?:-(\d+))?)?{re.escape(suffix)}")
-    found = [(m[1], m[2] or "00", int(m[3] or 1), p) for p in folder.iterdir() if (m := auto.fullmatch(p.name))]
-    for *_, old in sorted(found)[:-keep]:
+    found = [(m[1], m[2] or "00", int(m[3] or 1), p) for p in folder.glob("*") if (m := auto.fullmatch(p.name))]
+    return [p for *_, p in sorted(found)]
+
+
+def prune_backups(folder: Path, prefix: str, suffix: str, keep: int) -> None:
+    """Keep the last `keep` automatic backups."""
+    for old in automatic_backups(folder, prefix, suffix)[:-keep]:
         old.unlink()
 
 

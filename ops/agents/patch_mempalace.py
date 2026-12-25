@@ -51,12 +51,12 @@ class MemPalace(Component):
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         dest = new_backup(BACKUP_DIR, "mempalace", ".tar.gz")
         try:
+            dest.touch(0o600)           # only for the owner, also while it is written
             with tarfile.open(dest, "w:gz") as tar:
                 tar.add(MEMPALACE_HOME, arcname=".mempalace", filter=lambda t: None if "/locks" in t.name else t)
         except OSError:
             dest.unlink(missing_ok=True)
             return None
-        dest.chmod(0o600)
         prune_backups(BACKUP_DIR, "mempalace", ".tar.gz", KEEP_BACKUPS)
         return dest
 

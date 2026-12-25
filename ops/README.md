@@ -139,15 +139,15 @@ database (`agents/webui_db.py`).
 
 ## Do the models still answer as well?
 `ai eval` asks the local models 30 fixed, invented tasks (about 2½ minutes): questions with one right answer, programs that are
-run against tests, one picture. Programs of the model run in a sandbox without network, without writing and without access to the
-home folder. Every programming task has a sample solution that must pass its own tests (`ops/test_evaluation.py`).
+run against tests, one picture. Programs of the model run in a sandbox that can only read Python itself, with limited time, memory
+and output. Every programming task has a sample solution that must pass its own tests (`ops/test_evaluation.py`).
 
 - The result is compared with the last one, `ai eval --last` shows it again. The mlx-lm update does the same before and after.
 - It **only advises**: no update is rolled back and no release is blocked because of it.
 - A warning needs two more unsolved than newly solved tasks, 25 % less speed or 20 % more memory.
-- Measured noise (2026-12-25, two unchanged runs): the same 28 of 30 tasks both times, Daily 17.2 and 17.1 tokens/s, Coder 90 and
-  77 tokens/s (test suites ran during the second one), the same memory. With a temperature of 1.6 instead of 0, 10 of the first 13
-  tasks failed. Smaller losses than that have not been measured.
+- Measured noise (2026-12-25, four unchanged runs): the same 28 of 30 tasks every time. Daily 17.5 tokens/s both times, Coder 91.8
+  and 91.0, the same memory. With test suites running at the same time the Coder lost 15 %. With a temperature of 1.6 instead of
+  0, 10 of the first 13 tasks failed. Smaller losses than that have not been measured.
 - Do not chat and do not run anything heavy meanwhile: both change the speed.
 
 ## Deliberately NOT automatic
