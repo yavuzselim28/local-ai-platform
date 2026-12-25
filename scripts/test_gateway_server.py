@@ -123,7 +123,7 @@ class TestThinkBudget(unittest.TestCase):
                                  (("k",), "²." + good.split(".")[1], False), (("k",), good, True), (("new", "k"), good, True), ((), good, False), ((), proof("", now), False)):
             ring = KeyRing(static=keys)
             with self.subTest(keys=keys, sent=sent), mock.patch.object(self.gateway.app, "keys", ring):
-                request = urllib.request.Request(url, headers={"X-Qwen-Dashboard": sent.encode().decode("latin-1")})
+                request = urllib.request.Request(url, headers={"X-Qwen-Dashboard": sent})
                 with urllib.request.urlopen(request, timeout=3) as response:
                     self.assertEqual("activity" in json.load(response), seen)      # the rest of /health stays open to all
 
@@ -139,8 +139,9 @@ class TestThinkBudget(unittest.TestCase):
                     raise ValueError("no")
                 return {}, {"pages": 1, "ocr_pages": asks}
             request = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/layout-parsing", b"{}", {"Content-Type": "application/json"})
-            with mock.patch("gateway.server.layout_parsing", layout), mock.patch("gateway.server.target_up", return_value=True), contextlib.suppress(urllib.error.HTTPError):
-                urllib.request.urlopen(request, timeout=5).read()
+            with mock.patch("gateway.server.layout_parsing", layout), mock.patch("gateway.server.target_up", return_value=True), \
+                    self.assertRaises(urllib.error.HTTPError) if fails else contextlib.nullcontext():
+                urllib.request.urlopen(request, timeout=5).close()
         for asks, fails in ((0, False), (3, False), (2, True)):
             recognize(asks, fails)
         self.assertEqual((seen, self.gateway.app.activity.snapshot()["active"]), ([{}, {"ocr": 1}, {"ocr": 1}], {}))

@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import errno
+import hmac
 import http.client
 import json
 import os
@@ -159,9 +160,9 @@ room_file = lru_cache(maxsize=1)(database)
 def meeting():
     """The latest messages of the meeting room: what was written there on purpose, for everybody who takes part."""
     with contextlib.suppress(OSError, sqlite3.Error, subprocess.SubprocessError):
-        view = Room(room_file()).read()
+        view = Room(room_file()).read(last=5)
         return {"id": view["id"], "open": bool(view["open"]), "topics": len(view["topics"]),
-                "messages": [[m["ts"], m["author"], m["kind"], m["text"][:600]] for m in view["messages"][-5:]]}
+                "messages": [[m["ts"], m["author"], m["kind"], m["text"][:600]] for m in view["messages"]]}
     return None
 
 
@@ -211,7 +212,7 @@ def write_meeting(data):
         room.start(data.get("text"))
     elif action == "send":
         room.post(topic, data.get("text"))
-    elif action == "stop" and type(topic) is int:
+    elif action == "stop" and type(topic) is int and 0 <= topic < 2**63:
         room.stop(topic)
     else:
         raise ValueError(tr("Invalid meeting message."))
@@ -228,16 +229,18 @@ class Handler(BaseHTTPRequestHandler):
         return bool(self.token) and secrets.compare_digest(self.headers.get("X-Arcade-Token", "").encode(), self.token.encode())
 
     def do_POST(self):
+        length = self.headers.get("Content-Length", "")
+        length = int(length) if length.isdecimal() and len(length) < 8 else 0
+        body = self.rfile.read(min(length, 65536))          # also of a refused request, otherwise the answer may not arrive
         if not self.host_ok() or not self.token_ok() or self.headers.get("Origin") != f"http://{self.headers['Host']}":
             return self.send_error(403)
-        length = self.headers.get("Content-Length", "")
-        if self.path != "/meeting" or not length.isdecimal() or not 0 < int(length) <= 32768:
+        if self.path != "/meeting" or not 0 < length <= 32768:
             return self.send_error(400)
         try:
-            data = json.loads(self.rfile.read(int(length)))
+            data = json.loads(body)
             write_meeting(data if isinstance(data, dict) else {})
             code, reply = 200, {"meeting": meeting()}
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return self.send_error(400)
         except (ValueError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
             code, reply = 409, {"error": str(error)}
@@ -248,10 +251,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(403)
         if self.path == "/":
             kind, body = "text/html", page()
-        elif self.path in ("/state", "/alive"):
+        elif re.fullmatch("/alive/[0-9a-f]{32}", self.path) and self.token:
+            kind, body = "text/plain", answer(self.token, self.path[7:])
+        elif self.path == "/state":
             if not self.token_ok():
                 return self.send_error(403)
-            kind, body = "application/json", json.dumps(snapshot() if self.path == "/state" else {}).encode()
+            kind, body = "application/json", json.dumps(snapshot()).encode()
         else:
             return self.send_error(404)
         self.respond(kind, body)
@@ -263,8 +268,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
                          "connect-src 'self'; frame-ancestors 'none'")
         self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        with contextlib.suppress(ConnectionError):      # the page was closed meanwhile
+            self.end_headers()
+            self.wfile.write(body)
 
     def log_message(self, *args):
         pass
@@ -276,12 +282,17 @@ def build_parser():
     return parser
 
 
+def answer(token, nonce):
+    return hmac.new(token.encode(), nonce.encode(), "sha256").hexdigest().encode()
+
+
 def already_running(token):
-    """Is it ours? Only the dashboard of this account knows the token. A stale one gives nothing away."""
+    """Is it ours? It has to prove that it knows the token, which is not sent: anybody could be listening there."""
+    nonce = secrets.token_hex(16)
     with contextlib.suppress(OSError, http.client.HTTPException):
         with contextlib.closing(http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)) as conn:
-            conn.request("GET", "/alive", headers={"X-Arcade-Token": token})
-            return bool(token) and conn.getresponse().status == 200
+            conn.request("GET", "/alive/" + nonce)
+            return bool(token) and hmac.compare_digest(conn.getresponse().read(100), answer(token, nonce))
     return False
 
 

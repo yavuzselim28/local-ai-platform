@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -70,6 +71,17 @@ class TestMeeting(unittest.TestCase):
         self.assertEqual(view["id"], first)
         self.assertEqual([m["text"] for m in view["messages"]], ["one again"])
 
+    def test_what_can_be_written(self):
+        topic = self.room.start("hello")
+        for good in ("a\u00a0b", "\U0001f469\u200d\U0001f4bb", "a\n\tb"):
+            self.room.post(topic, good)
+        for bad in ("\x1b[2J", "a\x00", "\u202eabc", "\ud800", " ", None):
+            with self.subTest(repr(bad)), self.assertRaises(ValueError):
+                self.room.post(topic, bad)
+        self.assertEqual([m["text"] for m in self.room.read(last=2)["messages"]], ["\U0001f469\u200d\U0001f4bb", "a\n\tb"])
+        with patch("meeting.database", return_value=self.room.path), self.assertRaises(ValueError):
+            meeting.main(["send", "x", "--topic", "9" * 20])
+
     def test_user_decides(self):
         topic = self.room.start("hello")
         with self.assertRaises(ValueError):
@@ -98,6 +110,9 @@ class TestMeeting(unittest.TestCase):
                                     stdout=subprocess.PIPE, text=True)
             self.addCleanup(proc.stdout.close)
             self.addCleanup(proc.wait, timeout=5)
+            stuck = threading.Timer(20, proc.kill)          # no answer: the test fails instead of waiting for ever
+            stuck.start()
+            self.addCleanup(stuck.cancel)
             self.addCleanup(proc.stdin.close)
 
             def send(method, **params):

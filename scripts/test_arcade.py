@@ -89,13 +89,13 @@ class TestArcade(unittest.TestCase):
             start = {"action": "start", "text": "one"}
             for more, code in (({"token": ""}, 403), ({"token": "old"}, 403), ({"origin": "http://example.org"}, 403), ({"path": "/state"}, 400)):
                 self.assertEqual(post(start, **more)[0], code)
-            self.assertEqual([post(bad)[0] for bad in ("", "{", "x" * 32769)], [400] * 3)
+            self.assertEqual([post(bad)[0] for bad in ("", "{", "x" * 32769, "x" * 65000)], [400] * 4)
             self.assertFalse(arcade.room_file().exists())
             self.assertEqual(post(start)[0], 200)
             code, reply = post({"action": "send", "topic": 1, "text": "two"})
             self.assertEqual((code, [m[1:] for m in json.loads(reply)["meeting"]["messages"]]), (200, [["user", "topic", "one"], ["user", "message", "two"]]))
             for bad in ([], {"action": "decide", "topic": 1, "text": "x"}, {"action": "send", "topic": "1", "text": "x"}, {"action": "send", "topic": 1},
-                        {"action": "stop"}, {"action": "send", "topic": 9, "text": "x"}):
+                        {"action": "stop"}, {"action": "stop", "topic": 10**20}, {"action": "send", "topic": 9, "text": "x"}, {"action": "send", "topic": 10**20, "text": "x"}):
                 with self.subTest(bad):
                     code, reply = post(bad)
                     self.assertEqual((code, bool(json.loads(reply)["error"])), (409, True))
@@ -180,6 +180,26 @@ class TestArcade(unittest.TestCase):
             arcade.open_page("http://127.0.0.1/#secret")
         self.assertNotIn("secret", str(run.call_args.args))
         self.assertIn("secret", run.call_args.kwargs["input"])
+
+    def test_a_foreign_listener_is_not_ours(self):
+        asked = []
+
+        class Foreign(arcade.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path + str(self.headers))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"yes")
+
+            def log_message(self, *args):
+                pass
+        server = arcade.ThreadingHTTPServer(("127.0.0.1", 0), Foreign)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with patch.object(arcade, "PORT", server.server_address[1]):
+            self.assertFalse(arcade.already_running("the-token"))
+        self.assertEqual((len(asked), "the-token" in str(asked)), (1, False))
 
     def test_page_in_both_languages(self):
         for code, text in (("en", "const texts={};"), ("de", "Einsatzplan")):

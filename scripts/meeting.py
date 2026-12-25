@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 from i18n import tr
@@ -28,8 +29,9 @@ def database():
 
 
 def clean(text):
+    # control characters could steer the terminal, and direction marks (but not the joiners of emoji) hide what it says
     if not isinstance(text, str) or not 1 <= len(text.strip()) <= 4000 or any(
-            not ch.isprintable() and ch not in "\r\n\t" for ch in text):
+            unicodedata.category(ch) in ("Cc", "Cs") and ch not in "\r\n\t" or ch in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" for ch in text):
         raise ValueError(tr("Enter 1 to 4000 printable characters."))
     return text.strip()
 
@@ -56,16 +58,19 @@ class Room:
 
     @staticmethod
     def current(db, topic=None):
+        if topic is not None and not 0 <= topic < 2**63:
+            raise ValueError(tr("No meeting found."))
         row = db.execute("SELECT id, open FROM topics WHERE ? IS NULL OR id=? "
                          "ORDER BY open DESC, id DESC LIMIT 1", (topic, topic)).fetchone()
         return dict(row) if row else {"id": 0, "open": 0}
 
-    def read(self, topic=None, after=0):
+    def read(self, topic=None, after=0, last=-1):
+        """last: only so many of the newest messages."""
         if not self.path.exists():
             return {"id": 0, "open": 0, "topics": [], "messages": []}
         with self.connect() as db:
             result = self.current(db, topic)
-            rows = db.execute("SELECT * FROM messages WHERE topic=? AND id>? ORDER BY id", (result["id"], after))
+            rows = db.execute("SELECT * FROM messages WHERE topic=? AND id>? ORDER BY id DESC LIMIT ?", (result["id"], after, last)).fetchall()[::-1]
             topics = db.execute("SELECT id FROM topics WHERE open=1 ORDER BY id")
             return {**result, "topics": [row[0] for row in topics], "messages": [dict(row) for row in rows]}
 
@@ -87,7 +92,7 @@ class Room:
             raise ValueError(tr("Invalid meeting message."))
         if author != "user" and kind == "decision":
             raise ValueError(tr("Only the user can record a decision."))
-        if type(topic) is not int:
+        if type(topic) is not int or not 0 <= topic < 2**63:
             raise ValueError(tr("Invalid meeting message."))
         with self.connect(True) as db:
             if not db.execute("SELECT 1 FROM topics WHERE id=? AND open=1", (topic,)).fetchone():

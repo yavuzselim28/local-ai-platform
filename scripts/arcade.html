@@ -88,7 +88,7 @@ footer{margin-top:15px;line-height:1.7;font-size:12px}
 <script>
 const $=id=>document.getElementById(id);
 const texts={};     // filled in by the server
-function takeToken(){if(location.hash.length>1&&location.protocol!=='file:'){localStorage.setItem('token',location.hash.slice(1));history.replaceState(null,'',location.pathname)}}
+function takeToken(){if(location.hash.length>1&&location.protocol!=='file:'){sessionStorage.setItem('token',location.hash.slice(1));history.replaceState(null,'',location.pathname)}}
 takeToken();
 addEventListener('hashchange',takeToken);      // the address of a new start, pasted into a tab that is open
 const T=(s,v={})=>(texts[s]||s).replace(/\{(\w+)\}/g,(m,k)=>v[k]??m);
@@ -280,14 +280,15 @@ $('draft').setAttribute('aria-label',$('draft').placeholder);
 async function write(action){
  if(sending||demo)return;
  sending=true;$('roomError').textContent='';
+ const text=$('draft').value;
  try{
-  const res=await fetch('/meeting',{method:'POST',headers:{'X-Arcade-Token':localStorage.getItem('token')||'','Content-Type':'application/json'},
-   body:JSON.stringify({action,topic,text:$('draft').value}),signal:AbortSignal.timeout(7000)});
+  const res=await fetch('/meeting',{method:'POST',headers:{'X-Arcade-Token':sessionStorage.getItem('token')||'','Content-Type':'application/json'},
+   body:JSON.stringify({action,topic,text}),signal:AbortSignal.timeout(7000)});
   if(res.status!==200&&res.status!==409)throw Error();
   const reply=await res.json();
   if(reply.error)$('roomError').textContent=reply.error;
-  else{if(action!=='stop')$('draft').value='';renderRoom(reply.meeting)}
- }catch{$('roomError').textContent=T('Not sent. The text is still here.')}
+  else{if(action!=='stop'&&$('draft').value===text)$('draft').value='';renderRoom(reply.meeting)}      // typed on meanwhile: stays
+ }catch{$('roomError').textContent=T('No answer. Check above whether it arrived. The text is still here.')}
  sending=false;
 }
 $('compose').onsubmit=e=>{e.preventDefault();write(topic?'send':'start')};
@@ -295,7 +296,7 @@ $('newTopic').onclick=()=>{if($('compose').reportValidity())write('start')};
 $('closeTopic').onclick=()=>write('stop');
 $('draft').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();$('compose').requestSubmit()}};
 function renderRoom(room){
- topic=room?.open?room.id:0;
+ if(!$('draft').value)topic=room?.open?room.id:0;      // what is being written keeps its destination
  $('compose').hidden=demo||!room;
  $('send').textContent=topic?T('Send to #{n}',{n:topic}):T('Open topic');
  $('newTopic').hidden=$('closeTopic').hidden=!topic;
@@ -336,7 +337,7 @@ async function tick(){
   msg=T('DEMO with simulated data. For live data run ai dashboard.');
  }else{
   try{
-   const res=await fetch('/state',{headers:{'X-Arcade-Token':localStorage.getItem('token')||''},signal:AbortSignal.timeout(5500)});
+   const res=await fetch('/state',{headers:{'X-Arcade-Token':sessionStorage.getItem('token')||''},signal:AbortSignal.timeout(5500)});
    if(res.status===403)throw T('This page is from an earlier start. Open it with ai dashboard.');
    if(!res.ok)throw Error();
    data=await res.json();

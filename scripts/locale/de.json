@@ -1027,7 +1027,7 @@
   "New topic": "Neues Thema",
   "Close topic": "Thema schließen",
   "Message to Claude and Codex": "Nachricht an Claude und Codex",
-  "Not sent. The text is still here.": "Nicht gesendet. Der Text ist noch da.",
   "Send to #{n}": "An #{n} senden",
-  "Open topic": "Thema eröffnen"
+  "Open topic": "Thema eröffnen",
+  "No answer. Check above whether it arrived. The text is still here.": "Keine Antwort. Sieh oben nach, ob es angekommen ist. Der Text ist noch da."
 }
