@@ -221,9 +221,13 @@ class TestThinkBudget(unittest.TestCase):
 
     def test_triage_does_not_collect_without_end(self):
         from gateway import stream
-        endless = iter([b'data: {"choices": [{"delta": {"reasoning": "hm"}}]}\n'] * 10_000)
+
+        def endless():                    # a model that never gets to the point
+            for _ in range(40):
+                yield b'data: {"choices": [{"delta": {"reasoning": "hm"}}]}\n'
+            self.fail("reads on after the limit")
         with mock.patch.object(stream, "TRIAGE_MAX_BYTES", 1000):
-            decision, buffered = stream.triage_peek(endless)
+            decision, buffered = stream.triage_peek(endless())
         self.assertEqual(decision, "direkt")
         self.assertLess(len(b"".join(buffered)), 1100)
 

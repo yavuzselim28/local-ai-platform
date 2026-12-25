@@ -1,4 +1,5 @@
 """Tests for updates of ArgoCD and ingress-nginx."""
+import contextlib
 import re
 import tempfile
 import unittest
@@ -84,7 +85,8 @@ class TestK8sUpdates(unittest.TestCase):
                     if cmd[0] == "curl":
                         Path(cmd[cmd.index("-o") + 1]).write_text(manifest(cmd[-1]))
                     elif "create" in cmd:
-                        return 0, "deployment.apps/ingress-nginx-controller"
+                        image = re.search(r"image: (.*)", Path(cmd[cmd.index("-f") + 1]).read_text())[1]
+                        return 0, f"Deployment|ingress-nginx-controller|{image}"
                     elif "apply" in cmd:
                         applied.append(Path(cmd[-1]).read_text())
                         return (1, "kaputt") if len(applied) == 1 else (apply_back, "")
@@ -109,7 +111,8 @@ class TestK8sUpdates(unittest.TestCase):
                     Path(cmd[cmd.index("-o") + 1]).write_text(manifest(cmd[-1]))
                     return 0, ""
                 self.assertIn("--dry-run=client", cmd)
-                return 0, "deployment.apps/ingress-nginx-controller"
+                image = re.search(r"image: (.*)", Path(cmd[cmd.index("-f") + 1]).read_text())[1]
+                return 0, f"Deployment|ingress-nginx-controller|{image}"
             a = self.agent({"source": "daily model", "affects_setup": False, "summary": ""})
             del a.apply                                    # the real one
             with self.subTest(lost), mock.patch.object(patch, "run", run):
@@ -121,12 +124,24 @@ class TestK8sUpdates(unittest.TestCase):
         good = manifest("v1.12.7")
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "x.yaml"
-            for text, rc, names, ok in ((good, 0, "namespace/x\ndeployment.apps/c", True), ("<html>v1.12.7</html>", 1, "", False),
-                                        (good, 0, "deployment.apps/other", False), (manifest("v1.12.70"), 0, "deployment.apps/c", False),
-                                        (manifest("v1.15.1"), 0, "deployment.apps/c", False)):
-                f.write_text(text)
-                with self.subTest(text=text, names=names), mock.patch.object(patch, "run", lambda *a, rc=rc, names=names, **k: (rc, names)):
+            f.write_text(good)
+            for rc, out, ok in ((0, "Namespace|x|\nDeployment|c|side:1 r/c:v1.12.7@sha256:0", True), (1, "", False), (0, "Deployment|other|r/c:v1.12.7", False),
+                                (0, "Deployment|c|r/c:v1.12.70", False), (0, "Deployment|c|r/c:v1.15.1\nDeployment|d|r/c:v1.12.7", False)):
+                with self.subTest(out=out), mock.patch.object(patch, "run", lambda *a, rc=rc, out=out, **k: (rc, out)):
                     self.assertIs(patch.usable(f, "c", "v1.12.7"), ok)
+
+    def test_a_stack_that_stays_is_a_warning_after_all_components(self):
+        done = []
+
+        @contextlib.contextmanager
+        def stack(log):
+            yield True
+            raise patch.StackLeft("still there")
+        a = PatchAgent("daily").k8s
+        a.needs_model, a.component = (lambda: True), done.append
+        with mock.patch.multiple(patch, model_ready=lambda: False, ai_stack=stack):
+            a.update()
+        self.assertEqual((done, a.r.checks[-1].level, a.r.checks[-1].message), (list(patch.K8S), lib.WARN, "still there"))
 
     def test_dry_run_changes_nothing(self):
         a = self.agent({"source": "daily model", "affects_setup": True, "summary": ""})

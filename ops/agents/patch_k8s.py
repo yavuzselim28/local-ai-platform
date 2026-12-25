@@ -4,13 +4,12 @@ Patches always; minor/major versions automatically if the scout read the release
 otherwise queued for "ai ops approve"."""
 from __future__ import annotations
 
-import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
 
 from agents.health import _gh_releases, _image_tag
-from agents.patch_base import Component, ai_stack
+from agents.patch_base import Component, StackLeft, ai_stack
 from agents.scout import DAILY, assess, auto_ok, cached, model_ready, setup_context
 from i18n import tr
 from lib import ENVIRONMENT, FAIL, INFO, OK, WARN, Update, load_state, log_change, run, save_state, version_kind
@@ -71,16 +70,17 @@ def download(url: str, dest: Path) -> bool:
 
 def usable(manifest: Path, deploy: str, version: str) -> bool:
     """Is it really the manifest of this version, complete and readable? An error page is a successful download too."""
-    rc, out = run(["kubectl", "create", "--dry-run=client", "--validate=false", "-o", "name", "-f", str(manifest)], timeout=120, stderr=False)
-    return (rc == 0 and f"deployment.apps/{deploy}" in out.split()
-            and bool(re.search(rf"image:.*:{re.escape(version)}(?![\w.-])", manifest.read_text(errors="replace"))))
+    rc, out = run(["kubectl", "create", "--dry-run=client", "--validate=false", "-f", str(manifest), "-o",
+                   'jsonpath={.kind}|{.metadata.name}|{.spec.template.spec.containers[*].image}{"\\n"}'], timeout=120, stderr=False)
+    found = [line.split("|")[2].split() for line in out.splitlines() if line.startswith(f"Deployment|{deploy}|")]
+    return rc == 0 and len(found) == 1 and any(image.split("@")[0].endswith(f":{version}") for image in found[0])
 
 
 class Kubernetes(Component):
     def update(self) -> None:
         try:
             self._update()
-        except ChildProcessError as e:      # raised at the very end: the updates themselves are done
+        except StackLeft as e:      # raised at the very end: the updates themselves are done
             self.r.add(tr("Release scout"), tr("Model"), WARN, str(e))
 
     def _update(self) -> None:

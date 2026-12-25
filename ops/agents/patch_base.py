@@ -70,6 +70,10 @@ def end_group(proc: subprocess.Popen, patience: float = 60) -> bool:
     return False
 
 
+class StackLeft(ChildProcessError):
+    """The block of ai_stack went through, but what was started for it is still running."""
+
+
 @contextmanager
 def ai_stack(log_name: str = "ai-qwen-test.log"):
     """Daily model + gateway for the duration of the block — only starts them if not already running."""
@@ -79,11 +83,15 @@ def ai_stack(log_name: str = "ai-qwen-test.log"):
     with open(STATE_DIR / log_name, "w") as log:      # the process keeps its own copy
         proc = subprocess.Popen([str(REPO_DIR / "scripts/ai-qwen.sh")], stdout=log, stderr=log,
                                 start_new_session=True, env=ENV)
+    left = tr("the stack started for a test could not be ended, please check: ai ops status")
     try:
         yield wait_until(model_ready, 180, 5)
-    finally:
+    except BaseException as e:
         if not end_group(proc):
-            raise ChildProcessError(tr("the stack started for a test could not be ended, please check: ai ops status"))
+            e.add_note(left)              # the error of the block is the more important one
+        raise
+    if not end_group(proc):
+        raise StackLeft(left)
 
 
 class Job:

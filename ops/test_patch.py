@@ -98,9 +98,12 @@ class TestPatchModes(unittest.TestCase):
 
     def test_a_stack_that_cannot_be_ended_is_reported(self):
         with mock.patch.multiple(patch_base, model_ready=lambda: False, wait_until=lambda *a: True, end_group=lambda proc: False), \
-                mock.patch.object(patch_base.subprocess, "Popen"), self.assertRaises(ChildProcessError):
-            with patch_base.ai_stack():
+                mock.patch.object(patch_base.subprocess, "Popen"):
+            with self.assertRaises(patch_base.StackLeft), patch_base.ai_stack():
                 pass
+            with self.assertRaises(ValueError) as ctx, patch_base.ai_stack():        # must not be hidden by the other one
+                raise ValueError("the real problem")
+            self.assertIn("nicht beenden", ctx.exception.__notes__[0])
 
     def test_waiting(self):
         answers = iter([False, False, True])

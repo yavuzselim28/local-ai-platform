@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def images(text: str) -> set[str]:
-    found = {m.split("@")[0] for m in re.findall(r"^\s*(?:- )?image:\s*[\"']?([\w./:@-]+)", text, re.M)}
+    found = {m.split("@")[0] for m in re.findall(r"^\s*(?:- )?image:[ \t]*[\"']?([\w./:@-]+)", text, re.M)}
     return {i.rsplit(":", 1)[0] if ":" in i.rsplit("/", 1)[-1] else i for i in found}      # a colon before the last / is a port
 
 
@@ -38,7 +38,7 @@ def used() -> set[str]:
 
 class TestThirdParty(unittest.TestCase):
     def test_search(self):
-        self.assertEqual(images("image: a/b\n  - image: 'r:5000/c/d:1'\nimage: e/f@sha256:0\nimage: g/h:1@sha256:0\nimage: r:5000/i\nimage: {{ .Values.x }}"),
+        self.assertEqual(images("image: a/b\n  - image: 'r:5000/c/d:1'\nimage: e/f@sha256:0\nimage: g/h:1@sha256:0\nimage: r:5000/i\nimage: {{ .Values.x }}\nimage:\n  repository: x"),
                          {"a/b", "r:5000/c/d", "e/f", "g/h", "r:5000/i"})
         self.assertEqual(brewed('brew install a b   # c\n  [ -x d ] || brew install --cask \\\n    e\nif x; then brew install f; fi\necho "brew install g"'),
                          {"a", "b", "e", "f"})
