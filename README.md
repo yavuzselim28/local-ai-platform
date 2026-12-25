@@ -350,4 +350,4 @@ Yavuz — Cloud Platform Engineer
 
 ## License
 
-[MIT](LICENSE) © Yavuz Selim Topcu
+© 2026 Yavuz Selim Topcu. [All rights reserved.](LICENSE)
