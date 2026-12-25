@@ -54,17 +54,17 @@ The daily report shows under **Secrets → Rotation** whether the next rotation 
 **Replaced the admin key?** Copy the new one with the copy icon, then run `ai ops admin-key`.
 
 ## When something goes wrong
-The agent rolls back on its own and reports **⚠️ abgebrochen … zurückgerollt**. Everything is back on the old
+The agent rolls back on its own and reports **⚠️ rotation … stopped … rolled back** (messages in German after `ai config lang de`). Everything is back on the old
 key, nothing to do. Typical causes:
 
 | Report says | Cause | Fix |
 |-------------|-------|-----|
-| `kein Open-WebUI-Admin-Schlüssel im Schlüsselbund` | Setup step 3 missing | Do the one-time setup |
-| `Admin-Schlüssel ungültig (HTTP 401/403)` | Key deleted/expired, or endpoint not allowed | New key (setup 2–3), check the allowed endpoints |
-| `Open WebUI nutzt einen anderen Schlüssel als das Gateway` | Someone changed one side by hand | Set both Open WebUI fields to the first line of the key file |
+| `no Open WebUI admin key in the keychain` | Setup step 3 missing | Do the one-time setup |
+| `Open WebUI not reachable or admin key invalid (HTTP 401/403)` | Key deleted/expired, or endpoint not allowed | New key (setup 2–3), check the allowed endpoints |
+| `Open WebUI uses another key than the gateway` | Someone changed one side by hand | Set both Open WebUI fields to the first line of the key file |
 | `git push failed: …` | Pre-push hook, network | Fix the cause, then `ai ops rotate` |
 
-**❌ "unvollständig, bitte prüfen!"** means the rollback itself failed. The key file is always back on the old
+**❌ "clean-up incomplete … please check!"** means the rollback itself failed. The key file is always back on the old
 key. Check these two things by hand:
 1. Open WebUI (Admin → Settings → Connections `…:8083`, and Documents → token) must hold the **first line** of
    the key file.

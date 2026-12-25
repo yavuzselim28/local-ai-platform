@@ -29,7 +29,7 @@ def print_first_token(reqs):
         return
     print(tr("\n{bold}Time to the first word{reset} {dim}(your chats, median / 90 % faster than){reset}",
              bold=BOLD, reset=RESET, dim=DIM))
-    print(f"{tr("Model"):8} {'Chats':>6} {tr("Preparation"):>14} {tr("first token"):>16} {tr("first answer"):>15} {tr("thinking"):>14}")
+    print(f"{tr('Model'):8} {'Chats':>6} {tr('Preparation'):>14} {tr('first token'):>16} {tr('first answer'):>15} {tr('thinking'):>14}")
     by = defaultdict(list)
     for r in rs:
         by[r.get("target", "?")].append(r)
@@ -90,7 +90,7 @@ def main():
     by_target = defaultdict(list)
     for r in reqs:
         by_target[r.get("target", "?")].append(r)
-    print(f"{tr("Model"):8} {tr("Requests"):>8} {tr("Ø time"):>9} {'Median':>8} {'max':>8} {tr("Ø chars"):>10}")
+    print(f"{tr('Model'):8} {tr('Requests'):>8} {tr('Ø time'):>9} {'Median':>8} {'max':>8} {tr('Ø chars'):>10}")
     for tgt, rs in sorted(by_target.items()):
         secs = [r.get("seconds", 0) for r in rs]
         chars = [r.get("chars", 0) for r in rs]

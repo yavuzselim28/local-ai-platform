@@ -253,7 +253,7 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
         (STORE / "reports" / (sha + "-release.json")).unlink(missing_ok=True)
     record = dict(sha=sha, mode=mode, policy=POLICY, timestamp=int(time.time()), reviews={}, checks=False)
     end = tr("Stopped")         # also after Ctrl+C
-    progress(f"── {tr("Release review") if release else tr("Review")} {sha[:7]}")
+    progress(f"── {tr('Release review') if release else tr('Review')} {sha[:7]}")
     try:
         if release:
             progress(tr("Offline-Tests running …"))
@@ -344,7 +344,7 @@ def main(args=None):
         return quality_watch.watch(STORE)
     sha = resolve("HEAD")
     if a.status:
-        print(f"HEAD {sha} · {tr("approved") if approved(sha) else tr("not approved")}")
+        print(f"HEAD {sha} · {tr('approved') if approved(sha) else tr('not approved')}")
         latest = STORE / "latest.json"
         print(latest.read_text() if latest.is_file() else tr("No review yet."))
         return 0

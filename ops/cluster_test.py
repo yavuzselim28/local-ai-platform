@@ -208,7 +208,12 @@ def tests() -> None:
 
     scale = lambda n: kubectl("-n", "ai", "scale", "deployment", "open-webui", f"--replicas={n}")  # noqa: E731
     r = restore(backup, run=during("annotate application", lambda: scale(0)))
-    check("stopped by somebody else meanwhile: stays stopped", not r[0] and state() == (0, False, None, 0), (r, state()))
+    check("stopped by somebody else before our look under the lock: restored, stays stopped", r[0] and state() == (0, False, None, 0), (r, state()))
+    scale(1)
+    ready()
+    looks: list = []
+    r = restore(backup, run=during("get pod -l local-ai-platform/restore", lambda: (looks.append(1), len(looks) == 2 and scale(0))))
+    check("stopped by somebody else after it: refused, stays stopped", not r[0] and state() == (0, False, None, 0), (r, state()))
     scale(1)
     ready()
     kubectl("-n", "argocd", "annotate", "application", "open-webui", f"{db.SKIP}=true")

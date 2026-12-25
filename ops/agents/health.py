@@ -29,10 +29,10 @@ def last_exit(statuses: list[dict]) -> str:
             try:
                 age = datetime.now(timezone.utc) - datetime.fromisoformat(t["finishedAt"].replace("Z", "+00:00"))
             except ValueError:
-                return f" ({t.get('reason') or 'beendet'})"
+                return f" ({t.get('reason') or tr('ended')})"
             h = age.total_seconds() / 3600
             when = tr("{h:.0f} h ago", h=h) if h >= 1 else tr("{age:.0f} min ago", age=age.total_seconds() / 60)
-            return f" ({t.get('reason') or 'beendet'}, {when})"
+            return f" ({t.get('reason') or tr('ended')}, {when})"
     return ""
 
 def check_docker_k8s(r: Result) -> bool:
@@ -114,7 +114,7 @@ def check_ai_stack(r: Result) -> None:
     if h is None:
         r.add(tr("AI stack"), "Gateway", INFO, tr("not running (ai start when needed)"))
     else:
-        daily_ok, daily_msg = bool(h.get("daily")), tr("ready") if h.get("daily") else "NICHT erreichbar"
+        daily_ok, daily_msg = bool(h.get("daily")), tr("ready") if h.get("daily") else tr("NOT reachable")
         if daily_ok:   # /v1/models alone doesn't detect a hung Daily → real mini request (1 token)
             daily_ok, why = daily_probe()
             daily_msg = tr("ready") if daily_ok else tr("does not answer ({why}) — the gateway restarts it with the next "

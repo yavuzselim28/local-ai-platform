@@ -121,7 +121,7 @@ def resolve(ids: list[str]) -> list[str]:
     for i in ids:
         matches = [f for f in full if f == i or f.endswith(i)]
         if len(matches) != 1:
-            sys.exit(f"ID {i!r}: {tr("not found") if not matches else tr("not unique")}")
+            sys.exit(f"ID {i!r}: {tr('not found') if not matches else tr('not unique')}")
         out.append(matches[0])
     return out
 

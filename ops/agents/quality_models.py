@@ -57,7 +57,7 @@ def material(sha, base, paths):
                if base else ["show", f"{sha}:{path}"])
         if base and any(p.startswith(path + "/") for p in paths):      # file <-> folder: the diff would include what is in the folder
             now = subprocess.run(["git", "cat-file", "-t", f"{sha}:{path}"], cwd=ROOT, capture_output=True, text=True, timeout=30)
-            parts.append(f"{path}: {"new file in place of a folder" if now.stdout.strip() == 'blob' else "deleted, now a folder"}")
+            parts.append(f"{path}: " + ("new file in place of a folder" if now.stdout.strip() == "blob" else "deleted, now a folder"))
             cmd = ["show", f"{sha if now.stdout.strip() == 'blob' else base}:{path}"]
         data = subprocess.check_output(["git", "--literal-pathspecs", *cmd], cwd=ROOT, timeout=30)
         if b"\x00" in data:
@@ -143,7 +143,7 @@ def subscription(name, prompt):
                 return run(args, prompt, 900)
             except subprocess.CalledProcessError as e:      # the reason (e.g. usage limit) is in the output, not in the exception
                 said = " ".join(((e.stderr or "").strip() or (e.stdout or "").strip()).split())
-                raise ValueError(f"Exit {e.returncode}: {said[-300:] or tr("no message")}") from None
+                raise ValueError(f"Exit {e.returncode}: {said[-300:] or tr('no message')}") from None
             except subprocess.TimeoutExpired:
                 raise ValueError(tr("no answer after 15 min")) from None
 

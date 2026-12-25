@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from i18n import tr
+from i18n import N_, tr
 
 from . import config
 from .auth import KeyRing
@@ -320,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
         if decision == "direkt" and careful:   # safety net: current state / numbers → thorough path
             decision = "netz"
         result["triage"] = decision
-        log.info("🧭 Triage: %s", TRIAGE_LOG[decision])
+        log.info("🧭 Triage: %s", tr(TRIAGE_LOG[decision]))
         if decision in ("direkt", "werkzeug"):
             result["status"] = 200
             return tconn, itertools.chain(buffered, tresp), tresp.getheader("Content-Type")
@@ -334,7 +334,7 @@ class Handler(BaseHTTPRequestHandler):
         result["error"] = "daily_dead"
         if self.app.watchdog:
             self.app.watchdog.report_dead()
-        self.send_json(503, {"error": {"message": FRIENDLY, "type": "daily_restarting"}})
+        self.send_json(503, {"error": {"message": tr(FRIENDLY), "type": "daily_restarting"}})
         return True
 
     def _send_headers(self, status: int, content_type: str | None, target: str, memory_state: str) -> None:
@@ -372,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
         log.error(tr("Error from %s after the thinking budget: HTTP %d %s"), target, resp.status, raw[:200])
         if dead and self.app.watchdog:
             self.app.watchdog.report_dead()
-        note = FRIENDLY if dead else tr("{target} could not answer after thinking (HTTP {status}). Please send it again.",
+        note = tr(FRIENDLY) if dead else tr("{target} could not answer after thinking (HTTP {status}). Please send it again.",
                                         target=target, status=resp.status)
         self.wfile.write(closing_events(content, model, f"\n\n> ⚠️ *{note}*"))
         self.wfile.flush()
@@ -461,8 +461,8 @@ class Handler(BaseHTTPRequestHandler):
             return ""
 
 
-TRIAGE_LOG = {"direkt": tr("direct (without thinking)"), "werkzeug": tr("searches/uses a tool (without thinking)"),
-              "netz": tr("safety net → thinks first"), "denken": tr("thinks first")}
+TRIAGE_LOG = {"direkt": N_("direct (without thinking)"), "werkzeug": N_("searches/uses a tool (without thinking)"),
+              "netz": N_("safety net → thinks first"), "denken": N_("thinks first")}
 
 
 def _post(target: str, body: dict) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:

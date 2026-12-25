@@ -34,12 +34,12 @@ from typing import Callable, Protocol
 
 from lib import (ENV, FAIL, INFO, OK, REPO_DIR, WARN, WEBUI_URL, Result, Unverified, argo_refresh, gitops_push,
                  gitops_revert, load_state, log_change, run, save_state)
-from i18n import tr  # noqa: E402
+from i18n import N_, tr  # noqa: E402
 
 sys.path.insert(0, str(REPO_DIR / "scripts"))
 from settings import updates  # noqa: E402
 
-COMPONENT = tr("Gateway key")
+COMPONENT = N_("Gateway key")     # stored like this in the change log, translated where it is shown
 ROTATE_AFTER_DAYS = int(os.environ.get("OPS_ROTATE_AFTER_DAYS", "90"))
 SECRET_FILE = REPO_DIR / "secrets" / "gateway-key.enc.yaml"
 SECRET_NAME, SECRET_NAMESPACE = "gateway-key", "ai"
@@ -202,7 +202,7 @@ def store_admin_key(paste: Callable[[], str] = clipboard_get, store: Callable[[s
     key = "".join(paste().split())
     if not ADMIN_KEY_FORMAT.fullmatch(key):
         what = (tr("hidden dots (•••) — use the copy icon next to the key in Open WebUI")
-                if "•" in key else "leer" if not key else tr("{count} characters, does not start with sk-", count=len(key)))
+                if "•" in key else tr("empty") if not key else tr("{count} characters, does not start with sk-", count=len(key)))
         return False, tr("There is no Open WebUI key on the clipboard ({what}). Keychain unchanged.", what=what)
     check = check or (lambda k: _admin_key_problem(OpenWebUI(WEBUI_URL, k)))
     problem = check(key)
@@ -350,7 +350,7 @@ def check_rotation_ready(r: Result, deps: Deps | None = None) -> None:
     probe = Rotator(Result(agent="probe"), deps)
     shared = tr(" — several clusters use the key, so only by hand: ai ops rotate") if deps.shared() else ""
     if open_case := probe.unfinished():
-        r.add("Secrets", "Rotation", WARN, f"{open_case}{shared or tr(" — the next patch run rotates again")}")
+        r.add("Secrets", "Rotation", WARN, f"{open_case}{shared or tr(' — the next patch run rotates again')}")
         return
     age = probe.age_days() or 0
     r.add("Secrets", "Rotation", OK, tr("ready (admin key valid, Open WebUI in sync) — gateway key {age:.0f} days old, "
@@ -387,12 +387,12 @@ class Rotator:
     def run_if_due(self) -> bool:
         age = self.age_days()
         if age is None:
-            self.r.add("Secrets", COMPONENT, INFO, tr("gateway without a key — nothing to rotate"))
+            self.r.add("Secrets", tr(COMPONENT), INFO, tr("gateway without a key — nothing to rotate"))
             return True
         if why := self.unfinished():
             return self.rotate("auto", reason=why)
         if age < self.after_days:
-            self.r.add("Secrets", COMPONENT, OK, tr("{age:.0f} days old, rotation in {after_days:.0f} days", age=age, after_days=self.after_days - age))
+            self.r.add("Secrets", tr(COMPONENT), OK, tr("{age:.0f} days old, rotation in {after_days:.0f} days", age=age, after_days=self.after_days - age))
             return True
         return self.rotate("auto", reason=tr("{age:.0f} days old (limit {after_days})", age=age, after_days=self.after_days))
 
@@ -402,7 +402,7 @@ class Rotator:
         d = self.deps
         keys = d.key_file.read()        # more than one: left by an interrupted rotation, all stay valid until this one is through
         if not keys:
-            self.r.add("Secrets", COMPONENT, INFO, tr("gateway without a key — nothing to rotate"))
+            self.r.add("Secrets", tr(COMPONENT), INFO, tr("gateway without a key — nothing to rotate"))
             return False
         if updates() == "release":   # the checkout sits on a tag, a rotated key could not be committed
             return self._skip(tr("in release mode the key comes from the release ({reason})", reason=reason))
@@ -421,9 +421,9 @@ class Rotator:
             return self._skip(f"{e} ({reason})")
 
         self.act(tr("rotate {component} ({reason}): {fingerprint} → new, without downtime",
-                    component=COMPONENT, reason=reason, fingerprint=fingerprint(old)))
+                    component=tr(COMPONENT), reason=reason, fingerprint=fingerprint(old)))
         if self.dry_run:
-            self.r.add("Secrets", COMPONENT, OK, tr("dry run: requirements met, rotation possible"))
+            self.r.add("Secrets", tr(COMPONENT), OK, tr("dry run: requirements met, rotation possible"))
             return True
 
         new = d.new_key()
@@ -481,7 +481,7 @@ class Rotator:
             notes.append(tr("Open WebUI of the other clusters still needs the new key by hand "
                             "(docs/runbooks/secret-rotation.md)"))
         level = FAIL if not old_rejected else WARN if notes else OK
-        self.r.add("Secrets", COMPONENT, level, tr("rotated {label} (commit {commit}), Open WebUI switched", label=label, commit=commit[:7])
+        self.r.add("Secrets", tr(COMPONENT), level, tr("rotated {label} (commit {commit}), Open WebUI switched", label=label, commit=commit[:7])
                    + (f" — {'; '.join(notes)}" if notes else ""))
         log_change(COMPONENT, fp_old, fp_new, trigger, "ok" if old_rejected else "unconfirmed", f"Commit {commit[:7]}; {reason}"
                    + (f"; {'; '.join(notes)}" if notes else ""))
@@ -489,11 +489,11 @@ class Rotator:
 
     # ── outcomes ──────────────────────────────────────────────
     def _skip(self, why: str) -> bool:
-        self.r.add("Secrets", COMPONENT, WARN, tr("rotation not possible: {why}", why=why))
+        self.r.add("Secrets", tr(COMPONENT), WARN, tr("rotation not possible: {why}", why=why))
         return False
 
     def _failed(self, label: str, trigger: str, why: str, back: bool) -> bool:
-        self.r.add("Secrets", COMPONENT, WARN if back else FAIL, tr("rotation {label} stopped: {why}", label=label, why=why))
+        self.r.add("Secrets", tr(COMPONENT), WARN if back else FAIL, tr("rotation {label} stopped: {why}", label=label, why=why))
         log_change(COMPONENT, label.split(" → ")[0], label.split(" → ")[1], trigger,
                    "rolled back" if back else "failed", why)
         return False

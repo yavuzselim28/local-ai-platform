@@ -131,7 +131,7 @@ class PatchAgent:
     def __init__(self, mode: str, dry_run: bool = False, channel: str = "latest", retry_failed: bool = True):
         self.mode, self.dry_run, self.channel, self.retry_failed = mode, dry_run, channel, retry_failed
         self.pins: dict[str, str] | None = None   # release channel: fixed versions from versions.json
-        self.r = Result(agent=f"patch ({mode}{tr(", dry run") if dry_run else ''})")
+        self.r = Result(agent=f"patch ({mode}{tr(', dry run') if dry_run else ''})")
 
     def act(self, text: str) -> None:
         self.r.actions.append((tr("[dry run] would: ") if self.dry_run else "") + text)
@@ -200,7 +200,7 @@ class PatchAgent:
             log_change(f"Brew ({label})", "", ", ".join(names), "auto", "ok" if rc == 0 else "failed",
                        "" if rc == 0 else out[-200:])
             self.r.add("Brew", label, OK if rc == 0 else WARN,
-                       f"aktualisiert: {', '.join(names)}" if rc == 0 else tr("error: {out}", out=out[-200:]))
+                       tr("updated: {names}", names=", ".join(names)) if rc == 0 else tr("error: {out}", out=out[-200:]))
 
     # ── Docker Desktop ────────────────────────────────────────
     def docker_desktop(self) -> None:
@@ -579,8 +579,7 @@ class PatchAgent:
                 self._unqueue(name)
                 if self._k8s_apply(name, current, target, "auto", a):
                     return
-                self._queue(name, current, target, kind, tr("the automatic attempt failed and was rolled back — details in the "
-                                                     "report"), a, failed=True)
+                self._queue(name, current, target, kind, tr("the automatic attempt failed — whether it was rolled back is in the report"), a, failed=True)
                 return
             else:
                 if not a or a.get("source") != DAILY:

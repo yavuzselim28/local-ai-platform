@@ -409,7 +409,7 @@ def _pause(me: str, undo: _Undo) -> str:
     return tr("ArgoCD not paused: {out}", out=out[-150:])
 
 
-def _exchange(path: Path, replicas: int, image: str, undo: _Undo, version: str) -> tuple[bool, str]:
+def _exchange(path: Path, image: str, undo: _Undo, version: str) -> tuple[bool, str]:
     """Pause ArgoCD, stop Open WebUI, swap the file. Every own change is noted in `undo` before the next step.
 
     Our changes carry a mark (OWNER, STOPPED_BY); taking them back tests the mark in the same step."""
@@ -420,6 +420,12 @@ def _exchange(path: Path, replicas: int, image: str, undo: _Undo, version: str) 
     except RuntimeError as e:
         return False, tr("{e} — nothing changed", e=e)
     time.sleep(3)   # let a sync that is already running finish its apply
+    try:            # again, now that nobody else can start: another restore may have run and left something since the first look
+        replicas, _, stopped_by = _deployment()
+        if stopped_by or _helpers():
+            return False, BUSY
+    except RuntimeError as e:
+        return False, tr("{e} — nothing changed", e=e)
 
     def other_version() -> str:
         try:
@@ -461,14 +467,14 @@ def restore(path: Path, version: str = "") -> tuple[bool, str]:
         return False, tr("backup {name} {why}", name=path.name, why=why)
     try:
         paused, owner, _ = _application()
-        replicas, image, stopped_by = _deployment()
+        _, image, stopped_by = _deployment()
         if stopped_by or (paused == "true" and owner) or _helpers():
             return False, BUSY
     except RuntimeError as e:
         return False, tr("{e} — nothing changed", e=e)
     undo, failed, swapped = _Undo(), [], False
     try:
-        swapped, detail = _exchange(path, replicas, image, undo, version)
+        swapped, detail = _exchange(path, image, undo, version)
     finally:
         failed = undo.run()
         if any(step[0] == PAUSED for step in undo.steps):

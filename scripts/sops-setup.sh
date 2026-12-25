@@ -20,7 +20,8 @@ KUBE=()   # the cluster of this checkout, whatever context is active (scripts/se
 while IFS= read -r arg; do KUBE+=("$arg"); done < <(python3 scripts/settings.py kubectl)
 [ ${#KUBE[@]} -gt 0 ] || { echo "✗ No cluster configured (environment.json)" >&2; exit 1; }
 kubectl() { command kubectl "${KUBE[@]}" "$@"; }
-in_secret() { kubectl -n argocd get secret sops-gpg -o jsonpath='{.metadata.resourceVersion} {.data.private\.asc}'; }   # version, content
+MARK=local-ai-platform/written-by ME=$(uuidgen)      # every write carries the mark of its run: only an own write is ever taken back
+in_secret() { kubectl -n argocd get secret sops-gpg -o jsonpath="{.metadata.resourceVersion}|{.metadata.annotations.$MARK}|{.data.private\.asc}"; }
 key_fpr() { gpg --batch --show-keys --with-colons 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }   # of a key on stdin
 FPR=$(gpg --list-keys --with-colons "$NAME" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}' || true)   # none yet: gpg fails, that is fine here
 # gpg fails for "no such key" as well as for a broken keyring or agent: only a gpg that works can say there is none
@@ -32,7 +33,7 @@ CLUSTER_FPR="" DATA="" VERSION="" REPLACED=""
 if [ -n "$IN_CLUSTER" ]; then
   DATA=$(in_secret) ||
     { t "✗ secret argocd/sops-gpg not readable — nothing changed" >&2; exit 1; }
-  VERSION=${DATA%% *} DATA=${DATA#* }
+  IFS='|' read -r VERSION _ DATA <<< "$DATA"
   CLUSTER_FPR=$(printf '%s' "$DATA" | base64 -d 2>/dev/null | key_fpr || true)
   # Empty means damaged only if gpg can read a key at all right now. Otherwise a good one, maybe the only copy, would be replaced
   if [ -z "$CLUSTER_FPR" ] && [ -n "$FPR" ] && [ "$(gpg --batch --armor --export "$FPR" 2>/dev/null | key_fpr || true)" != "$FPR" ]; then
@@ -41,24 +42,26 @@ if [ -n "$IN_CLUSTER" ]; then
   fi
 fi
 
-store() {   # [version], private key on stdin → secret argocd/sops-gpg in one step. Without a version it must not exist yet,
-  local how=create version='{}'      # with one it is replaced only if nobody changed it since that version was read
-  [ -z "${1:-}" ] || { how=replace; version="{\"metadata\":{\"resourceVersion\":\"$1\"}}"; }
-  kubectl -n argocd create secret generic sops-gpg --from-file=private.asc=/dev/stdin --dry-run=client -o yaml \
-    | kubectl label --local -f - app.kubernetes.io/part-of=argocd -o yaml \
-    | kubectl patch --local -f - --type=merge -p "$version" -o yaml | kubectl "$how" -f - >/dev/null
+store() {   # [version], private key on stdin → secret argocd/sops-gpg in one step. Without a version it must not exist yet, with
+  local key body meta=""      # one it is changed only if nobody else did since that version was read. Other fields stay, except
+  key=$(base64 | tr -d '\n') && [ -n "$key" ] || return 1      # the plain copy of the key that "kubectl apply" once left in an annotation
+  [ -z "${1:-}" ] || meta="\"resourceVersion\":\"$1\","
+  printf -v body '{"apiVersion":"v1","kind":"Secret","metadata":{%s"name":"sops-gpg","namespace":"argocd","labels":{"app.kubernetes.io/part-of":"argocd"},"annotations":{%s"%s":"%s"}},"data":{"private.asc":"%s"}}' \
+    "$meta" "${1:+\"kubectl.kubernetes.io/last-applied-configuration\":null,}" "$MARK" "$ME" "$key"
+  if [ -n "${1:-}" ]; then printf '%s' "$body" | kubectl -n argocd patch secret sops-gpg --type=merge --patch-file=/dev/stdin >/dev/null
+  else printf '%s' "$body" | kubectl create -f - >/dev/null; fi
 }
 restart() { kubectl -n argocd rollout restart deploy/argocd-repo-server >/dev/null && kubectl -n argocd rollout status deploy/argocd-repo-server --timeout=180s >/dev/null; }
 put_back() {   # what was there before may still have worked; said only if it is really there again
-  local now version
+  local now version mark
   [ -n "$REPLACED" ] && [ -n "$DATA" ] || return 0
   now=$(in_secret) || { t "  Secret not readable, the previous content was NOT put back" >&2; return 0; }
-  version=${now%% *} now=${now#* }
+  IFS='|' read -r version mark now <<< "$now"
   [ "$now" != "$DATA" ] || { t "  The secret is unchanged" >&2; return 0; }
-  [ "$now" = "$(printf '%s\n' "$CLIP" | base64 | tr -d '\n')" ] ||
+  [ "$mark" = "$ME" ] ||      # also if it is the same key: then another run repaired it
     { t "  Somebody else changed the secret meanwhile, it stays that way" >&2; return 0; }
   if printf '%s' "$DATA" | base64 -d | store "$version" &&
-     now=$(in_secret) && [ "${now#* }" = "$DATA" ] && restart; then
+     now=$(in_secret) && [ "${now##*|}" = "$DATA" ] && restart; then
     t "  The previous content of the secret is back" >&2
   else t "  The previous content of the secret could NOT be put back" >&2; fi
 }

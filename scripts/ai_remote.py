@@ -5,7 +5,7 @@
   ai remote on       turn access on: https://<mac>.<tailnet>.ts.net:8443 → Open WebUI (localhost:3000)
   ai remote off      turn access off
 
-Only your own Tailscale devices reach the address ("tailscale serve"), not the internet
+Only devices in your Tailscale network reach the address ("tailscale serve"), not the internet
 ("tailscale funnel" is deliberately not used). Access survives restarts; it works while the
 Mac is awake and ai start has run (Open WebUI on localhost:3000).
 Requirements: Tailscale app signed in, HTTPS certificates allowed in the tailnet, Open WebUI login on.
@@ -156,7 +156,7 @@ def turn_on() -> int:
     if rc != 0:
         print(f"{RED}{tr('tailscale serve failed:')}{RESET}\n{out}")
         return 1
-    print(f"{GREEN}{tr('Access on:')}{RESET} {url(st)}  {DIM}{tr('(only your Tailscale devices)')}{RESET}")
+    print(f"{GREEN}{tr('Access on:')}{RESET} {url(st)}  {DIM}{tr('(only devices in your Tailscale network)')}{RESET}")
     print(tr("iPhone: connect the Tailscale app → open the address in Safari → Share → “Add to Home Screen”"))
     return 0
 

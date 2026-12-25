@@ -1586,6 +1586,7 @@ class FakeCluster:
         self.replicas = replicas
         if app:
             self.notes = notes
+            self.touched += 1       # never the same version again, even if everything looks as before
         else:
             self.marks = notes
         return ""
@@ -1603,12 +1604,15 @@ class FakeCluster:
         if " patch " in line:
             return self.json_patch(cmd)
         elif "annotate" in line:
+            wanted = [arg.split("=", 1)[1] for arg in cmd if arg.startswith("--resource-version=")]
+            if wanted and wanted[0] != self.version():      # refused as a whole, wherever the option stands
+                self.refused = 1
+                return "the object has been modified; please apply your changes to the latest version"
+            self.touched += 1
             for arg in cmd[cmd.index("--overwrite") + 1:]:
                 if arg.startswith("--resource-version="):
-                    if arg.split("=", 1)[1] != self.version():
-                        self.refused = 1
-                        return "the object has been modified; please apply your changes to the latest version"
-                elif arg.endswith("-"):
+                    continue
+                if arg.endswith("-"):
                     self.notes.pop(arg[:-1], None)
                 else:
                     self.notes.__setitem__(*arg.split("=", 1))
@@ -1678,8 +1682,8 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
     def test_stop_by_somebody_else_stays(self):
         """Both set replicas to 0; ours was refused, so starting again is not up to us."""
         def stopped(c):
-            c.replicas = 0
-        ok, why = self.restore(on={"annotate": stopped})
+            c.replicas = 0 if c.pause else c.replicas       # after our second look, just before our own stop
+        ok, why = self.restore(on={"get pod -l local-ai-platform/restore": stopped})
         self.assertEqual((ok, self.cluster.replicas, self.cluster.pause), (False, 0, None))
         self.assertIn("ließ sich nicht stoppen", why)
         self.assertNotIn("Aufräumen", why)
@@ -1707,6 +1711,19 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
             self.assertEqual((self.cluster.pods, self.cluster.marks, self.cluster.notes), before)
         self.assertFalse(self.restore(fail={"get pod -l": 1})[0])
         self.assertEqual(self.cluster.changes, [])
+
+    def test_what_another_restore_left_behind_is_seen_under_the_lock(self):
+        """It ran between the first look and our pause; its helper pod could not be deleted and may still be writing."""
+        def left(c):
+            c.pods["webui-db-restore-old"] = "local-ai-platform/restore=old"
+        self.assertEqual(self.restore(on={"get pod -l local-ai-platform/restore": left}), (False, self.db.BUSY))
+        self.assertEqual([c for c in self.cluster.calls if STOP in c or " run " in c], [])
+        self.assertEqual((self.cluster.replicas, self.cluster.pause, len(self.cluster.pods)), (1, None, 2))
+
+        def scaled(c):
+            c.replicas = 2
+        self.assertTrue(self.restore(on={"annotate": scaled})[0])
+        self.assertEqual(self.cluster.replicas, 2)          # the number under the lock counts, not the one before
 
     def test_second_restore_changes_nothing_while_one_is_running(self):
         """Wherever the first one is: the second neither ends its pause nor starts Open WebUI, and the first one succeeds."""

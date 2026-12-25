@@ -62,6 +62,24 @@ class TestRemote(unittest.TestCase):
                 self.assertEqual("Freigabe aus." in out.getvalue(), not rc)
 
 
+class TestConfirm(unittest.TestCase):
+    """What counts as a yes before something is deleted for good — in both languages."""
+    def test_answers(self):
+        for lang in ("en", "de"):
+            for answer, short, full in (("y", 1, 0), ("j", 1, 0), ("yes", 1, 1), ("ja", 1, 1), (" JA ", 1, 1), ("", 0, 0), ("n", 0, 0), ("yess", 0, 0), (EOFError, 0, 0)):
+                with self.subTest(lang=lang, answer=answer), mock.patch.dict(os.environ, {"AI_LANG": lang}), mock.patch("builtins.input", side_effect=[answer, answer]):
+                    self.assertEqual((memory_cli.confirm("?"), memory_cli.confirm("?", full=True)), (bool(short), bool(full)))
+
+    def test_choice(self):
+        rows = [{"n": 1}, {"n": 2}]
+        for answer, chosen in (("all", rows), ("alle", rows), ("2", rows[1:]), ("", []), ("3", None), ("x", None)):
+            with self.subTest(answer), mock.patch("builtins.input", return_value=answer):
+                if chosen is None:
+                    self.assertRaises(SystemExit, memory_cli.choose, rows)
+                else:
+                    self.assertEqual(memory_cli.choose(rows), chosen)
+
+
 class TestPurge(unittest.TestCase):
     """The old state is deleted only if every memory of every user is there again, unchanged; the service is off until then."""
     def setUp(self):

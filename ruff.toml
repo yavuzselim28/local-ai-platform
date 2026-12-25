@@ -1,5 +1,6 @@
 # Lint rules (run before every git push, see scripts/git-hooks/pre-push)
 line-length = 130
+target-version = "py39"   # /usr/bin/python3 of macOS: a script must not die of its syntax if Homebrew is not on PATH
 
 [lint]
 select = ["E", "F", "W", "B"]   # style errors, real errors (unused, undefined), whitespace, common bugs

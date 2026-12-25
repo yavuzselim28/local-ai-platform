@@ -122,7 +122,7 @@ One entry point for everything, like `gh` or `az` (`scripts/ai.py`, linked to `~
 ```bash
 ai                       # overview: commands grouped by task, with their subcommands
 ai help ops              # a command: subcommands, options, examples
-ai help ai ops rotate       # a subcommand
+ai help ops rotate          # a subcommand
 ai ops rotate --dry-run  # runs it — arguments go to the tool unchanged
 ai ops <TAB>             # tab completion with descriptions (zsh)
 ai config lang de        # German help, output, reports and completion (default English; AI_LANG=de for one call)
@@ -277,7 +277,7 @@ per chat with the globe icon. `ai start` deploys it if missing; the health agent
 
 ### Phone Access (Tailscale)
 `ai remote on` publishes Open WebUI with `tailscale serve` at `https://<mac>.<tailnet>.ts.net:8443` — reachable
-only from your own Tailscale devices (no `funnel`, nothing public). It refuses to turn on while Tailscale
+only from devices in your Tailscale network, as its access rules allow (no `funnel`, nothing public). It refuses to turn on while Tailscale
 is logged out, HTTPS certificates are off, Open WebUI has no login, or the default password is unchanged.
 Port 8443, not 443: Docker Desktop binds `*:443` for the ingress-nginx LoadBalancer and would catch the connections.
 

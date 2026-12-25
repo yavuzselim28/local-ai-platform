@@ -219,11 +219,11 @@ def approve(a) -> int:
         ass = item.get("assessment") or {}
         flags = " · ".join(x for x, on in ((tr("🔒 security update"), ass.get("security")),
                                             (tr("⚠️ breaking changes"), ass.get("breaking"))) if on)
-        print(tr("\n[1m{name}: {current} → {target}[0m ({state}, queued since {since})",
-                 name=name, current=item['current'], target=item['target'], state=tr("major version") if item.get('kind') == 'major' else tr("minor version"), since=item.get('since', '?')[:16].replace('T', ' ')))
+        print(tr("\n{b}{name}: {current} → {target}{r} ({state}, queued since {since})",
+                 b="\033[1m", r="\033[0m", name=name, current=item['current'], target=item['target'], state=tr("major version") if item.get('kind') == 'major' else tr("minor version"), since=item.get('since', '?')[:16].replace('T', ' ')))
         print(tr("  Why not automatically: {reason}", reason=item.get('reason', '?')))
         if item.get("summary") and item["summary"] not in item.get("reason", ""):
-            print(f"  Scout ({ass.get('source', '?')}): {item['summary']}")
+            print(f"  Scout ({tr(ass.get('source', '?'))}): {item['summary']}")
         if flags:
             print(f"  {flags}")
         print(tr("  Safety net: automatic rollback to the old version if it fails."))

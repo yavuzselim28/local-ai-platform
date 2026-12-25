@@ -244,6 +244,19 @@ class TestI18n(unittest.TestCase):
                         self.assertEqual(given, wanted)
                         self.assertTrue(given or not re.search(r"\{[a-z_0-9]+[}:!]", node.args[0].value), "placeholder without a value")
 
+    def test_shell_calls_fill_in_exactly_their_placeholders(self):
+        call = re.compile(r'''\b(?:t|stop) "((?:[^"\\]|\\.)*)"((?: \w+=(?:"(?:[^"\\]|\\.)*"|\S+))*)''')
+        seen = 0
+        for f in SOURCES:
+            text = f.read_text()
+            if f.suffix != ".sh" or "i18n.sh" not in text or f.name == "i18n.sh":
+                continue
+            for said, args in call.findall("\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))):
+                seen += bool(args)
+                with self.subTest(file=f.name, text=said):
+                    self.assertEqual(set(re.findall(r"\{(\w+)\}", said)), set(re.findall(r' (\w+)=', args)) if args else set())
+        self.assertGreater(seen, 5)
+
     def test_language_choice(self):
         self.assertEqual(i18n.lang(), "en", "Standard ist Englisch")
         i18n.set_lang("de")

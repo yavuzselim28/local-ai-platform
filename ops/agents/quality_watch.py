@@ -53,6 +53,8 @@ def percent(lines, elapsed):
     if name not in plan or name == "Qwen":              # the number of its parts can change on the way
         return None
     known = {**GUESS, **usual(lines)}
+    if not plan.keys() <= known.keys():                 # a reviewer that has never run here: no estimate
+        return None
     done = sum(known[text.split()[0]] for text in run if text.split()[0] in plan and re.search("passed|done after|already reviewed|bestanden|fertig nach|schon geprüft", text))
     return min(99, int(100 * (done + min(elapsed, known[name] * 0.95)) / max(1, sum(known[n] * k for n, k in plan.items()))))
 

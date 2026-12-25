@@ -16,13 +16,13 @@ import logging
 import threading
 import time
 
-from i18n import tr
+from i18n import N_, tr
 
 log = logging.getLogger("gateway.watchdog")
 
 DEAD_MARKERS = (b"generation thread died",)
 MIN_GAP_S = 120.0
-FRIENDLY = (tr("The Daily model crashed and is being restarted automatically. Please send it again in about a minute."))
+FRIENDLY = (N_("The Daily model crashed and is being restarted automatically. Please send it again in about a minute."))
 
 
 def is_dead_reply(status: int | None, body: bytes) -> bool:
@@ -39,7 +39,7 @@ def probe(host: str, port: int, model: str, timeout: float = 30) -> tuple[bool, 
         r = c.getresponse()
         raw = r.read()
         if r.status == 200:
-            return True, "antwortet"
+            return True, tr("answers")
         return False, (tr("Generation hangs") if is_dead_reply(r.status, raw) else f"HTTP {r.status}")
     except OSError as e:
         return False, str(e)[:80]

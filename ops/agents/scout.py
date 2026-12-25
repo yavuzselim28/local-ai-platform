@@ -18,7 +18,7 @@ import json
 import re
 
 from lib import ENVIRONMENT, INFO, WARN, Result, Update, gateway_headers, http_json, load_state, parse_version, run, save_state
-from i18n import tr  # noqa: E402
+from i18n import N_, tr  # noqa: E402
 
 GATEWAY = "http://localhost:8083"
 # component → (GitHub repo, tag prefix)
@@ -31,7 +31,7 @@ SOURCES = {
 }
 MAX_NOTES_CHARS, MAX_RELEASE_CHARS, MAX_RELEASES = 48_000, 15_000, 50
 CACHE_VERSION = "v5"   # v5: names of the sources in English; v4: never from incomplete notes, key with the setup; older entries are re-assessed
-DAILY = "daily model"            # source of an assessment: only this one allows an automatic update
+DAILY = N_("daily model")            # source of an assessment: only this one allows an automatic update
 CUT = "[… release notes are missing here …]"      # in the notes: something was left out, so no automatic update
 UNKNOWN = "CANNOT BE DETERMINED"               # in the setup: a query failed, so no automatic update either
 SECURITY_WORDS = re.compile(r"\b(CVE-\d{4}-\d+|security|vulnerab\w*|GHSA-[\w-]+|exploit|XSS|RCE|injection)\b", re.I)
@@ -87,7 +87,7 @@ def heuristic(notes: str, kind: str = "patch") -> dict:
     if not parts:   # for jumps across minor/major versions "no hits" says almost nothing
         parts.append(tr("not checked by the model, keyword search without a match") if kind in ("minor", "major")
                      else tr("nothing notable"))
-    return {"security": bool(sec), "breaking": brk, "affects_setup": None, "source": "keyword search",
+    return {"security": bool(sec), "breaking": brk, "affects_setup": None, "source": N_("keyword search"),
             "summary": " ".join(parts)}
 
 
@@ -201,5 +201,5 @@ def run_scout(updates: list[Update], use_ai: bool = True) -> Result:
                                  (tr("🎯 affects your setup"), a.get("affects_setup"))) if on]
         level = WARN if a["security"] else INFO
         r.add(tr("Release scout"), f"{u.component} {u.current}→{u.latest}", level,
-              f"{' · '.join(flags) + ' — ' if flags else ''}{a['summary']} ({a['source']})")
+              f"{' · '.join(flags) + ' — ' if flags else ''}{a['summary']} ({tr(a['source'])})")
     return r

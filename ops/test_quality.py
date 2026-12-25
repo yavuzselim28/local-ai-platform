@@ -272,6 +272,8 @@ class WatchTests(unittest.TestCase):
         self.assertIn("Warte", live.status(self.LOG, 50))
         self.assertIn("Warte", live.status([], 50))
         running = [*self.LOG, "00:10:00 ── Release-Prüfung b", "00:10:00 Offline-Tests laufen …"]
+        never_run = [*running, "00:11:00 Offline-Tests bestanden", "00:11:00 Prüfer: Qwen, Codex", "00:11:01 Codex prüft Teil 1 von 2 …"]
+        self.assertIsNone(live.percent(never_run, 5))
         self.assertEqual(live.status(running, 630), "[" + "█" * 5 + "░" * 15 + "] ca. 28 % · Offline-Tests seit 30 s")    # of 60 + 14 + 30
         self.assertIn("ca. 54 %", live.status(running, 900))                      # late: waits for the next step
         self.assertIn("vermutlich beendet", live.status(running, 610, age=86400))

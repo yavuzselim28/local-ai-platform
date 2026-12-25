@@ -409,13 +409,13 @@ class TestSopsSetup(unittest.TestCase):
         self.calls.write_text("")
         for name, body in (("sops", ""), ("pbcopy", "cat >/dev/null"), ("pbpaste", ""), ("gpgconf", ""),
                            ("gpg", f'case "$*" in "--batch --list-keys") {keyring};; esac\n'
-                                  'case "$*" in *--list-keys*) [ -n "$GNUPGHOME" ] && echo fpr:::::::::NEW;; *--import*|*--show-keys*) cat >/dev/null;; esac; exit 0'),
+                                  'case "$*" in *--list-keys*) [ -n "$GNUPGHOME" ] && echo fpr:::::::::NEW;; *--import*|*--show-keys*) cat >/dev/null;; *--export-secret-keys*) echo key;; esac; exit 0'),
                            ("kubectl", f'case "$*" in *"get secret"*"-o name"*) {secret};; *"get secret"*) {data or "exit 0"};;'
                                        f' *"create -f -"*) {create};; esac')):
             (self.bin / name).write_text(STUB + body + "\n")
             (self.bin / name).chmod(0o755)
         p, calls = self.script("sops-setup.sh")
-        return p, [c for c in calls if "create -f -" in c or " apply " in c or "--import" in c or c.startswith("pbcopy")]
+        return p, [c for c in calls if "create -f -" in c or "patch secret" in c or " apply " in c or "--import" in c or c.startswith("pbcopy")]
 
     def test_unclear_state_changes_nothing(self):
         for name, args in (("network", ("exit 1",)), ("unreadable", ("echo secret/sops-gpg", "exit 1")),
@@ -429,22 +429,25 @@ class TestSopsSetup(unittest.TestCase):
     def from_clipboard(self, present=True, cluster_key="", exec_="echo ok", write="keep", gpg="", paste=""):
         """→ (process, what was written in which way). write: shell code that decides about writing attempt $n;
         "keep" writes the secret, like a cluster that did it. gpg/paste: shell code that runs before every gpg / when the
-        clipboard is read. The version of the secret is the checksum of its content."""
+        clipboard is read. The version of the secret is the checksum of its content and mark."""
         self.setUp()
         self.with_remote()
         self.calls.write_text("")
         stored = self.root / "stored"
         stored.touch()
         Path(f"{self.calls}.secret").write_text("old")          # what the cluster has
+        Path(f"{self.calls}.mark").touch()
         for name, body in (
                 ("sops", ""), ("pbcopy", "cat >/dev/null"),
                 ("pbpaste", paste + '\nif [ -e "$CALLS.read" ]; then echo swapped; else touch "$CALLS.read"; echo "BEGIN PGP PRIVATE KEY BLOCK good"; fi'),
                 ("gpg", gpg + '\ncase "$*" in *--list-keys*) echo fpr:::::::::GOOD;; *--export*) echo good;; *--show-keys*) k=$(cat); case "$k" in *good*) echo fpr:::::::::GOOD;;'
                         f' old) [ -z "{cluster_key}" ] || echo fpr:::::::::{cluster_key};; esac;; esac; exit 0'),
-                ("kubectl", f'case "$*" in *"-o name"*) {"echo secret/sops-gpg" if present else "exit 0"};; *"get secret"*) echo "$(cksum < "$CALLS.secret" | tr " " -) $(base64 < "$CALLS.secret" | tr -d "\\n")";; *" exec "*) {exec_};;'
-                            ' *"patch --local"*) echo "$*" > "$CALLS.want"; cat;; *"create secret"*|*"label --local"*) cat;; *" label "*) exit 0;;'
-                            f' *"replace -f -"*|*"create -f -"*) k=$(cat); echo x >> "$CALLS.n"; n=$(grep -c x "$CALLS.n"); case "$*" in *replace*) h=replace; grep -q "\\"$(cksum < "$CALLS.secret" | tr " " -)\\"" "$CALLS.want" || {{ echo "$h conflict" >> {stored}; exit 1; }};; *) h=create;; esac;'
-                            f' echo "$h $k" >> {stored}; keep() {{ if [ "$k" = old ]; then printf old; else echo "$k"; fi > "$CALLS.secret"; }}; {write};; esac')):
+                ("kubectl", 'v() { cat "$CALLS.secret" "$CALLS.mark" | cksum | tr " " -; }; field() { printf %s "$b" | sed -n "s|.*\\"$1\\":\\"\\([^\\"]*\\)\\".*|\\1|p"; }\n'
+                            f'case "$*" in *"-o name"*) {"echo secret/sops-gpg" if present else "exit 0"};; *" exec "*) {exec_};;'
+                            ' *"get secret"*) echo "$(v)|$(cat "$CALLS.mark")|$(base64 < "$CALLS.secret" | tr -d "\\n")";;'
+                            ' *"patch secret"*|*"create -f -"*) b=$(cat); echo x >> "$CALLS.n"; n=$(grep -c x "$CALLS.n"); h=create; case "$*" in *patch*) h=patch;; esac;'
+                            f' [ $h = create ] || [ "$(field resourceVersion)" = "$(v)" ] || {{ echo "$h conflict" >> {stored}; exit 1; }};'
+                            f' echo "$h $(field private.asc | base64 -d)" >> {stored}; keep() {{ field private.asc | base64 -d > "$CALLS.secret"; field local-ai-platform/written-by > "$CALLS.mark"; }}; {write};; esac')):
             (self.bin / name).write_text(STUB + body + "\n")
             (self.bin / name).chmod(0o755)
         p, _ = self.script("sops-setup.sh")
@@ -454,21 +457,23 @@ class TestSopsSetup(unittest.TestCase):
         """What is checked is what gets stored, and a key that does not decrypt gives way to the one before."""
         new, old = "BEGIN PGP PRIVATE KEY BLOCK good", "old"
         for args, ok, written, said in (
-                ({}, True, [f"replace {new}"], ""),
+                ({}, True, [f"patch {new}"], ""),
                 ({"present": False}, True, [f"create {new}"], ""),                       # never over one that appeared meanwhile
-                ({"exec_": "exit 1"}, False, [f"replace {new}", f"replace {old}"], "ist zurück"),
-                ({"write": "exit 1"}, False, [f"replace {new}"], "unverändert"),
-                ({"write": "keep; exit $((n == 1))"}, False, [f"replace {new}", f"replace {old}"], "ist zurück"),      # written, answer lost
-                ({"write": 'printf repaired > "$CALLS.secret"; exit 1'}, False, [f"replace {new}"], "jemand anderes"),
-                ({"exec_": "exit 1", "write": "[ $n = 2 ] || keep"}, False, [f"replace {new}", f"replace {old}"], "NICHT zurückspielen"),
-                ({"exec_": "exit 1", "write": "[ $n = 2 ] && exit 1; keep"}, False, [f"replace {new}", f"replace {old}"], "NICHT zurückspielen"),
-                ({"paste": 'printf repaired > "$CALLS.secret"'}, False, ["replace conflict"], "jemand anderes"),          # since it was read
+                ({"exec_": "exit 1"}, False, [f"patch {new}", f"patch {old}"], "ist zurück"),
+                ({"write": "exit 1"}, False, [f"patch {new}"], "unverändert"),
+                ({"write": "keep; exit $((n == 1))"}, False, [f"patch {new}", f"patch {old}"], "ist zurück"),      # written, answer lost
+                ({"write": 'printf repaired > "$CALLS.secret"; exit 1'}, False, [f"patch {new}"], "jemand anderes"),
+                ({"exec_": "exit 1", "write": "[ $n = 2 ] || keep"}, False, [f"patch {new}", f"patch {old}"], "NICHT zurückspielen"),
+                ({"exec_": "exit 1", "write": "[ $n = 2 ] && exit 1; keep"}, False, [f"patch {new}", f"patch {old}"], "NICHT zurückspielen"),
+                ({"paste": 'printf repaired > "$CALLS.secret"'}, False, ["patch conflict"], "jemand anderes"),          # since it was read
+                ({"paste": 'echo "BEGIN PGP PRIVATE KEY BLOCK good" > "$CALLS.secret"; echo other > "$CALLS.mark"'}, False, ["patch conflict"], "jemand anderes"),   # same key, other run
                 ({"gpg": 'case "$*" in *--show-keys*) exit 2;; esac', "cluster_key": "OTHER"}, False, [], "nicht prüfbar"),   # not "damaged"
                 ({"cluster_key": "OTHER"}, False, [], "anderer gültiger Schlüssel")):
             with self.subTest(args):
                 p, stored = self.from_clipboard(**args)
                 self.assertEqual((p.returncode == 0, stored), (ok, written), p.stderr)
                 self.assertIn(said, p.stderr)
+                self.assertNotIn("private.asc\":", self.calls.read_text())        # never an argument: every user can see those
 
     def test_first_setup_creates_and_never_replaces(self):
         p, writes = self.sops_setup("exit 0")
