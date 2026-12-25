@@ -28,7 +28,7 @@ FILE = re.compile(r"[\w.-]*(?:/[\w.-]*)+|[\w-][\w.-]*\.(?:py|sh|zsh|ya?ml|json|t
 
 
 def files(location: str) -> list[str]:
-    return sorted({name.strip("/").rstrip("./") for name in FILE.findall(location)} - {""})
+    return sorted({name.removeprefix("./").strip("/").rstrip("./") for name in FILE.findall(location)} - {""})
 
 
 def _names(location: str) -> set[str]:
@@ -116,8 +116,9 @@ def _add(items: list[dict], finding: dict, reviewer: str, sha: str, git, match=s
         if _older(sha, item["commit"], git):
             return item                 # another checkout, still without the fix
         _event(item, "open", sha, "found again")
-    if not identical(item, finding) and finding["reason"] not in [a["reason"] for a in item["also"]]:
-        item["also"].append({"reason": finding["reason"], "fix": finding["fix"]})       # whoever decides sees every wording, even if two defects ended up here
+    wording = {"reason": finding["reason"], "fix": finding["fix"]}
+    if wording not in [{"reason": a["reason"], "fix": a["fix"]} for a in [item, *item["also"]]]:
+        item["also"].append(wording)        # whoever decides sees every wording, even if two defects ended up here
     worse = LEVELS.index(finding["severity"]) < LEVELS.index(item["severity"])
     if worse:
         item["severity"] = finding["severity"]
@@ -163,10 +164,8 @@ def why_again(item: dict, git) -> str:
         return tr("accepted more than {days} days ago", days=REMIND_DAYS)
     names = files(item["location"])
     try:
-        tracked = git("ls-tree", "-r", "--name-only", item["commit"]).splitlines()      # as it was then: it may be gone now
-        paths = []
-        for n in names:         # a file, the end of its path or a folder; else it may have been added since then
-            paths += [p for p in tracked if f"/{n}/" in f"/{p}/"] or [f":(glob)**/{n}"]
+        # a file, the end of its path or everything in a folder, also what was added since then
+        paths = [f":(glob)**/{n}{below}" for n in names for below in ("", "/**")]
         touched = names and git("diff", "--name-only", item["commit"], "HEAD", "--", *paths)
     except Exception:  # noqa: BLE001 — rather ask once too often
         return tr("cannot be compared: commit {commit} is not in this checkout", commit=item["commit"][:7])

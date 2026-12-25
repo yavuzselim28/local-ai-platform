@@ -30,10 +30,6 @@ def unrelated(*_args):
     raise subprocess.CalledProcessError(1, "git")
 
 
-def tree(*args):
-    return "ops/a.py" if args[0] == "ls-tree" else ""
-
-
 class TestRisks(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -90,20 +86,34 @@ class TestRisks(unittest.TestCase):
     def test_acceptance_runs_out(self):
         self.accept()
         items = self.items()
-
-        def git(*a, diff=""):
-            return "ops/a.py\nx/ops/hooks/pre-push\nb.py" if a[0] == "ls-tree" else diff
-        self.assertEqual(risks.to_decide(items, git), [])
-        for location, paths in (("ops/a.py: load_all()", ["ops/a.py"]), ("a.py", ["ops/a.py"]), ("hooks/pre-push, b.py.", ["b.py", "x/ops/hooks/pre-push"]),
-                                ("ops/", ["ops/a.py", "x/ops/hooks/pre-push"]), ("a.py, new.py on load/save", ["ops/a.py", ":(glob)**/load/save", ":(glob)**/new.py"])):
-            asked = []
-            risks.why_again(dict(items[0], location=location), lambda *a, asked=asked: asked.append(a) or git(*a))
-            self.assertEqual(asked[-1], ("diff", "--name-only", SHA, "HEAD", "--", *paths))
-        self.assertIn("geändert", risks.why_again(items[0], lambda *a: git(*a, diff="ops/a.py")))
-        self.assertEqual(risks.why_again(dict(items[0], location="the whole design"), git), "")
+        self.assertEqual(risks.to_decide(items, unchanged), [])
+        self.assertIn("geändert", risks.to_decide(items, lambda *a: "ops/a.py")[0][1])
         self.assertIn(SHA[:7], risks.why_again(items[0], lambda *a: 1 / 0))         # commit not here
+        self.assertEqual(risks.why_again(dict(items[0], location="the whole design"), lambda *a: 1 / 0), "")
         items[0]["decided"] = time.time() - 31 * 86400
         self.assertIn("30", risks.to_decide(items, unchanged)[0][1])
+
+    def test_what_counts_as_changed(self):
+        """With a real repository: files by name or path, folders, and what was added later."""
+        with tempfile.TemporaryDirectory() as d:
+            def git(*args):
+                return subprocess.check_output(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=d, text=True)
+
+            def commit(*names):
+                for name in names:
+                    path = Path(d) / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(path.read_text() + "x" if path.exists() else "x")
+                git("add", "-A")
+                git("commit", "-qm", "x")
+                return git("rev-parse", "HEAD").strip()
+            git("init", "-q")
+            old = commit("ops/agents/a.py", "ops/hooks/pre-push", "b.py", "same.py")
+            commit("ops/agents/a.py", "ops/hooks/pre-push", "k8s/new.yaml", "ops/late.py")
+            for location, changed in (("ops/agents/a.py: x()", True), ("a.py", True), ("./ops/agents/a.py", True), ("hooks/pre-push.", True),
+                                      ("ops/", True), ("k8s/", True), ("late.py", True), ("same.py, b.py", False), ("CI/CD", False), ("a / b", False)):
+                with self.subTest(location):
+                    self.assertEqual(bool(risks.why_again(dict(location=location, commit=old, decided=time.time()), git)), changed)
 
     def decide(self, *answers, tty=True):
         with patch.object(risks.sys, "stdin") as stdin, patch("builtins.input", side_effect=answers), contextlib.redirect_stdout(io.StringIO()):
@@ -169,11 +179,11 @@ class TestRisks(unittest.TestCase):
         risks.record(self.store, review(OTHER), unchanged)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            risks.show(self.store, tree)
+            risks.show(self.store, unchanged)
         self.assertIn("1 zu entscheiden, 1 akzeptiert", out.getvalue())
         self.assertIn("rare", out.getvalue())
         r = health.Result(agent="health")
-        with patch.object(quality, "STORE", self.store), patch.object(quality, "git", tree):
+        with patch.object(quality, "STORE", self.store), patch.object(quality, "git", unchanged):
             health.check_risks(r)
         self.assertEqual([(c.level, c.message[:8]) for c in r.checks], [("info", "1 offen,")])
 
