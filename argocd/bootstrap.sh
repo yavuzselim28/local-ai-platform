@@ -33,13 +33,16 @@ manifest() { sed -e "s|@REPO_URL@|$URL|g" -e "s|@REVISION@|$REVISION|g" -e "s|@W
 if [ "$PRINT" = 1 ]; then manifest; exit 0; fi
 # The network of kind and Docker Desktop comes with 100m CPU and 50Mi: too little here. ArgoCD then cannot look up names any more.
 # Only this default is raised: any other limit was set on purpose. If kindnet does not come up again, it gets its old limits back.
-LIMITS="$("${KUBECTL[@]}" -n kube-system get daemonset kindnet -o 'jsonpath={.spec.template.spec.containers[?(@.name=="kindnet-cni")].resources.limits}' 2>/dev/null | tr -d ' ' || true)"
-if [ "$LIMITS" = '{"cpu":"100m","memory":"50Mi"}' ]; then
-  rolled_out() { "${KUBECTL[@]}" -n kube-system rollout status daemonset/kindnet --timeout=60s; }
-  if ! "${KUBECTL[@]}" -n kube-system set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi; then
+DEFAULT='{"cpu":"100m","memory":"50Mi"}'
+kindnet() { "${KUBECTL[@]}" --request-timeout=15s -n kube-system "$@"; }
+limits() { kindnet get daemonset kindnet -o 'jsonpath={.spec.template.spec.containers[?(@.name=="kindnet-cni")].resources.limits}' 2>/dev/null | tr -d ' ' || true; }
+rolled_out() { "${KUBECTL[@]}" -n kube-system rollout status daemonset/kindnet --timeout=60s; }
+if [ "$(limits)" = "$DEFAULT" ]; then
+  kindnet set resources daemonset/kindnet -c kindnet-cni --limits=cpu=500m,memory=200Mi || true      # an error does not mean that nothing happened
+  if [ "$(limits)" = "$DEFAULT" ]; then
     echo "⚠️  The limits of kindnet could not be raised (500m CPU, 200Mi), it runs as before" >&2
   elif ! rolled_out; then
-    "${KUBECTL[@]}" -n kube-system rollout undo daemonset/kindnet && rolled_out ||
+    { kindnet rollout undo daemonset/kindnet && rolled_out; } ||
       { echo "✗ The network (kindnet) does not come up again, ArgoCD was not changed. See: ${KUBECTL[*]} -n kube-system get pods" >&2; exit 1; }
     echo "⚠️  kindnet did not start with higher limits and has its old ones again" >&2
   fi

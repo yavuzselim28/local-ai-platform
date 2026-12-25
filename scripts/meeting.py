@@ -33,7 +33,7 @@ def clean(text):
     if not isinstance(text, str) or not 1 <= len(text.strip()) <= 4000 or any(
             unicodedata.category(ch) in ("Cc", "Cs") and ch not in "\r\n\t" or ch in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069" for ch in text):
         raise ValueError(tr("Enter 1 to 4000 printable characters."))
-    return text.strip()
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 class Room:
@@ -152,7 +152,8 @@ def main(argv=None):
             print(tr("Open topics") + " · " + ", ".join(map(str, view["topics"])))
         print(f"#{topic} · " + (tr("open") if view["open"] else tr("closed")))
         for m in view["messages"]:
-            print(f"#{m['id']} {m['author']} [{m['kind']}] {m['text']}")
+            text = m["text"].replace("\n", "\n    | ")        # a line of the text must not look like a message of its own
+            print(f"#{m['id']} {m['author']} [{m['kind']}] {text}")
 
 
 if __name__ == "__main__":

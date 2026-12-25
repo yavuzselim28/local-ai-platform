@@ -71,7 +71,7 @@ footer{margin-top:15px;line-height:1.7;font-size:12px}
 <div class="panel" style="margin-top:16px"><span class="cap" data-t>Activity since this page was opened</span><div id="history"></div></div>
 <div class="panel" style="margin-top:16px"><div class="row"><span class="cap" data-t>Meeting room</span><strong id="roomState" class="runningText"></strong></div><div id="room"></div>
 <form id="compose" class="row"><textarea id="draft" maxlength="4000" rows="2" required></textarea>
-<button id="send"></button><button type="button" id="newTopic" data-t>New topic</button><button type="button" id="closeTopic" data-t>Close topic</button></form>
+<button id="send"></button><button type="button" id="newTopic" data-t>New topic</button><button type="button" id="closeTopic"></button></form>
 <p id="roomError" role="status"></p></div>
 </div>
 <aside>
@@ -299,6 +299,7 @@ function renderRoom(room){
  if(!$('draft').value)topic=room?.open?room.id:0;      // what is being written keeps its destination
  $('compose').hidden=demo||!room;
  $('send').textContent=topic?T('Send to #{n}',{n:topic}):T('Open topic');
+ $('closeTopic').textContent=T('Close #{n}',{n:topic});
  $('newTopic').hidden=$('closeTopic').hidden=!topic;
  $('roomState').textContent=room?.id?'#'+room.id+' · '+(room.open?T('open'):T('closed'))+(room.topics>1?' · '+T('{n} open topics',{n:room.topics}):''):'';
  $('room').replaceChildren(...(room?.messages||[]).map(([ts,author,kind,text])=>{

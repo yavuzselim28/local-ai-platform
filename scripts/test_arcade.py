@@ -19,7 +19,7 @@ class TestArcade(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        for target, value in ((arcade, {"TOKEN_FILE": Path(tmp.name) / "x/token"}), (arcade.Handler, {"token": ""})):
+        for target, value in ((arcade, {"room_file": lambda: Path(tmp.name) / "x/room.sqlite"}), (arcade.Handler, {"token": ""})):
             p = patch.multiple(target, **value)
             p.start()
             self.addCleanup(p.stop)
@@ -38,8 +38,8 @@ class TestArcade(unittest.TestCase):
     def test_reuse_only_the_dashboard(self, server, browser):
         with patch("builtins.print"), patch("arcade.already_running", side_effect=lambda token: token == "good"):
             self.assertEqual(arcade.main([]), 1)            # no token, so it is not ours
-            arcade.TOKEN_FILE.parent.mkdir()
-            arcade.TOKEN_FILE.write_text("good")
+            arcade.token_file().parent.mkdir()
+            arcade.token_file().write_text("good")
             browser.assert_not_called()
             self.assertEqual(arcade.main([]), 0)
             browser.assert_called_once_with(f"http://127.0.0.1:{arcade.PORT}/#good")
@@ -172,8 +172,8 @@ class TestArcade(unittest.TestCase):
                     return conn.getresponse().status
             self.assertEqual(status(""), 403)
             old, arcade.Handler.token = arcade.new_token(), arcade.new_token()
-            self.assertEqual([status(t) for t in ("", old, arcade.TOKEN_FILE.read_text())], [403, 403, 200])
-            self.assertEqual(arcade.TOKEN_FILE.stat().st_mode & 0o777, 0o600)
+            self.assertEqual([status(t) for t in ("", old, arcade.token_file().read_text())], [403, 403, 200])
+            self.assertEqual(arcade.token_file().stat().st_mode & 0o777, 0o600)
 
     def test_token_is_not_in_the_arguments_of_a_process(self):
         with patch("arcade.subprocess.run") as run:
@@ -200,6 +200,27 @@ class TestArcade(unittest.TestCase):
         with patch.object(arcade, "PORT", server.server_address[1]):
             self.assertFalse(arcade.already_running("the-token"))
         self.assertEqual((len(asked), "the-token" in str(asked)), (1, False))
+
+    def test_dashboard_of_another_clone_is_not_ours(self):
+        with self.running():
+            arcade.Handler.token = arcade.new_token()
+            self.assertTrue(arcade.already_running(arcade.token_file().read_text()))
+            with tempfile.TemporaryDirectory() as d, patch.object(arcade, "room_file", lambda: Path(d) / "room.sqlite"), \
+                    patch("arcade.open_page") as browser, patch("builtins.print"):
+                self.assertEqual(arcade.main([]), 1)
+                browser.assert_not_called()
+
+    def test_token_ends_with_the_server(self):
+        seen = []
+
+        class Server(arcade.ThreadingHTTPServer):
+            def serve_forever(self):
+                seen.append(arcade.token_file().read_text())
+                raise KeyboardInterrupt
+        with patch("arcade.ThreadingHTTPServer", Server), patch.object(arcade, "PORT", 0), patch("builtins.print"):
+            self.assertEqual(arcade.main(["--no-open"]), 0)
+        self.assertTrue(seen[0])
+        self.assertFalse(arcade.token_file().exists())
 
     def test_page_in_both_languages(self):
         for code, text in (("en", "const texts={};"), ("de", "Einsatzplan")):

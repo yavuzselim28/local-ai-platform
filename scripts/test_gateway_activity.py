@@ -29,3 +29,7 @@ class TestActivity(unittest.TestCase):
                 pass
             self.assertEqual(tracker.snapshot()["recent"], ["memory"])
             self.assertEqual(tracker.snapshot()["recent"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

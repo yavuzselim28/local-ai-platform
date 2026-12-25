@@ -1025,9 +1025,10 @@
   "Models show whether they can be reached, not how busy they are.": "Bei den Modellen steht, ob sie erreichbar sind, nicht wie ausgelastet.",
   "Nothing yet.": "Noch nichts.",
   "New topic": "Neues Thema",
-  "Close topic": "Thema schließen",
   "Message to Claude and Codex": "Nachricht an Claude und Codex",
   "Send to #{n}": "An #{n} senden",
   "Open topic": "Thema eröffnen",
-  "No answer. Check above whether it arrived. The text is still here.": "Keine Antwort. Sieh oben nach, ob es angekommen ist. Der Text ist noch da."
+  "No answer. Check above whether it arrived. The text is still here.": "Keine Antwort. Sieh oben nach, ob es angekommen ist. Der Text ist noch da.",
+  "Close #{n}": "#{n} schließen",
+  "more: ai meeting history {n}": "weiter: ai meeting history {n}"
 }

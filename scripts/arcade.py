@@ -31,7 +31,6 @@ OPS = {"health", "patch", "rotate", "scan", "recovery"}
 STEPS = {"release", "brew", "docker", "webui", "kubernetes", "mlx", "mempalace"}      # of a patch run, besides the agents
 AGENTS = {"health", "rotate", "scan", "recovery", "eval"}
 HEALTH_S = 3
-TOKEN_FILE = QUALITY.parent / "arcade-token"        # new with every start: other accounts of this Mac reach the port, but not this file
 PORT = 8787
 HTML = Path(__file__).with_suffix(".html")
 
@@ -157,12 +156,18 @@ def activity(raw):
 room_file = lru_cache(maxsize=1)(database)
 
 
+def token_file():
+    """New with every start. Other accounts of this Mac reach the port, but not this file. It lies next to the meeting room: the
+    dashboard of another clone of the repository has another one, so nobody ends up in the wrong room."""
+    return room_file().with_name("arcade-token")
+
+
 def meeting():
     """The latest messages of the meeting room: what was written there on purpose, for everybody who takes part."""
     with contextlib.suppress(OSError, sqlite3.Error, subprocess.SubprocessError):
         view = Room(room_file()).read(last=5)
         return {"id": view["id"], "open": bool(view["open"]), "topics": len(view["topics"]),
-                "messages": [[m["ts"], m["author"], m["kind"], m["text"][:600]] for m in view["messages"]]}
+                "messages": [[m["ts"], m["author"], m["kind"], m["text"] if len(m["text"]) <= 1500 else m["text"][:1500] + " … [" + tr("more: ai meeting history {n}", n=view["id"]) + "]"] for m in view["messages"]]}
     return None
 
 
@@ -192,9 +197,10 @@ def page():
 
 def new_token():
     token = secrets.token_urlsafe(24)
-    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
-    TOKEN_FILE.unlink(missing_ok=True)
-    with os.fdopen(os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+    path = token_file()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
         out.write(token)
     return token
 
@@ -305,7 +311,7 @@ def main(argv=None):
         if exc.errno != errno.EADDRINUSE:
             raise
         with contextlib.suppress(OSError):
-            token = TOKEN_FILE.read_text()
+            token = token_file().read_text()
         if not already_running(token):
             print(tr("Port {port} is already in use", port=PORT), file=sys.stderr)
             return 1
@@ -319,8 +325,13 @@ def main(argv=None):
         if not args.no_open:
             open_page(url)
         if server:
-            with contextlib.suppress(KeyboardInterrupt):
-                server.serve_forever()
+            try:
+                with contextlib.suppress(KeyboardInterrupt):
+                    server.serve_forever()
+            finally:        # whoever gets the port next must not pass for this dashboard
+                with contextlib.suppress(OSError):
+                    if token_file().read_text() == token:
+                        token_file().unlink()
     return 0
 
 
