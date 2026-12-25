@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import http.client
-import io
 import json
 import logging
 import time
@@ -12,7 +11,7 @@ from i18n import tr
 
 from . import config
 from .guard import CHECK_EVERY, LOOP_NOTE, closing_events, content_delta, detect_loop, first_token_kind, reasoning_delta
-from .policies import TRIAGE_MARKER, TRIAGE_PEEK_CHARS
+from .policies import TRIAGE_MARKER, TRIAGE_MAX_BYTES, TRIAGE_PEEK_CHARS
 
 log = logging.getLogger("gateway.stream")
 
@@ -57,13 +56,10 @@ def post(conn: http.client.HTTPConnection, body: dict) -> http.client.HTTPRespon
         return conn.getresponse()
 
 
-class Replay:
-    """Pass an already read error response through again (for relay_body)."""
-    def __init__(self, raw: bytes):
-        self._buf = io.BytesIO(raw)
-
-    def read1(self, n: int) -> bytes:
-        return self._buf.read(n)
+def is_done(line: str) -> bool:
+    """Is this the last event of a stream? Spaces around the value do not matter, others do."""
+    name, _, value = line.partition(":")
+    return name == "data" and value.strip() == "[DONE]"
 
 
 def relay_stream(out, resp, target: str, model: str, timing: dict | None = None,
@@ -71,7 +67,7 @@ def relay_stream(out, resp, target: str, model: str, timing: dict | None = None,
     """Passes the stream through. With think_budget_s: if the model thinks longer, cut BEFORE passing it on
     (timing["think_cut"], timing["reasoning"]) — the caller then lets it answer without thinking.
     UpstreamError if the model breaks off: only an answer that ends with [DONE] is complete."""
-    content, checked_at, done = "", 0, False
+    content, checked_at = "", 0
     timing = timing if timing is not None else {}
     think_start, reasoning = None, ""
     source = lines(resp)
@@ -79,13 +75,15 @@ def relay_stream(out, resp, target: str, model: str, timing: dict | None = None,
         try:
             raw = next(source, None)
         except UpstreamError as e:
-            if done:            # nothing is missing
-                break
             raise UpstreamError(str(e), content) from e
         if raw is None:
-            break
+            out.flush()
+            raise UpstreamError(tr("the answer broke off"), content)
         line = raw.decode("utf-8", "replace")
-        done = done or line.replace(" ", "").strip() == "data:[DONE]"
+        if is_done(line):       # complete: whatever the model still does with the connection does not matter
+            out.write(b"data: [DONE]\n\n")
+            out.flush()
+            return content, False
         if think_budget_s > 0 and timing.get("answer_s") is None:
             piece = reasoning_delta(line)
             if piece:
@@ -109,48 +107,39 @@ def relay_stream(out, resp, target: str, model: str, timing: dict | None = None,
         content += content_delta(line)
         if raw in (b"\n", b"\r\n"):  # end of an SSE event → flush and check
             out.flush()
-            if done:            # do not wait for the model to close the connection
-                break
             if len(content) - checked_at >= CHECK_EVERY:
                 checked_at = len(content)
                 reason = detect_loop(content)
                 if reason:
                     log.warning(tr("⚠️ Loop detected in %s (%s, %d characters) → stopped"), target, reason, len(content))
-                    out.write(closing_events(content, model, LOOP_NOTE))
+                    out.write(closing_events(content, model, tr(LOOP_NOTE)))
                     out.flush()
                     return content, True
-    out.flush()
-    if not done:
-        raise UpstreamError(tr("the answer broke off"), content)
-    return content, False
 
 
 def triage_peek(resp) -> tuple[str, list[bytes]]:
     """Reads the start of the no-thinking answer until it is clear: direct answer (incl. tool call) or "[DENKEN]".
     Returns the decision and the lines already read (passed through unchanged on "direkt")."""
-    buffered, text = [], ""
+    buffered, text, size = [], "", 0
     for raw in lines(resp):
         buffered.append(raw)
+        size += len(raw)
         line = raw.decode("utf-8", "replace")
         if first_token_kind(line) == "answer" and '"tool_calls"' in line:
             return "werkzeug", buffered
         text += content_delta(line)
-        if len(text.strip()) >= TRIAGE_PEEK_CHARS:
+        if len(text.strip()) >= TRIAGE_PEEK_CHARS or size >= TRIAGE_MAX_BYTES:      # never collect without end
             break
     return ("denken" if text.lstrip().startswith(TRIAGE_MARKER) else "direkt"), buffered
 
 
-def relay_body(out, resp) -> str:
-    chunks = []
-    while True:
-        with upstream():
-            chunk = resp.read1(8192)
-        if not chunk:
-            break
-        chunks.append(chunk)
-        out.write(chunk)
-    out.flush()
+def answer_text(raw: bytes) -> str:
+    """The answer in a complete (not streamed) response. UpstreamError if that is no JSON: it was cut off."""
     try:
-        return json.loads(b"".join(chunks))["choices"][0]["message"].get("content") or ""
-    except (ValueError, KeyError, IndexError, TypeError):
+        data = json.loads(raw)
+    except ValueError as e:
+        raise UpstreamError(tr("the answer broke off")) from e
+    try:
+        return data["choices"][0]["message"].get("content") or ""
+    except (KeyError, IndexError, TypeError, AttributeError):
         return ""

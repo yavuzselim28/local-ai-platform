@@ -47,6 +47,7 @@ class TestReleaseChannel(unittest.TestCase):
         from agents import release
         self.release = release
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         base = Path(self.tmp.name)
         self.remote, self.repo = base / "remote.git", base / "repo"
         self.sh("git", "init", "-q", "--bare", "-b", "main", str(self.remote), cwd=base)
@@ -57,8 +58,10 @@ class TestReleaseChannel(unittest.TestCase):
         self.revision, self.healthy, self.webui, self.log, self.component_fails = "main", True, "0.14.0", [], False
         self.saved = [(lib, "REPO_DIR", lib.REPO_DIR)] + [(release, n, getattr(release, n)) for n in (
             "argo_revision", "set_argo_revision", "apps_ready", "argo_app", "_image_tag", "log_change", "approved")]
+        for saved in self.saved:
+            self.addCleanup(setattr, *saved)
         release.approved = lambda sha: True
-        self.restored, self.backup_ok, self.restore_result = [], True, None
+        self.restored, self.backups, self.backup_ok, self.restore_result = [], [], True, None
         self.images = {}                                   # revision → Open WebUI version it brings
         lib.REPO_DIR = self.repo
         release.argo_revision = lambda: self.revision
@@ -75,13 +78,8 @@ class TestReleaseChannel(unittest.TestCase):
         release.log_change = lambda *a, **k: self.log.append(a)
         lib.save_state("release", {})
 
-    def tearDown(self):
-        for obj, name, value in self.saved:
-            setattr(obj, name, value)
-        self.tmp.cleanup()
-
     def sh(self, *cmd, cwd=None):
-        lib.subprocess.run(cmd, cwd=cwd or self.repo, check=True, capture_output=True)
+        lib.subprocess.run(cmd, cwd=cwd or self.repo, check=True, capture_output=True, timeout=60)
 
     def running(self):
         return self.synced or (self.start if self.revision == "main" else self.sha(self.revision))
@@ -109,9 +107,9 @@ class TestReleaseChannel(unittest.TestCase):
 
     def sync(self, dry_run=False, retry=True):
         a = PatchAgent("daily", dry_run=dry_run, channel="release", retry_failed=retry)
-        a.k8s_ready, a.webui.backup = (lambda: True), (lambda: Path("webui.db") if self.backup_ok else None)
+        a.k8s_ready, a.webui.backup = (lambda: True), lambda: (self.backups.append(1), Path("webui.db") if self.backup_ok else None)[1]
         a.webui.rollout, a.webui.started = (lambda: str(self.rollout)), lambda version: self.started
-        a.webui.pulled = lambda version: False
+        a.webui.pulled, a.webui.migrated = (lambda version: False), lambda backup: True
         a.webui.restore = lambda path, version: (self.restored.append((self.revision, path.name, version)),
                                                         self.restore_result or (True, path.name))[1]
         a.wait = lambda check, *x: check()
@@ -132,12 +130,13 @@ class TestReleaseChannel(unittest.TestCase):
 
     def test_missing_approval_blocks_before_any_cluster_change(self):
         self.tag("v1.0.0")
-        expected = lib.git("rev-parse", "HEAD")[1]
+        expected = self.sha("v1.0.0")
+        self.sh("git", "checkout", "-q", self.start)
         seen = []
         self.release.approved = lambda sha: seen.append(sha) or False
         self.assertEqual(self.sync().level, FAIL)
         self.assertEqual(seen, [expected])
-        self.assertEqual((self.revision, self.log, self.restored), ("main", [], []))
+        self.assertEqual((self.revision, self.log, self.restored, self.backups, self.sha("HEAD")), ("main", [], [], [], self.start))
 
     def test_local_only_tag_is_not_a_release(self):
         self.tag("v1.0.0")
@@ -240,6 +239,7 @@ class TestReleaseChannel(unittest.TestCase):
     def test_proof_of_a_start_beats_an_unchanged_rollout_number(self):
         calls, agent = [], PatchAgent("daily")
         agent.wait, agent.webui.rollout = lambda check, *a: check(), lambda: "7"
+        agent.webui.migrated = lambda backup: True
         agent.webui.restore = lambda path, version: calls.append((path, version)) or (True, path.name)
         back = lambda started: agent.webui.db_back(lambda: True, "0.14.0", "0.14.3", Path("webui.db"), "7", started)  # noqa: E731
         self.assertEqual((back(False)[0], back(None)[0], calls), (True, True, []))

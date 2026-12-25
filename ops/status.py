@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 import watch
 from lib import BACKUP_DIR, ENVIRONMENT, ICON, OPS_DIR, REPO_DIR, REPORT_DIR, load_changes, load_state, pending_approvals, run, save_state
-from i18n import tr  # noqa: E402
+from i18n import moment, tr  # noqa: E402
 
 CRASHED = re.compile("CRASHED|ABGESTÜRZT")       # reports are kept, so there are some in either language
 B, D, R = "\033[1m", "\033[2m", "\033[0m"
@@ -57,7 +57,7 @@ def job_info(kind: str) -> str:
     runs = re.search(r"\bruns = (\d+)", out)
     code = re.search(r"last exit code = (\S+)", out)
     nxt = next_run(schedule(kind), datetime.now())
-    when = f"{WEEKDAYS[(nxt.weekday() + 1) % 7]} {nxt:%d.%m. %H:%M}"
+    when = f"{WEEKDAYS[(nxt.weekday() + 1) % 7]} {moment(nxt)}"
     last = tr("running now 🔄") if running else LEVEL_OF_EXIT.get(code.group(1) if code else "", tr("never ran"))
     return (tr("  {kind:7} last run: {last:18} runs: {runs:>3}   next: {when} {d}(or at login, if missed){r}",
                kind=kind, last=last, runs=runs.group(1) if runs else 0, when=when, d=D, r=R))
@@ -101,7 +101,7 @@ def environments(now: datetime) -> list[str]:
     lines = [tr("  ❌ {name}: broken, run not watched ({why}) — ops/install-launchd.sh", name=name, why=why) for name, why in broken.items()]
     for d in found:
         icon = "⏰" if d.overdue else ICON.get(d.status.get("level", ""), "•")
-        last = f"{d.last:%d.%m. %H:%M}" if d.last else tr("never")
+        last = moment(d.last) if d.last else tr("never")
         lines.append(tr("  {icon} {name:7} {version:22} last run: {last}", icon=icon, name=d.name, version=d.status.get('version', ''), last=last)
                      + (tr("  {b}overdue since {slot:%Y-%m-%d %H:%M}{r}", b=B, slot=d.slot, r=R) if d.overdue else ""))
     return lines

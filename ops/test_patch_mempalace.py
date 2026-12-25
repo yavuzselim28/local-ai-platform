@@ -43,6 +43,7 @@ class TestMemPalacePatch(unittest.TestCase):
             if cmd[0] == "launchctl":          # simulate service state: print = loaded?
                 if cmd[1] in ("bootout", "bootstrap"):
                     self.loaded = cmd[1] == "bootstrap"
+                    return 0, ""
                 return (0 if self.loaded else 113), ""
             if cmd[0] == "pipx" and cmd[-1] == f"mempalace=={latest}":
                 (self.home / "palace" / "chroma.sqlite3").write_text("v2-migriert")   # new version migrates
@@ -54,7 +55,8 @@ class TestMemPalacePatch(unittest.TestCase):
         patch_base.http_json = lambda url, *a, **k: {"info": {"version": latest}}
         def fake_ok():   # healthy, unless the new version is installed (and not rolled back) and is meant to fail
             installed = [c[-1] for c in self.commands if c[0] == "pipx"]
-            return (healthy_after_update or not installed or installed[-1] == "mempalace==3.12.0"), "detail"
+            version = installed[-1].split("==")[1] if installed else "3.12.0"
+            return (healthy_after_update or version == "3.12.0"), version
         a = PatchAgent("daily").mempalace
         a._ok = fake_ok
         return a
@@ -71,7 +73,8 @@ class TestMemPalacePatch(unittest.TestCase):
         by_hand.write_text("alt")
         dest = a.backup()
         import tarfile
-        names = tarfile.open(dest).getnames()
+        with tarfile.open(dest) as tar:
+            names = tar.getnames()
         self.assertIn(".mempalace/palace/chroma.sqlite3", names)
         self.assertFalse([n for n in names if "/locks" in n])
         self.assertTrue(by_hand.exists())
@@ -98,6 +101,29 @@ class TestMemPalacePatch(unittest.TestCase):
                          "Palast muss aus dem Backup zurückkommen")
         self.assertTrue(list(self.home.parent.glob(".mempalace.broken-*")), "kaputter Stand bleibt zur Analyse")
         self.assertTrue(self.loaded, "Dienst muss am Ende wieder laufen")
+
+    def test_failed_installation_that_already_changed_the_palace(self):
+        a = self.agent(install_ok=False)
+        a.update()
+        self.assertEqual(self.checks(a)["Update"].level, FAIL)
+        self.assertEqual((self.home / "palace" / "chroma.sqlite3").read_text(), "v1-daten")
+        self.assertEqual((self.loaded, lib.load_state("mempalace")), (True, {}))
+
+    def test_only_the_new_version_itself_counts(self):
+        """Something else answers on the port."""
+        a = self.agent()
+        a._ok = lambda: (True, "3.12.0")
+        a.update()
+        self.assertIn("es antwortet Version 3.12.0", self.checks(a)["Update"].message)
+        self.assertEqual((self.home / "palace" / "chroma.sqlite3").read_text(), "v1-daten")
+
+    def test_new_version_that_does_not_start(self):
+        a = self.agent()
+        real, starts = a._service, []
+        a._service = lambda start: real(start) and not (start and (starts.append(1) or len(starts) == 1))
+        a.update()
+        self.assertIn("ließ sich nicht starten", self.checks(a)["Update"].message)
+        self.assertEqual((self.loaded, lib.load_state("mempalace")), (True, {}))
 
     def stuck_service(self, a, after=0):
         """launchctl bootout works `after` times, then the service keeps running."""

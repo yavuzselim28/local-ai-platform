@@ -62,7 +62,9 @@ class TestPrefillGate(unittest.TestCase):
     def test_task_waits_only_grace_when_idle(self):
         from gateway.priority import PrefillGate
         g = PrefillGate(grace_s=0.05, max_wait_s=2)
-        self.assertLess(g.wait_turn(), 0.2)
+        waited = g.wait_turn()
+        self.assertGreaterEqual(waited, 0.045)        # the chat of the same question may still be on its way
+        self.assertLess(waited, 0.5)
 
     def test_chat_arriving_during_grace_gets_priority(self):
         from gateway.priority import PrefillGate
@@ -75,7 +77,9 @@ class TestPrefillGate(unittest.TestCase):
         from gateway.priority import PrefillGate
         g = PrefillGate(grace_s=0.01, max_wait_s=0.2)
         g.enter()                                     # chat hangs → title comes anyway
-        self.assertLess(g.wait_turn(), 0.4)
+        waited = g.wait_turn()
+        self.assertGreaterEqual(waited, 0.18)
+        self.assertLess(waited, 1.0)
         self.assertEqual(g.busy(), 1)
         g.leave(); g.leave()                          # nie negativ
         self.assertEqual(g.busy(), 0)
@@ -85,17 +89,18 @@ class TestThinkBudget(unittest.TestCase):
     def setUp(self):
         from gateway.server import App, GatewayServer
         self.fake = FakeThinker()
+        self.addCleanup(self.fake.close)
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         patches = [mock.patch.dict(config.TARGETS, {"daily": dataclasses.replace(config.DAILY, port=self.fake.port)}),
                    mock.patch.dict(os.environ, {"QWEN_THINK_BUDGET_S": "0.2", "QWEN_AUTO_TRIAGE": "0"})]
         for p in patches:
             p.start(); self.addCleanup(p.stop)
         self.stats = os.path.join(self.tmp.name, "s.jsonl")
         self.gateway = GatewayServer(("127.0.0.1", 0), App(stats=StatsWriter(self.stats, max_bytes=1_000_000)))
+        self.addCleanup(self.gateway.server_close)
         threading.Thread(target=self.gateway.serve_forever, args=(0.02,), daemon=True).start()
-
-    def tearDown(self):
-        self.gateway.shutdown(); self.gateway.server_close(); self.fake.close(); self.tmp.cleanup()
+        self.addCleanup(self.gateway.shutdown)
 
     def chat(self, model, question="Eine Frage zum Nachdenken?", memory="off"):
         req = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/chat/completions",
@@ -163,17 +168,75 @@ class TestThinkBudget(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 502)
         ctx.exception.close()
 
+    def test_answers_that_are_not_streamed(self):
+        """Read completely before the headers go out: an answer that breaks off is a 502 and not half a 200."""
+        import http.server
+        good = b'{"choices": [{"message": {"content": "51"}}]}'
+        replies = {"good": (good, len(good)), "cut": (good[:20], len(good)), "cut, no length": (good[:20], None), "no text": (b"[]", 2)}
+
+        class Model(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            do_GET = lambda self: (self.send_response(200), self.end_headers())  # noqa: E731
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                raw, length = replies[body["messages"][-1]["content"]]
+                self.send_response(200)
+                if length is not None:
+                    self.send_header("Content-Length", str(length))
+                self.end_headers()
+                self.wfile.write(raw)
+        model = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        self.addCleanup(model.server_close)
+        self.addCleanup(model.shutdown)
+        threading.Thread(target=model.serve_forever, args=(0.02,), daemon=True).start()
+        with mock.patch.dict(config.TARGETS, {"daily": dataclasses.replace(config.DAILY, port=model.server_address[1])}):
+            for name, (raw, _) in replies.items():
+                broken = name.startswith("cut")
+                req = urllib.request.Request(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/chat/completions",
+                                             json.dumps({"model": "qwen-fast", "messages": [{"role": "user", "content": name}]}).encode(),
+                                             {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
+                with self.subTest(name), self.assertLogs("gateway", "ERROR" if broken else "INFO"):
+                    try:
+                        with urllib.request.urlopen(req, timeout=10) as r:
+                            status, got = r.status, r.read()
+                    except urllib.error.HTTPError as e:
+                        status, got = e.code, e.read()
+                    self.assertEqual(status, 502 if broken else 200)
+                    if not broken:
+                        self.assertEqual(got, raw)
+                    deadline = time.time() + 2
+                    while time.time() < deadline and not os.path.exists(self.stats):
+                        time.sleep(0.01)
+                    time.sleep(0.05)
+                    with open(self.stats) as f:
+                        row = json.loads(f.readlines()[-1])
+                    self.assertEqual((row["status"], bool(row["error"]), row["chars"]), (status, broken, 2 if name == "good" else 0))
+
+    def test_triage_does_not_collect_without_end(self):
+        from gateway import stream
+        endless = iter(lambda: b'data: {"choices": [{"delta": {"reasoning": "hm"}}]}\n', None)
+        with mock.patch.object(stream, "TRIAGE_MAX_BYTES", 1000):
+            decision, buffered = stream.triage_peek(endless)
+        self.assertEqual(decision, "direkt")
+        self.assertLess(len(b"".join(buffered)), 1100)
+
     def test_nothing_after_the_end_of_an_answer_counts(self):
         import io
-        from gateway.stream import relay_stream
+        from gateway.stream import UpstreamError, relay_stream
 
         def model(*end):
             yield b'data: {"choices": [{"delta": {"content": "51"}}]}\n'
             yield b"\n"
             yield from end
             raise ConnectionResetError("after the end")
-        for end in ((b"data: [DONE]\n",), (b"data:[DONE]\r\n", b"\r\n")):
-            self.assertEqual(relay_stream(io.BytesIO(), model(*end), "daily", "m"), ("51", False))
+        for end in ((b"data: [DONE]\n",), (b"data: [DONE]",), (b"data:[DONE]\r\n", b"\r\n"),
+                    (b"data: [D ONE]\n", b"\n", b"data: [DONE]\n")):
+            out = io.BytesIO()
+            self.assertEqual(relay_stream(out, model(*end), "daily", "m"), ("51", False))
+            self.assertTrue(out.getvalue().endswith(b"\n\ndata: [DONE]\n\n"), "the last event must be complete")
+        with self.assertRaises(UpstreamError):
+            relay_stream(io.BytesIO(), model(b"data: [D ONE]\n", b"\n"), "daily", "m")
 
     def test_client_that_goes_away_stops_the_model(self):
         from gateway.forward import Forwarder
@@ -346,7 +409,7 @@ class TestThinkBudget(unittest.TestCase):
         self.assertNotIn("think_capped", row)
         self.assertIn("qwen-fast", config.PUBLIC_MODELS)
         import urllib.request
-        listed = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/models"))
+        listed = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self.gateway.server_address[1]}/v1/models", timeout=10))
         self.assertEqual([m["id"] for m in listed["data"]], ["qwen-auto", "qwen-coder", "qwen-fast"])
 
 

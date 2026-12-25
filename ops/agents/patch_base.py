@@ -1,26 +1,73 @@
 """Shared by the parts of the patch agent: the run they belong to, and waiting for something to become true."""
 from __future__ import annotations
 
+import contextlib
+import json
+import os
+import shutil
+import signal
 import subprocess
 import time
 from contextlib import contextmanager
 
+import lib
 from agents.scout import model_ready
 from i18n import tr
 from lib import ENV, REPO_DIR, STATE_DIR, Result, http_json, run
 
 
 def wait_until(check, timeout: float, interval: float = 5) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if check():
-            return True
-        time.sleep(interval)
-    return False
+    """Asks at least once, and a last time when the time is over. Setting the clock changes nothing."""
+    deadline = time.monotonic() + timeout
+    while not check():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        time.sleep(min(interval, left))
+    return True
+
+
+def pipx_install(package: str, version: str, python: str = "") -> list[str]:
+    """The command that replaces the installed version of a program by another one.
+
+    Since 1.22 pipx refuses this for environments of an older pipx, because it does not know whether --preinstall was
+    used (seen 2026-12-25: neither the update nor the way back worked). Here it never is, so say so in its record."""
+    record = lib.PIPX_VENVS / package / "pipx_metadata.json"
+    try:
+        data = json.loads(record.read_text())
+        if "preinstall_packages" not in data["main_package"]:
+            data["main_package"]["preinstall_packages"] = []
+            tmp = record.with_suffix(".tmp")
+            shutil.copy2(record, tmp)              # keeps the permissions
+            tmp.write_text(json.dumps(data, indent=4, sort_keys=True))
+            os.replace(tmp, record)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass                                       # pipx decides, its answer is reported
+    return ["pipx", "install", "--force", *(["--python", python] if python else []), f"{package}=={version}"]
 
 
 def k8s_ready() -> bool:
     return run(["kubectl", "get", "--raw=/readyz"], timeout=10) == (0, "ok")
+
+
+def end_group(proc: subprocess.Popen, patience: float = 60) -> bool:
+    """End a process started with start_new_session and everything it started: asked first, then forced."""
+    def gone() -> bool:
+        proc.poll()                       # collects the exit code: until then it still counts as a member
+        try:
+            os.killpg(proc.pid, 0)
+        except (ProcessLookupError, PermissionError):      # macOS: PermissionError if only finished ones are left
+            return True
+        return False
+    proc.terminate()                      # the launcher ends its servers itself
+    if wait_until(gone, patience, 0.2):
+        return True
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, sig)
+        if wait_until(gone, 10, 0.2):
+            return True
+    return False
 
 
 @contextmanager
@@ -29,17 +76,13 @@ def ai_stack(log_name: str = "ai-qwen-test.log"):
     if model_ready():
         yield True
         return
-    log = open(STATE_DIR / log_name, "w")
-    proc = subprocess.Popen([str(REPO_DIR / "scripts/ai-qwen.sh")], stdout=log, stderr=log,
-                            start_new_session=True, env=ENV)
+    with open(STATE_DIR / log_name, "w") as log:      # the process keeps its own copy
+        proc = subprocess.Popen([str(REPO_DIR / "scripts/ai-qwen.sh")], stdout=log, stderr=log,
+                                start_new_session=True, env=ENV)
     try:
         yield wait_until(model_ready, 180, 5)
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=60)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        end_group(proc)
 
 
 class Job:

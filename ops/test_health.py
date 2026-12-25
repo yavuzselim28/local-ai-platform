@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import testing  # noqa: F401  (first: language, state folder)
 import agents.health as health
@@ -21,13 +22,12 @@ def pod(name, phase="Running", ready=True, restarts=0, waiting=None, ns="argocd"
 
 class TestPodCheck(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        lib.STATE_DIR = health.STATE_DIR = Path(self.tmp.name)   # state not in the real ops/state
-        self._run = health.run
-
-    def tearDown(self):
-        health.run = self._run
-        self.tmp.cleanup()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for module, name, value in ((lib, "STATE_DIR", Path(tmp.name)), (health, "run", None)):
+            p = mock.patch.object(module, name, value)
+            p.start()
+            self.addCleanup(p.stop)
 
     def check(self, pods):
         def fake_run(cmd, **kw):

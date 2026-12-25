@@ -9,7 +9,7 @@ from collections import Counter, defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gateway.config import STATS_FILE as FILE  # noqa: E402
-from i18n import tr  # noqa: E402
+from i18n import moment, tr  # noqa: E402
 BOLD, DIM, RESET, CYAN, GREEN, YELLOW = "\033[1m", "\033[2m", "\033[0m", "\033[36m", "\033[32m", "\033[33m"
 
 
@@ -111,12 +111,12 @@ def main():
     closed = [r for r in reqs if r.get("error") == "client_closed"]
     stripped = [r for r in reqs if r.get("tools_stripped")]
     print(tr("\n{bold}Loop guard{reset}: triggered {count}×", bold=BOLD, reset=RESET, count=len(loops))
-          + (f" ({', '.join(time.strftime('%d.%m. %H:%M', time.localtime(r['ts'])) for r in loops[-5:])})" if loops else ""))
+          + (f" ({', '.join(moment(r['ts']) for r in loops[-5:])})" if loops else ""))
     print(tr("{bold}Tools removed (coder/image){reset}: {count}×   {bold}Closed by the client{reset}: {count2}×   "
              "{bold}Errors{reset}: {count3}×",
              bold=BOLD, reset=RESET, count=len(stripped), count2=len(closed), count3=len(errors)))
     for r in errors[-3:]:
-        print(f"  {YELLOW}{time.strftime('%d.%m. %H:%M', time.localtime(r['ts']))} {r.get('target')}: {r.get('error')}{RESET}")
+        print(f"  {YELLOW}{moment(r['ts'])} {r.get('target')}: {r.get('error')}{RESET}")
 
     # only requests with memory active (excluding tests/ops agents with X-Qwen-Memory: off)
     mem = [r for r in reqs if r.get("memory") == "on"]

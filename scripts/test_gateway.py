@@ -151,5 +151,8 @@ if __name__ == "__main__":
         sys.exit("test_gateway_*.py are missing")          # only skipped tests would look like a success
     for path in files:
         module = importlib.import_module(path.stem)
-        globals().update({f"{path.stem}.{n}": c for n, c in vars(module).items() if isinstance(c, type) and c.__module__ == path.stem})
+        found = {n: c for n, c in vars(module).items() if isinstance(c, type) and issubclass(c, unittest.TestCase) and c.__module__ == path.stem}
+        if not found or found.keys() & globals().keys():       # nothing may get lost silently
+            sys.exit(f"{path.name}: no tests, or a class name that another file has too")
+        globals().update(found)          # under their own names: test_gateway.py TestRivals.test_…
     unittest.main(argv=argv, verbosity=2)

@@ -10,7 +10,7 @@ from i18n import N_, tr
 from . import config
 from .guard import closing_events
 from .policies import after_think_cut
-from .stream import Replay, UpstreamError, connect, post, relay_body, relay_stream, triage_peek, upstream
+from .stream import UpstreamError, answer_text, connect, post, relay_stream, triage_peek, upstream
 from .watchdog import FRIENDLY, is_dead_reply
 
 log = logging.getLogger("gateway.forward")
@@ -41,7 +41,7 @@ class Forwarder:
         result = {"chars": 0, "loop_guard": False, "status": None, "error": None, "answer": "",
                   "ttft_s": None, "answer_s": None}
         t0 = t0 or time.time()
-        headers_sent = False
+        headers_sent, raw = False, None      # raw: the whole response, unless it is a stream
         try:
             picked = self._triage(target, triage_body, careful, result) if triage_body is not None else None
             if picked:
@@ -50,18 +50,20 @@ class Forwarder:
                 conn, resp = self._post(target, body)
                 result["status"] = resp.status
                 content_type = resp.getheader("Content-Type", "application/json")
-                if resp.status != 200:
+                if resp.status != 200 or not stream:      # read before the headers go out: an error is still a 502 then
                     with upstream():
                         raw = resp.read()
                     if self._daily_dead(target, resp.status, raw, result):
                         return result
-                    resp = Replay(raw)
+                    if resp.status == 200:
+                        result["answer"] = answer_text(raw)
             self._send_headers(result["status"], content_type, target, memory_state)
             headers_sent = True
-            if stream and result["status"] == 200:
+            if raw is None:
                 result["answer"] = self._stream_with_budget(conn, resp, target, body, result, t0, on_first_token)
             else:
-                result["answer"] = relay_body(self.wfile, resp)
+                self.wfile.write(raw)
+                self.wfile.flush()
             result["chars"] = len(result["answer"])
         except UpstreamError as e:
             result["chars"] = len(e.content)
@@ -94,7 +96,7 @@ class Forwarder:
         """Is Daily hung (generation thread died)? Then trigger the watchdog and send an understandable 503."""
         if target != "daily" or not is_dead_reply(status, raw):
             return False
-        result["error"] = "daily_dead"
+        result["error"], result["status"] = "daily_dead", 503      # what the client gets
         if self.watchdog:
             self.watchdog.report_dead()
         self.http.send_json(503, {"error": {"message": tr(FRIENDLY), "type": "daily_restarting"}})
@@ -148,6 +150,7 @@ class Forwarder:
         result["error"] = str(e)[:120]
         try:
             if not headers_sent:
+                result["status"] = 502
                 self.http.send_json(502, {"error": {"message": f"{target}: {e}"}})
             elif stream:
                 note = tr("\n\n> ⚠️ *Connection to {target} lost: {e}*", target=target, e=e)

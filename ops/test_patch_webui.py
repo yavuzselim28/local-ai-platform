@@ -1,7 +1,6 @@
 """Tests for the rollback of Open WebUI."""
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import testing  # noqa: F401  (first: language, state folder)
 import agents.patch_webui as patch
@@ -28,12 +27,15 @@ class TestWebuiRollback(unittest.TestCase):
         self.image = self.after_revert
         return True, "r" * 40
 
+    migrated = True      # did the new version change the structure of the database?
+
     def update(self, after_revert, restore=(True, "webui.db"), rollouts=("1", "3"), synced="r" * 40, started=True):
         self.after_revert, self.synced, rollouts = after_revert, synced, iter(rollouts)
         a = PatchAgent("daily").webui
         a.job.wait = lambda check, *x: check()
         a.backup, a.rollout = (lambda: Path("/b/webui.db")), lambda: next(rollouts)
         a.started, a.pulled = (lambda version: started), lambda version: self.pulled
+        a.migrated = lambda backup: self.migrated
         a.restore = lambda p, version: (self.restored.append((p, version)), restore)[1]
         a.update()
         return a.r.checks[-1].message, self.log[-1][4]
@@ -45,14 +47,13 @@ class TestWebuiRollback(unittest.TestCase):
 
     def test_no_restore_if_the_structure_is_unchanged(self):
         """The new version ran, but the old one can go on with the database: a restore would only take chats away."""
-        with mock.patch.object(patch.OpenWebUI, "migrated", staticmethod(lambda backup: False)):
-            message, result = self.update("0.14.0")
+        self.migrated = False
+        message, result = self.update("0.14.0")
         self.assertEqual((self.restored, result), ([], "rolled back"))
         self.assertIn("kein Chat verloren", message)
-        for unknown in (None, True):
-            with mock.patch.object(patch.OpenWebUI, "migrated", staticmethod(lambda backup, unknown=unknown: unknown)):
-                self.image = "0.14.0"
-                self.assertIn("webui.db.failed", self.update("0.14.0")[0])
+        for self.migrated in (None, True):
+            self.image = "0.14.0"
+            self.assertIn("webui.db.failed", self.update("0.14.0")[0])
         self.assertEqual(len(self.restored), 2)
 
     def test_no_restore_while_the_new_version_is_still_there(self):

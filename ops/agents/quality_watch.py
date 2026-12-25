@@ -17,7 +17,7 @@ LINE = re.compile(r"(\d\d):(\d\d):(\d\d) (.*)")
 # the log may still have entries in the other language
 DONE = re.compile(r"(\w+) (?:reviews|prüft) .*: (?:done after|fertig nach) (\d+) s")
 REVIEWERS = re.compile(r"(?:Reviewers|Prüfer): (.*)")
-GUESS = {"Offline-Tests": 60, "Codex": 20, "Claude": 30}      # seconds, until there is an earlier run
+GUESS = {"Offline-tests": 60, "Codex": 20, "Claude": 30}      # seconds, until there is an earlier run
 LOST_S = 1200        # longer than any step may take: the review was killed
 
 
@@ -27,14 +27,18 @@ def seconds(line):
     return (int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]), m[4]) if m else None
 
 
+def step(text):
+    return text.split()[0].replace("Tests", "tests")
+
+
 def usual(lines):
     """{step: seconds it took last time}"""
     known, tests = {}, None
     for at, text in filter(None, map(seconds, lines)):
-        if re.match("Offline-Tests (running|laufen)", text):
+        if re.match("Offline-[Tt]ests (running|laufen)", text):
             tests = at
-        elif re.match("Offline-Tests (passed|bestanden)", text) and tests is not None:
-            known["Offline-Tests"], tests = (at - tests) % 86400, None
+        elif re.match("Offline-[Tt]ests (passed|bestanden)", text) and tests is not None:
+            known["Offline-tests"], tests = (at - tests) % 86400, None
         elif m := DONE.match(text):
             known[m[1]] = int(m[2])
         else:
@@ -46,16 +50,16 @@ def percent(lines, elapsed):
     """How far the running review is, estimated from earlier runs: a reviewer gets its part at once and reports nothing in between."""
     start = max((n for n, line in enumerate(lines) if " ── " in line), default=0)
     run = [text for _, text in filter(None, map(seconds, lines[start:]))]
-    name = run[-1].split()[0]
+    name = step(run[-1])
     parts = max((int(m[1]) for text in run if (m := re.search(r"(?:part|Teil) \d+ (?:of|von) (\d+)", text))), default=1)
     reviewers = next((m[1].split(", ") for text in run if (m := REVIEWERS.match(text))), ["Codex", "Claude"])
-    plan = {"Offline-Tests": 1, **dict.fromkeys(reviewers, parts)} if "Release" in run[0] else {name: parts}
+    plan = {"Offline-tests": 1, **dict.fromkeys(reviewers, parts)} if "Release" in run[0] else {name: parts}
     if name not in plan or name == "Qwen":              # the number of its parts can change on the way
         return None
     known = {**GUESS, **usual(lines)}
     if not plan.keys() <= known.keys():                 # a reviewer that has never run here: no estimate
         return None
-    done = sum(known[text.split()[0]] for text in run if text.split()[0] in plan and re.search("passed|done after|already reviewed|bestanden|fertig nach|schon geprüft", text))
+    done = sum(known[step(text)] for text in run if step(text) in plan and re.search("passed|done after|already reviewed|bestanden|fertig nach|schon geprüft", text))
     return min(99, int(100 * (done + min(elapsed, known[name] * 0.95)) / max(1, sum(known[n] * k for n, k in plan.items()))))
 
 

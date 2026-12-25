@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -77,6 +78,11 @@ def _(text: str) -> str:
 def tr(text: str, **values) -> str:
     """Like _(), and fills in the placeholders: tr("backup {name}", name=path.name)."""
     return _(text).format(**values) if values else _(text)
+
+
+def moment(t: datetime | float) -> str:
+    """Date and time as usual in the language of the user."""
+    return tr("{t:%Y-%m-%d %H:%M}", t=t if isinstance(t, datetime) else datetime.fromtimestamp(t))
 
 
 def N_(text: str) -> str:

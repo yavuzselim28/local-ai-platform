@@ -1,5 +1,7 @@
 """Tests for updates of ArgoCD and ingress-nginx."""
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import testing  # noqa: F401  (first: language, state folder)
 import agents.patch_k8s as patch
@@ -67,21 +69,42 @@ class TestK8sUpdates(unittest.TestCase):
         """A rollback counts only if apply worked, everything is ready and the old image is installed."""
         self.addCleanup(setattr, patch, "run", patch.run)
         self.addCleanup(setattr, patch, "_image_tag", patch._image_tag)
-        for apply_back, get, tag, ok in ((0, 0, "v1.12.7", True), (1, 0, "v1.12.7", False), (0, 1, "v1.12.7", False),
-                                         (0, 0, "v1.15.1", False), (0, 0, "", False)):
-            with self.subTest(apply_back=apply_back, get=get, tag=tag):
+        for apply_back, get, ready, tag, ok in ((0, 0, 0, "v1.12.7", True), (1, 0, 0, "v1.12.7", False), (0, 1, 0, "v1.12.7", False),
+                                                (0, 0, 1, "v1.12.7", False), (0, 0, 0, "v1.15.1", False), (0, 0, 0, "", False)):
+            with self.subTest(apply_back=apply_back, get=get, ready=ready, tag=tag):
                 applied = []
 
-                def run(cmd, applied=applied, apply_back=apply_back, get=get, **k):
-                    if "apply" in cmd:
-                        applied.append(cmd[-1])
+                def run(cmd, applied=applied, apply_back=apply_back, get=get, ready=ready, **k):
+                    if cmd[0] == "curl":
+                        Path(cmd[cmd.index("-o") + 1]).write_text(cmd[-1])
+                    elif "apply" in cmd:
+                        applied.append(Path(cmd[-1]).read_text())
                         return (1, "kaputt") if len(applied) == 1 else (apply_back, "")
-                    return (get, "") if "get" in cmd else (0, "")
+                    return (get, "deployment.apps/x") if "get" in cmd else (ready, "timed out") if "rollout" in cmd else (0, "")
                 patch.run, patch._image_tag = run, lambda ns, d, tag=tag: tag
                 a = PatchAgent("daily").k8s
-                self.assertFalse(a.apply("ingress-nginx", "v1.12.7", "v1.15.1", "auto"))
+                self.assertIs(a.apply("ingress-nginx", "v1.12.7", "v1.15.1", "auto"), False)
+                self.assertEqual([next(v for v in ("v1.12.7", "v1.15.1") if v in url) for url in applied], ["v1.15.1", "v1.12.7"])
                 self.assertEqual(lib.load_changes()[-1]["result"], "rolled back" if ok else "failed")
                 self.assertEqual("NICHT bestätigt" in a.r.checks[-1].message, not ok)
+
+    def test_nothing_starts_without_both_manifests(self):
+        """Without the old one there would be no way back. It is no failure of the version either: the next run tries again."""
+        for lost in ("v1.12.7", "v1.15.1"):
+            commands = []
+
+            def run(cmd, lost=lost, commands=commands, **k):
+                commands.append(cmd[0])
+                if lost in cmd[-1]:
+                    return 22, ""
+                Path(cmd[cmd.index("-o") + 1]).write_text("x")
+                return 0, ""
+            a = self.agent({"source": "daily model", "affects_setup": False, "summary": ""})
+            del a.apply                                    # the real one
+            with self.subTest(lost), mock.patch.object(patch, "run", run):
+                a.component("ingress-nginx")
+                self.assertEqual((set(commands), lib.pending_approvals()), ({"curl"}, {}))
+                self.assertIn(f"Manifest von {lost}", a.r.checks[-1].message)
 
     def test_dry_run_changes_nothing(self):
         a = self.agent({"source": "daily model", "affects_setup": True, "summary": ""})

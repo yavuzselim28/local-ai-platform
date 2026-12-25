@@ -14,3 +14,4 @@ import lib                                   # noqa: E402
 # never write state (change log, approvals, scout cache) to the real ops/state
 _STATE_TMP = tempfile.TemporaryDirectory()
 lib.STATE_DIR = Path(_STATE_TMP.name)
+lib.PIPX_VENVS = lib.STATE_DIR / "no-pipx"          # nor touch the installed programs

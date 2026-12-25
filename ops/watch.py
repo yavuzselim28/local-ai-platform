@@ -22,10 +22,13 @@ from pathlib import Path
 
 try:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-    from i18n import tr
+    from i18n import moment, tr
 except Exception:       # a broken checkout is exactly what has to be reported: then in English
     def tr(text: str, **values) -> str:
         return text.format(**values) if values else text
+
+    def moment(t: datetime) -> str:
+        return f"{t:%Y-%m-%d %H:%M}"
 
 AGENTS = Path.home() / "Library/LaunchAgents"
 PATTERN = "local-ai-platform.ops-daily*.plist"
@@ -120,7 +123,7 @@ def main(argv: list[str]) -> int:
         return 0
     messages, state = check(found, _json(STATE), broken, f"{now:%Y-%m-%d}")
     for m in messages:
-        print(f"{now:%d.%m. %H:%M} {m}", flush=True)
+        print(f"{moment(now)} {m}", flush=True)
         notify(m)             # an error here ends the run before the state is saved: the next tick tries again
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(state, indent=2))

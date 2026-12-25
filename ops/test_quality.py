@@ -268,7 +268,7 @@ class WatchTests(unittest.TestCase):
         self.store = Path(tmp.name)
 
     def test_bar_from_the_last_run(self):
-        self.assertEqual(live.usual(self.LOG), {"Offline-Tests": 60, "Codex": 14})
+        self.assertEqual(live.usual(self.LOG), {"Offline-tests": 60, "Codex": 14})
         self.assertIn("Warte", live.status(self.LOG, 50))
         self.assertIn("Warte", live.status([], 50))
         running = [*self.LOG, "00:10:00 ── Release-Prüfung b", "00:10:00 Offline-Tests laufen …"]

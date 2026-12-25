@@ -469,13 +469,12 @@ class TestWebuiDb(unittest.TestCase):
         return c
 
     def test_backup_contains_writes_still_in_the_wal(self):
-        c = self.live()
-        c.execute("insert into t values ('new chat')")
-        c.commit()
-        self.script(self.db.BACKUP_PY)
-        self.assertEqual(self.rows("copy.db"), ["new chat"])
-        self.assertTrue(self.db.intact(self.data / "copy.db"))
-        c.close()
+        with contextlib.closing(self.live()) as c:
+            c.execute("insert into t values ('new chat')")
+            c.commit()
+            self.script(self.db.BACKUP_PY)
+            self.assertEqual(self.rows("copy.db"), ["new chat"])
+            self.assertTrue(self.db.intact(self.data / "copy.db"))
 
     def test_old_journal_is_never_applied_to_the_restored_file(self):
         """Damaged database with a leftover rollback journal: SQLite would play it into whatever file has that name."""

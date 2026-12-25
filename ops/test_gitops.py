@@ -18,7 +18,7 @@ class TestGitOps(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.remote, self.repo = root / "remote.git", root / "repo"
-        sh = lambda *c, cwd=root: lib.subprocess.run(c, cwd=cwd, check=True, capture_output=True)  # noqa: E731
+        sh = lambda *c, cwd=root: lib.subprocess.run(c, cwd=cwd, check=True, capture_output=True, timeout=60)  # noqa: E731
         sh("git", "init", "-q", "--bare", "-b", "main", str(self.remote))
         sh("git", "clone", "-q", str(self.remote), str(self.repo))
         for k, v in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "false")):
@@ -37,8 +37,11 @@ class TestGitOps(unittest.TestCase):
         self.tmp.cleanup()
 
     def remote_head_file(self):
-        return lib.subprocess.run(["git", "--git-dir", str(self.remote), "show", "main:values.yaml"],
-                                  capture_output=True, text=True).stdout
+        return self.git("--git-dir", str(self.remote), "show", "main:values.yaml")
+
+    def remote_head(self):
+        """The commit itself: a published one that leaves values.yaml alone must not go unnoticed."""
+        return self.git("--git-dir", str(self.remote), "rev-parse", "main")
 
     def test_set_image(self):
         self.assertEqual(patch.set_webui_image("image: ghcr.io/open-webui/open-webui:v0.13.5", "0.14.0"),
@@ -55,7 +58,7 @@ class TestGitOps(unittest.TestCase):
     def test_push_failure_leaves_repo_as_before(self):
         other = self.repo / "notes.txt"
         other.write_text("eigene Arbeit")                      # someone else's uncommitted file stays untouched
-        lib.subprocess.run(["git", "remote", "set-url", "--push", "origin", "/nicht/da"], cwd=self.repo)
+        lib.subprocess.run(["git", "remote", "set-url", "--push", "origin", "/nicht/da"], cwd=self.repo, check=True, timeout=60)
         head = lib.git("rev-parse", "HEAD")[1]
         ok, why = lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")
         self.assertFalse(ok)
@@ -120,20 +123,22 @@ class TestGitOps(unittest.TestCase):
         self.assertEqual(self.values.read_text(), "image: von Hand geändert\n")
 
     def git(self, *cmd):
-        return lib.subprocess.run(["git", *cmd], cwd=self.repo, check=True, capture_output=True, text=True).stdout.strip()
+        return lib.subprocess.run(["git", *cmd], cwd=self.repo, check=True, capture_output=True, text=True, timeout=60).stdout.strip()
 
     def refused(self, *words):
         """Neither push nor revert may change anything: not the remote, HEAD, index or files."""
         def state():
             return (self.git("rev-parse", "HEAD"), self.git("status", "--porcelain=v1", "--branch"), self.git("diff", "HEAD"),
-                    self.git("diff", "--cached"), self.git("ls-remote", "origin", "refs/heads/main"))
+                    self.git("diff", "--cached"), self.git("ls-remote", "origin", "refs/heads/main"),
+                    {p.name: p.read_bytes() for p in self.repo.iterdir() if p.is_file()})
         before = state()
-        for ok, why in (lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x"),
-                        lib.gitops_revert(self.first, "revert: x")):
+        for change in (lambda: lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x"),
+                       lambda: lib.gitops_revert(self.first, "revert: x")):
+            ok, why = change()
             self.assertFalse(ok)
             for w in words:
                 self.assertIn(w, why)
-        self.assertEqual(state(), before)
+            self.assertEqual(state(), before)
 
     def commit(self, name, text="x"):
         (self.repo / name).write_text(text)
@@ -270,20 +275,20 @@ class TestGitOps(unittest.TestCase):
 
     def test_only_our_own_commit_is_pushed(self):
         """Somebody commits or switches the branch between our commit and the push."""
-        real, before = lib.git, self.remote_head_file()
+        real, before = lib.git, self.remote_head()
         self.addCleanup(setattr, lib, "git", real)
         for meanwhile in (("commit", "-q", "--allow-empty", "-m", "unfinished work"), ("checkout", "-q", "-b", "feature")):
             with self.subTest(meanwhile[0]):
                 def git(*a, meanwhile=meanwhile, **k):
                     result = real(*a, **k)
                     if a[0] == "commit":
-                        real(*meanwhile)
+                        self.assertEqual(real(*meanwhile)[0], 0)
                     return result
                 lib.git = git
                 ok, why = lib.gitops_push(self.values, lambda t: patch.set_webui_image(t, "0.14.0"), "chore: x")
                 self.assertFalse(ok)
                 self.assertIn("nichts gepusht", why)
-                self.assertEqual(self.remote_head_file(), before)
+                self.assertEqual(self.remote_head(), before)
                 real("checkout", "-q", "main")
                 real("reset", "-q", "--hard", "origin/main")
 
@@ -298,24 +303,23 @@ class TestGitOps(unittest.TestCase):
                 result = real(*a, **k)
                 if a[0] == "commit":
                     edit()
-                    real("add", "-A")
-                    real("commit", "-q", "--amend", "--no-edit")
+                    self.assertEqual((real("add", "-A")[0], real("commit", "-q", "--amend", "--no-edit")[0]), (0, 0))
                 return result
             return git
         for name, text in (("notes.txt", "private"), ("values.yaml", "image: x:9\n")):
             with self.subTest(name):
-                before = self.remote_head_file()
+                before = self.remote_head()
                 lib.git = amended(lambda name=name, text=text: (self.repo / name).write_text(text))
                 ok, why = change()
                 lib.git = real
-                self.assertEqual((ok, self.remote_head_file()), (False, before))
+                self.assertEqual((ok, self.remote_head()), (False, before))
                 self.assertIn("nichts gepusht", why)
                 self.git("reset", "-q", "--hard", "origin/main")
         ok, commit = change()
         self.assertTrue(ok, commit)
         lib.git = amended(lambda: (self.repo / "notes.txt").write_text("private"))
         self.assertFalse(lib.gitops_revert(commit, "revert: x")[0])
-        self.assertIn("0.14.0", self.remote_head_file())
+        self.assertEqual(self.remote_head(), commit)
 
     def test_revert_works_after_later_commits_and_with_an_old_git(self):
         real = lib.git

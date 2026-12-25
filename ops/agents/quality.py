@@ -256,10 +256,10 @@ def review(sha, mode, provider=None, base=None, reuse=False, seconds=LOCAL_REVIE
     progress(f"── {tr('Release review') if release else tr('Review')} {sha[:7]}")
     try:
         if release:
-            progress(tr("Offline-Tests running …"))
+            progress(tr("Offline-tests running …"))
             checks(sha)
             record["checks"] = True
-            progress(tr("Offline-Tests passed"))
+            progress(tr("Offline-tests passed"))
             if not gate_works(sha):
                 raise ValueError(tr("The release agent of the target version does not require an approval"))
         if not base and mode != "full":

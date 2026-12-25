@@ -18,7 +18,7 @@ import json
 import re
 
 from lib import ENVIRONMENT, INFO, WARN, Result, Update, gateway_headers, http_json, load_state, parse_version, run, save_state
-from i18n import N_, tr  # noqa: E402
+from i18n import N_, lang, tr
 
 GATEWAY = "http://localhost:8083"
 # component → (GitHub repo, tag prefix)
@@ -157,8 +157,9 @@ def ai_assessment(component: str, update: Update, notes: str, setup: str = "") -
 
 
 def cached(component: str, current: str, latest: str, setup: str) -> tuple[str, dict | None]:
-    """(key, earlier model assessment). The setup is part of the key: a changed one needs a new assessment."""
-    key = f"{CACHE_VERSION}|{component}|{current}|{latest}|{hashlib.sha256(setup.encode()).hexdigest()[:12]}"
+    """(key, earlier model assessment). The setup is part of the key: a changed one needs a new
+    assessment. The language too: the summary is written in it."""
+    key = f"{CACHE_VERSION}|{component}|{current}|{latest}|{hashlib.sha256(setup.encode()).hexdigest()[:12]}|{lang()}"
     return key, load_state("scout").get(key)
 
 

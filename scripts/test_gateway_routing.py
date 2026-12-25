@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import gateway_fakes  # noqa: F401  (first: language)
 from gateway import config
@@ -197,14 +198,8 @@ class TestVision(unittest.TestCase):
     def test_build_app_wires_coder_and_vision(self):
         from gateway.app import build_app
         with tempfile.TemporaryDirectory() as d:
-            saved = config.STATS_FILE
-            config.STATS_FILE = os.path.join(d, "stats.jsonl")
-            os.environ["QWEN_MEMORY"] = "0"
-            try:
+            with mock.patch.object(config, "STATS_FILE", os.path.join(d, "stats.jsonl")), mock.patch.dict(os.environ, QWEN_MEMORY="0"):
                 app = build_app()
-            finally:
-                config.STATS_FILE = saved
-                os.environ.pop("QWEN_MEMORY")
         self.assertEqual((app.coder.label, app.vision.label), ("Coder", "Vision"))
         self.assertEqual((app.coder.rivals, app.vision.rivals), ([app.vision], [app.coder]))
         self.assertIs(app.manager("vision"), app.vision)

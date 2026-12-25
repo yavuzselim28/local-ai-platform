@@ -1,9 +1,14 @@
 """Tests for the order of a patch run."""
 import json
+import subprocess
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import testing  # noqa: F401  (first: language, state folder)
+import agents.patch_base as patch_base
 import agents.patch_host as host
 from agents.patch import PatchAgent
 import lib
@@ -49,6 +54,53 @@ class TestPatchModes(unittest.TestCase):
             a.mlxlm.update()
         self.assertEqual((installed, a.r.level), (["mlx-lm==2.0", "mlx-lm==1.0"], lib.FAIL))
         self.assertIn("no such file", a.r.checks[-1].message)
+
+    def test_mlx_lm_says_so_if_the_old_version_does_not_come_back(self):
+        a, log = PatchAgent("daily"), []
+        a.pins = {"mlx-lm": "2.0"}
+        run = lambda cmd, **kw: (0, "1.0") if cmd[0] != "pipx" else (1 if cmd[-1] == "mlx-lm==1.0" else 0, "")  # noqa: E731
+        with mock.patch.multiple(host, run=run, http_status=lambda url: None, log_change=lambda *x, **k: log.append(x[4]),
+                                 ai_stack=mock.Mock(side_effect=OSError("no such file"))):
+            a.mlxlm.update()
+        self.assertEqual((log, a.r.level), (["failed"], lib.FAIL))
+
+    def test_a_stack_started_for_a_test_leaves_nothing_behind(self):
+        """Also if the launcher dies without ending its servers, or does not listen."""
+        for launcher in ("sleep 60 & echo $!; exec sleep 60", "trap '' TERM; sleep 60 & echo $!; while :; do sleep 1; done"):
+            with self.subTest(launcher):
+                proc = subprocess.Popen(["bash", "-c", launcher], stdout=subprocess.PIPE, text=True, start_new_session=True)
+                child = int(proc.stdout.readline())
+                self.assertTrue(patch_base.end_group(proc, patience=0.5))
+                proc.stdout.close()
+                self.assertIsNotNone(proc.returncode)
+                self.assertNotIn(subprocess.run(["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True).stdout.strip()[:1], tuple("SRI"))
+
+    def test_pipx_accepts_environments_of_an_older_pipx(self):
+        """Without the entry pipx 1.22 refuses every other version, also the way back (2026-12-25)."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(lib, "PIPX_VENVS", Path(d)):
+            record = Path(d) / "x/pipx_metadata.json"
+            record.parent.mkdir()
+            for before, after in ((None, []), ([], []), (["wheel"], ["wheel"])):        # what is known stays
+                record.write_text(json.dumps({"main_package": {"package": "x", **({} if before is None else {"preinstall_packages": before})}}))
+                record.chmod(0o600)
+                self.assertEqual(patch_base.pipx_install("x", "2.0", "py"), ["pipx", "install", "--force", "--python", "py", "x==2.0"])
+                self.assertEqual(json.loads(record.read_text()), {"main_package": {"package": "x", "preinstall_packages": after}})
+                self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+            for broken in ("[]", "{"):
+                record.write_text(broken)
+                self.assertEqual(patch_base.pipx_install("x", "2.0")[-1], "x==2.0")
+                self.assertEqual(record.read_text(), broken)
+            self.assertEqual(patch_base.pipx_install("missing", "2.0")[-1], "missing==2.0")
+
+    def test_waiting(self):
+        answers = iter([False, False, True])
+        self.assertTrue(patch_base.wait_until(lambda: next(answers), 5, 0.01))
+        self.assertTrue(patch_base.wait_until(lambda: True, 0))              # asked at least once
+        t0, asked = time.monotonic(), []
+        with mock.patch.object(patch_base.time, "time", side_effect=AssertionError("depends on the clock")):
+            self.assertFalse(patch_base.wait_until(lambda: asked.append(1), 0.2, 60))
+        self.assertLess(time.monotonic() - t0, 2)                            # not a whole interval
+        self.assertEqual(len(asked), 2)                                      # and a last time at the end
 
     def test_docker_desktop_uses_own_updater(self):
         calls, versions = [], iter([("4.101.0", "4.102.0"), ("4.102.0", "")])

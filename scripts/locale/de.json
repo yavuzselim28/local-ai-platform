@@ -522,8 +522,8 @@
   "Stopped": "Abgebrochen",
   "Release review": "Release-Prüfung",
   "Review": "Prüfung",
-  "Offline-Tests running …": "Offline-Tests laufen …",
-  "Offline-Tests passed": "Offline-Tests bestanden",
+  "Offline-tests running …": "Offline-Tests laufen …",
+  "Offline-tests passed": "Offline-Tests bestanden",
   "The release agent of the target version does not require an approval": "Der Release-Agent der Zielversion verlangt keine Freigabe",
   "Reviewers: ": "Prüfer: ",
   "Done: blocked by {blocked}": "Fertig: gesperrt durch {blocked}",
@@ -812,5 +812,9 @@
   "left alone, the new version did not change its structure, so no chat is lost": "unangetastet, die neue Version hat ihren Aufbau nicht geändert, es geht also kein Chat verloren",
   "restored from {detail}; chats since that backup are in webui.db.failed on the volume": "zurückgespielt aus {detail}; Chats seit diesem Backup liegen in webui.db.failed auf dem Volume",
   "the answer broke off": "die Antwort brach ab",
-  "{red}{count} NOT confirmed as deleted, please check: ai memory list{reset}": "{red}{count} NICHT als gelöscht bestätigt, bitte prüfen: ai memory list{reset}"
+  "{red}{count} NOT confirmed as deleted, please check: ai memory list{reset}": "{red}{count} NICHT als gelöscht bestätigt, bitte prüfen: ai memory list{reset}",
+  "the service could not be started": "der Dienst ließ sich nicht starten",
+  "version {detail} answers": "es antwortet Version {detail}",
+  "{current} → {target} not started: manifest of {missing} cannot be downloaded": "{current} → {target} nicht begonnen: Manifest von {missing} lässt sich nicht laden",
+  "{t:%Y-%m-%d %H:%M}": "{t:%d.%m.%Y %H:%M}"
 }

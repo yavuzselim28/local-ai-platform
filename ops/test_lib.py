@@ -1,4 +1,5 @@
 """Tests for the shared functions: versions, state, change log, locks, cluster selection."""
+import ast
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,9 +57,21 @@ class TestClusterSelection(unittest.TestCase):
         self.assertIn("--context", seen[0])
 
     def test_no_kubectl_in_shell_strings(self):   # those would bypass the check above
+        def shell_commands(source):
+            """Every text (not list) that a call of …run( or …sh( gets, also through a variable or spread over lines."""
+            tree = ast.parse(source)
+            values = {t.id: n.value for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Call) and n.args and getattr(n.func, "attr", getattr(n.func, "id", "")) in ("run", "sh", "Popen"):
+                    arg = n.args[0]
+                    arg = values.get(arg.id, arg) if isinstance(arg, ast.Name) else arg
+                    if not isinstance(arg, (ast.List, ast.Tuple, ast.ListComp)):
+                        yield "".join(str(c.value) for c in ast.walk(arg) if isinstance(c, ast.Constant))
+        for bad in ('run("kubectl get x")', 'run(\n  f"cd {d} && kubectl get x")', 'c = "kubectl get x"\nlib.run(c)'):
+            self.assertTrue([c for c in shell_commands(bad) if "kubectl " in c], bad)
         for path in lib.OPS_DIR.rglob("*.py"):
             if not path.name.startswith("test_"):
-                self.assertNotRegex(path.read_text(), r"run\(f?[\"']kubectl", path.name)
+                self.assertEqual([c for c in shell_commands(path.read_text()) if "kubectl " in c], [], path.name)
 
 
 class TestHostLock(unittest.TestCase):
@@ -66,19 +79,30 @@ class TestHostLock(unittest.TestCase):
         import threading
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "sub" / "host.lock"
-            first = lib.Lock(path)
-            first.__enter__()
-            with self.assertRaises(SystemExit), lib.Lock(path):
-                pass
-            threading.Timer(0.3, first.__exit__).start()
-            with lib.Lock(path, wait=0.2 + 5):
-                pass
+            with lib.Lock(path):
+                for wait in (0, 0.2):                      # at once, or when the time is over
+                    with self.assertRaises(SystemExit), lib.Lock(path, wait=wait):
+                        self.fail("two at the same time")
+            taken, go = threading.Event(), threading.Event()
+
+            def hold():
+                with lib.Lock(path):
+                    taken.set()
+                    go.wait(10)
+            t = threading.Thread(target=hold, daemon=True)
+            t.start()
+            self.assertTrue(taken.wait(5))
+            threading.Timer(0.3, go.set).start()
+            with lib.Lock(path, wait=5):
+                self.assertTrue(go.is_set())
+            t.join(5)
+            self.assertFalse(t.is_alive())
 
 
 class TestNoPersonalPaths(unittest.TestCase):
     """The platform runs from any checkout: no user name, home path, checkout path or repo owner in code or manifests."""
     # README (badges, clone URL), the personal reference ~/.zshrc and docs/ may name them
-    EXEMPT = ("README.md", "LICENSE", ".gitignore", "dotfiles/", "docs/", "ops/test_lib.py")
+    EXEMPT, EXEMPT_DIRS = ("README.md", "LICENSE", ".gitignore", "ops/test_lib.py"), ("dotfiles/", "docs/")
 
     def test_repo_files(self):
         import re as _re
@@ -89,12 +113,12 @@ class TestNoPersonalPaths(unittest.TestCase):
         hits = []
         for name in out.splitlines():
             path = REPO_DIR / name
-            if name.startswith(self.EXEMPT) or not path.is_file():
+            if name in self.EXEMPT or name.startswith(self.EXEMPT_DIRS) or not path.is_file():
                 continue
             text = path.read_text(errors="ignore")
-            hits += [f"{name}:{i}" for i, line in enumerate(text.splitlines(), 1) if bad.search(line)]
+            hits += [f"{name}: {line}" for line in text.splitlines() if bad.search(line)]
         # the migration in launchd.sh names the old label prefix in a comment
-        self.assertEqual([h for h in hits if not h.startswith("scripts/launchd.sh:")], [])
+        self.assertEqual([h for h in hits if not h.startswith("scripts/launchd.sh: # Labels: ")], [])
 
     def test_plists_render(self):
         import plistlib
@@ -102,7 +126,7 @@ class TestNoPersonalPaths(unittest.TestCase):
         from lib import REPO_DIR
         for tmpl in ("memory/mempalace.plist.tmpl", "ops/launchd/ops-daily.plist.tmpl", "ops/launchd/ops-watch.plist.tmpl"):
             out = subprocess.run(["bash", "-c", '. "$0/scripts/launchd.sh"; launchd_render "$0/$1"', str(REPO_DIR), tmpl],
-                                 capture_output=True, check=True).stdout
+                                 capture_output=True, check=True, timeout=30).stdout
             plist = plistlib.loads(out)
             self.assertTrue(plist["Label"].startswith("local-ai-platform."))
             self.assertNotIn(b"@HOME@", out)

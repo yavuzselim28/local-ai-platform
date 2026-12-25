@@ -8,7 +8,7 @@ import zlib
 from datetime import datetime
 from pathlib import Path
 
-from agents.patch_base import Component
+from agents.patch_base import Component, pipx_install
 from i18n import tr
 from lib import (BACKUP_DIR, FAIL, INFO, MEMPALACE_HOME, MEMPALACE_LABEL, MEMPALACE_PY, MEMPALACE_PYTHON, MEMPALACE_URL, OK,
                  http_json, http_status, load_state, log_change, new_backup, prune_backups, run, save_state, version_kind)
@@ -128,10 +128,11 @@ class MemPalace(Component):
 
     def _install(self, current: str, latest: str, backup: Path) -> None:
         """Service is stopped: install the new version and try it, otherwise back."""
-        rc, out = run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={latest}"], timeout=900)
+        rc, out = run(pipx_install("mempalace", latest, MEMPALACE_PYTHON), timeout=900)
         if rc == 0:
-            self._service(start=True)
-            ok, detail = self._ok()
+            ok, detail = self._ok() if self._service(start=True) else (False, tr("the service could not be started"))
+            if ok and detail != latest:      # e.g. another process answers on this port
+                ok, detail = False, tr("version {detail} answers", detail=detail)
             if ok:
                 self.start = True
                 log_change("MemPalace", current, latest, "auto", "ok", f"backup {backup.name}")
@@ -148,7 +149,7 @@ class MemPalace(Component):
 
     def _roll_back(self, current: str, latest: str, backup: Path, detail: str, ran: bool) -> None:
         """Old software, then old data. ran: the new version may have migrated the palace."""
-        rc, out = run(["pipx", "install", "--force", "--python", MEMPALACE_PYTHON, f"mempalace=={current}"], timeout=900)
+        rc, out = run(pipx_install("mempalace", current, MEMPALACE_PYTHON), timeout=900)
         installed = run([str(MEMPALACE_PY), "-c", "import mempalace; print(mempalace.__version__)"], timeout=60)
         if rc != 0 or installed != (0, current):   # the old data under the new software would be migrated again
             self.start = not ran and installed == (0, current)   # e.g. no network: nothing was replaced, neither software nor data
@@ -164,8 +165,10 @@ class MemPalace(Component):
             log_change("MemPalace", current, latest, "auto", "failed", detail)
             return self.r.add("MemPalace", "Update", FAIL, detail)
         self.start = True
-        self._service(start=True)
-        ok, now = self._ok()               # "rolled back" only if the old version really works again
+        ok, now = self._ok() if self._service(start=True) else (False, tr("the service could not be started"))
+        if ok and now != current:
+            ok, now = False, tr("version {detail} answers", detail=now)
+        # "rolled back" only if the old version really works again
         log_change("MemPalace", current, latest, "auto", "rolled back" if ok else "failed",
                    tr("palace from {name}; {detail}", name=backup.name, detail=detail) + ("" if ok else tr("; afterwards: {now}", now=now)))
         self.r.add("MemPalace", "Update", FAIL, tr("{latest} faulty → back to {current}, palace from {name}", latest=latest, current=current, name=backup.name)

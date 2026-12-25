@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import time
 
-from i18n import tr
+from i18n import N_, tr
 
 MIN_CHARS = 3000          # never report a loop below this
 CHECK_EVERY = 400         # check interval in characters (used by the server)
@@ -17,8 +17,8 @@ BLOCK_REPEATS = 4
 LINE_WINDOW = 150         # last N non-empty lines …
 MIN_UNIQUE_RATIO = 0.30   # … at least this share of them distinct
 
-LOOP_NOTE = tr("\n\n> ⚠️ *Answer ended automatically: the model was repeating itself. Ask about a specific part to "
-               "continue.*")
+LOOP_NOTE = N_("\n\n> ⚠️ *Answer ended automatically: the model was repeating itself. Ask about a specific part to "
+               "continue.*")      # translated when it is shown
 
 
 def detect_loop(text: str) -> str | None:

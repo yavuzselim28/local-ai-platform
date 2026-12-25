@@ -30,8 +30,8 @@ class TestClusterTestOwner(unittest.TestCase):
             return " ".join(clusters) if "get clusters" in calls[-1] else ""
         with mock.patch.object(c, "sh", sh), mock.patch.object(c, "tests", lambda: calls.append("tests")), \
                 mock.patch.object(c, "KUBECONFIG", Path(tmp.name) / "x/kubeconfig"), \
-                mock.patch.object(c.lib, "run", lambda *a, **k: (0, "")), mock.patch.object(sys, "argv", ["x", *args]), \
-                mock.patch.object(c.subprocess, "run", lambda *a, **k: mock.Mock(returncode=0 if marked else 1)), \
+                mock.patch.object(c.lib, "run", lambda *a, **k: (calls.append(f"run {a[0]}"), (0, ""))[1]), mock.patch.object(sys, "argv", ["x", *args]), \
+                mock.patch.object(c.subprocess, "run", lambda *a, **k: (calls.append(f"subprocess {' '.join(a[0])}"), mock.Mock(returncode=0 if marked else 1))[1]), \
                 contextlib.redirect_stdout(io.StringIO()):
             try:
                 c.main()
@@ -42,9 +42,9 @@ class TestClusterTestOwner(unittest.TestCase):
     def test_foreign_cluster_is_left_alone(self):
         for args in ((), ("--delete",), ("--keep",)):
             calls = self.run_main(["test"], False, *args)
-            self.assertEqual(calls[0], "kind get clusters")
-            self.assertEqual(len(calls), 2, calls)
-            self.assertIn("nothing touched", calls[1])
+            self.assertEqual(calls[:2], ["kind get clusters", "subprocess docker cp test-control-plane:/etc/local-ai-platform-test-cluster -"])
+            self.assertEqual(len(calls), 3, calls)            # looked for its own mark, nothing else
+            self.assertIn("nothing touched", calls[2])
 
     def test_own_cluster(self):
         calls = self.run_main(["test"], True)

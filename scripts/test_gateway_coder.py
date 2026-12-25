@@ -41,9 +41,10 @@ class TestRivals(unittest.TestCase):
         def request():
             m.begin()
             try:
-                results.append(m.ensure_up())
+                up = m.ensure_up()
             finally:
                 m.end()
+            results.append(up)                   # only after end(): a request that hangs there has no result
         t = threading.Thread(target=request, daemon=True)
         t.start()
         return t, results
@@ -100,8 +101,9 @@ class TestRivals(unittest.TestCase):
     def test_overlapping_requests_never_load_both_and_never_deadlock(self):
         self.pair(wait=20)
         running = [self.in_background(m) for _ in range(15) for m in self.models]
+        deadline = time.monotonic() + 20         # for all of them together
         for t, _ in running:
-            t.join(20)
+            t.join(max(0, deadline - time.monotonic()))
         self.assertEqual([r for _, r in running], [[True]] * 30)
         self.assertFalse(self.both_loaded)
 
@@ -220,10 +222,11 @@ class TestCoderManager(unittest.TestCase):
 
     def test_concurrent_ensure_up_starts_one_process(self):
         m = self.make()
-        threads = [threading.Thread(target=m.ensure_up) for _ in range(8)]
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(m.ensure_up()), daemon=True) for _ in range(8)]
         [t.start() for t in threads]
-        [t.join() for t in threads]
-        self.assertEqual(len(self.procs), 1)
+        [t.join(10) for t in threads]
+        self.assertEqual((results, len(self.procs)), ([True] * 8, 1))
 
     def test_stop_terminates_owned_process(self):
         m = self.make()

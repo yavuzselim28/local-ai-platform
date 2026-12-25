@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 import gateway_fakes  # noqa: F401  (first: language)
 from gateway import config
@@ -62,14 +63,18 @@ class TestWatchdog(unittest.TestCase):
         up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Dead)
         threading.Thread(target=up.serve_forever, daemon=True).start()
         kills = []
-        stats = os.path.join(tempfile.mkdtemp(), "s.jsonl")
+        self.addCleanup(up.server_close)
+        self.addCleanup(up.shutdown)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stats = os.path.join(tmp.name, "s.jsonl")
         app = App(stats=StatsWriter(stats, max_bytes=1_000_000), watchdog=DailyWatchdog(0, kill=lambda: kills.append(1)))
         gateway = GatewayServer(("127.0.0.1", 0), app)
+        self.addCleanup(gateway.server_close)
         threading.Thread(target=gateway.serve_forever, daemon=True).start()
-        old = config.TARGETS["daily"]
-        config.TARGETS["daily"] = dataclasses.replace(old, port=up.server_address[1])
-        os.environ["QWEN_AUTO_TRIAGE"] = "0"
-        try:
+        self.addCleanup(gateway.shutdown)
+        with mock.patch.dict(config.TARGETS, daily=dataclasses.replace(config.DAILY, port=up.server_address[1])), \
+                mock.patch.dict(os.environ, QWEN_AUTO_TRIAGE="0"):
             req = urllib.request.Request(f"http://127.0.0.1:{gateway.server_address[1]}/v1/chat/completions",
                                          json.dumps({"model": "qwen-daily", "messages": [{"role": "user", "content": "hi"}]}).encode(),
                                          {"Content-Type": "application/json", "X-Qwen-Memory": "off"})
@@ -78,10 +83,7 @@ class TestWatchdog(unittest.TestCase):
             self.assertEqual(ctx.exception.code, 503)
             self.assertIn("neu gestartet", ctx.exception.read().decode())
             self.assertEqual(kills, [1])
-        finally:
-            config.TARGETS["daily"] = old
-            os.environ.pop("QWEN_AUTO_TRIAGE", None)
-            gateway.shutdown(); up.shutdown()
+            ctx.exception.close()
 
 
 class TestConfig(unittest.TestCase):
@@ -96,7 +98,7 @@ class TestConfig(unittest.TestCase):
 
     def test_cli_prints_daily_command(self):
         out = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gateway", "config.py"),
-                              "cmd", "daily"], capture_output=True, text=True, check=True).stdout
+                              "cmd", "daily"], capture_output=True, text=True, check=True, timeout=30).stdout
         self.assertIn(config.DAILY.hf_id, out)
 
 

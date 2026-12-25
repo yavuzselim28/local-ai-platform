@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gateway.config import MEMORY_URL  # noqa: E402
 from gateway.memory import WING, MemoryClient  # noqa: E402
-from i18n import tr  # noqa: E402
+from i18n import moment, tr  # noqa: E402
 
 PALACE_DB = Path.home() / ".mempalace/palace/chroma.sqlite3"
 LABEL = "local-ai-platform.mempalace"
@@ -79,7 +79,7 @@ def snapshot(palace: Path) -> dict[str, str]:
 def when(d: dict) -> str:
     ts = d.get("metadata", {}).get("filed_at") or d.get("filed_at") or ""
     try:
-        return datetime.fromisoformat(ts).astimezone().strftime("%d.%m.%Y %H:%M")
+        return moment(datetime.fromisoformat(ts).astimezone())
     except ValueError:
         return "?"
 

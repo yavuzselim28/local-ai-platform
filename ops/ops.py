@@ -43,7 +43,7 @@ from agents.rotate import run_rotation        # noqa: E402
 from agents.scout import run_scout            # noqa: E402
 from cli_spec import COMMANDS, GROUPS         # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
-from i18n import _, lang, tr                 # noqa: E402
+from i18n import _, lang, moment, tr                 # noqa: E402
 from settings import updates as update_channel  # noqa: E402
 
 
@@ -67,8 +67,8 @@ LATE = ("agents.release", "agents.rotate", "ai_remote", "gateway.config", "gatew
 
 def wait_for_cluster(seconds: int = 300) -> None:
     """Right after login Docker Desktop and the cluster are still starting — wait instead of reporting them as down."""
-    deadline = time.time() + seconds
-    while time.time() < deadline:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
         if run(["kubectl", "get", "--raw=/readyz"], timeout=10) == (0, "ok"):
             return
         time.sleep(10)
@@ -176,7 +176,7 @@ def main() -> int:
         if not due:
             print(tr("{now} {mode}: run of {slot:%Y-%m-%d %H:%M} already done (last run {last:%Y-%m-%d %H:%M}) — nothing "
                      "to catch up",
-                     now=time.strftime('%d.%m. %H:%M'), mode=mode, slot=slot, last=datetime.fromtimestamp(last)))
+                     now=moment(time.time()), mode=mode, slot=slot, last=datetime.fromtimestamp(last)))
             return 0
         wait = HOST_WAIT_S
     else:
@@ -268,7 +268,7 @@ def crash_report(argv: list[str]) -> str:
     stamp = time.strftime("%Y-%m-%d_%H%M")
     md = (tr("# Ops report {now} — 💥 CRASHED\n\nCommand: `ai ops {argv}`\n\nThe run ended before a normal report could be "
              "written.\n\n```\n{trace}```\n",
-             now=time.strftime('%d.%m.%Y %H:%M'), argv=' '.join(argv), trace=traceback.format_exc()))
+             now=moment(time.time()), argv=' '.join(argv), trace=traceback.format_exc()))
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     path = REPORT_DIR / f"{stamp}-crash.md"
     path.write_text(md)

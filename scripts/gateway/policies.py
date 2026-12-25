@@ -104,6 +104,7 @@ THINK_CUT_CHARS = 8000   # only the end of the reasoning (that is usually where 
 # The instruction is ONLY in the no-thinking request: in the thinking request the model otherwise answered "[DENKEN]".
 TRIAGE_MARKER = "[DENKEN"
 TRIAGE_PEEK_CHARS = 8
+TRIAGE_MAX_BYTES = 1_000_000     # of a stream without any text: enough, pass it on
 TRIAGE_HINT = ("Wenn du die Frage sicher und vollständig direkt beantworten kannst, antworte direkt. Wenn sie "
                "Nachdenken braucht — Rechnung mit mehreren Schritten, Logik, Fangfrage, Analyse eines Textes oder "
                "Dokuments, Abwägung, Code — antworte ausschließlich mit [DENKEN] und nichts sonst.")

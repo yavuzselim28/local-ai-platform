@@ -65,6 +65,22 @@ class TestLateImports(unittest.TestCase):
         for name in ops.LATE:
             __import__(name)
 
+    def test_the_run_loads_them_first(self):
+        import ops
+        seen = []
+
+        class Agent:
+            def __init__(self, *a, **k): pass
+
+            def run(self):
+                seen.append("run")
+                raise SystemExit
+        with mock.patch.object(ops.importlib, "import_module", seen.append), mock.patch.object(ops, "PatchAgent", Agent), \
+                mock.patch.object(ops, "Lock", lambda *a: contextlib.nullcontext()), mock.patch.object(ops, "update_channel", lambda: "release"), \
+                mock.patch.object(ops.sys, "argv", ["ops.py", "patch"]), self.assertRaises(SystemExit):
+            ops.main()
+        self.assertEqual(seen, [*ops.LATE, "run"])
+
 
 class TestCli(unittest.TestCase):
     """ops CLI: same calls as before (launchd: "patch --auto"), German per-command help and errors."""

@@ -4,7 +4,9 @@ Patches always; minor/major versions automatically if the scout read the release
 otherwise queued for "ai ops approve"."""
 from __future__ import annotations
 
+import tempfile
 from datetime import datetime
+from pathlib import Path
 
 from agents.health import _gh_releases, _image_tag
 from agents.patch_base import Component, ai_stack
@@ -61,6 +63,11 @@ def rollout_ok(ns: str, kinds=("deployment", "statefulset"), timeout: int = 300)
     return True, ""
 
 
+def download(url: str, dest: Path) -> bool:
+    rc, _ = run(["curl", "-fsSL", "--retry", "2", "--max-time", "120", "-o", str(dest), url], timeout=400)
+    return rc == 0 and dest.is_file() and dest.stat().st_size > 0
+
+
 class Kubernetes(Component):
     def update(self) -> None:
         if not self.dry_run and not model_ready() and self.needs_model():
@@ -105,8 +112,10 @@ class Kubernetes(Component):
                             name=name, current=current, target=target, label=label))
                 if self.dry_run:
                     return
-                self._unqueue(name)
-                if self.apply(name, current, target, "auto", a):
+                done = self.apply(name, current, target, "auto", a)
+                if done:
+                    self._unqueue(name)
+                if done or done is None:      # None: nothing was tried, the next run does
                     return
                 self._queue(name, current, target, kind, tr("the automatic attempt failed — whether it was rolled back is in the report"), a, failed=True)
                 return
@@ -127,14 +136,25 @@ class Kubernetes(Component):
         if not self.dry_run:
             self.apply(name, current, target, "auto")
 
-    def apply(self, name: str, current: str, target: str, trigger: str, assessment: dict | None = None) -> bool:
-        """Apply the manifest of `target` → check rollout + image → otherwise reapply the manifest of `current`."""
+    def apply(self, name: str, current: str, target: str, trigger: str, assessment: dict | None = None) -> bool | None:
+        """Apply the manifest of `target` → check rollout + image → otherwise reapply the manifest of `current`.
+        Both are downloaded before the first change: the way back must not depend on the network. None: nothing changed."""
+        with tempfile.TemporaryDirectory() as d:
+            files = {v: Path(d) / f"{n}.yaml" for n, v in enumerate((current, target))}
+            missing = [v for v, f in files.items() if not download(K8S[name]["manifest"].format(v=v), f)]
+            if missing:
+                self.r.add(name, "Update", WARN, tr("{current} → {target} not started: manifest of {missing} cannot be downloaded",
+                                                    current=current, target=target, missing=", ".join(missing)))
+                return None
+            return self._apply(name, current, target, trigger, assessment, files)
+
+    def _apply(self, name: str, current: str, target: str, trigger: str, assessment: dict | None, files: dict[str, Path]) -> bool:
         cfg = K8S[name]
-        ns, manifest, prepare = cfg["ns"], cfg["manifest"], cfg["prepare"]
+        ns, prepare = cfg["ns"], cfg["prepare"]
         if prepare:
             prepare()
         rc, out = run(["kubectl", "apply", "-n", ns, "--server-side", "--force-conflicts", "-f",
-                       manifest.format(v=target)], timeout=600)
+                       str(files[target])], timeout=600)
         ok, detail = (rc == 0, out[-200:])
         if ok:
             ok, detail = rollout_ok(ns)
@@ -145,7 +165,7 @@ class Kubernetes(Component):
         if prepare:
             prepare()
         rc, out = run(["kubectl", "apply", "-n", ns, "--server-side", "--force-conflicts", "-f",
-                       manifest.format(v=current)], timeout=600)
+                       str(files[current])], timeout=600)
         back, why = rollout_ok(ns) if rc == 0 else (False, out[-150:])
         if back and (now := _image_tag(ns, cfg["deploy"])) != current:   # healthy, but is it the old version?
             back, why = False, tr("installed is {now}", now=now or tr("unknown"))
@@ -215,4 +235,4 @@ class Kubernetes(Component):
         ok = self.apply(name, current, item["target"], "approved", item.get("assessment"))
         if ok:
             self._unqueue(name)
-        return ok
+        return bool(ok)

@@ -54,6 +54,11 @@ class Hold:
             model.end()
 
 
+def start_server(target: config.ModelConfig, log_file: str, env: dict | None = None) -> subprocess.Popen:
+    with open(log_file, "a") as log:      # the process keeps its own copy
+        return subprocess.Popen(config.server_cmd(target), stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env)
+
+
 def build_app() -> App:
     stats = StatsWriter(config.STATS_FILE, config.STATS_MAX_BYTES)
     app = App(stats=stats, memory=MemoryClient(config.MEMORY_URL, blocks=BlockStore(config.MEMORY_BLOCKS_FILE))
@@ -61,17 +66,15 @@ def build_app() -> App:
               watchdog=DailyWatchdog(config.DAILY.port), keys=config.key_ring())
     if config.coder_on_demand():
         def start_coder():
-            return subprocess.Popen(config.server_cmd(config.CODER), stdout=open(config.CODER_LOG, "a"),
-                                    stderr=subprocess.STDOUT, start_new_session=True)
+            return start_server(config.CODER, config.CODER_LOG)
         app.coder = OnDemandModel(start_process=start_coder, is_up=lambda: is_up(config.CODER.port),
                                  idle_seconds=config.coder_idle_minutes() * 60, on_event=stats.write,
                                  rival_wait=config.rival_wait_s())
         app.coder.start_watchdog()
     if config.vision_on_demand():
         def start_vision():
-            env = {**os.environ, "HF_HUB_OFFLINE": "1"}   # model is in the HF cache; never download silently
-            return subprocess.Popen(config.server_cmd(config.VISION), stdout=open(config.VISION_LOG, "a"),
-                                    stderr=subprocess.STDOUT, start_new_session=True, env=env)
+            # the model is in the HF cache; never download silently
+            return start_server(config.VISION, config.VISION_LOG, {**os.environ, "HF_HUB_OFFLINE": "1"})
         app.vision = OnDemandModel(start_process=start_vision, is_up=lambda: target_up("vision"),
                                    idle_seconds=config.vision_idle_minutes() * 60, on_event=stats.write,
                                    start_timeout=180, label="Vision", event="vision", rival_wait=config.rival_wait_s())

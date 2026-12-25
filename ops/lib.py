@@ -30,7 +30,8 @@ WEBUI_URL = f"http://localhost:{ENVIRONMENT.webui_port}"
 BACKUP_DIR = Path.home() / "Backups" / ("" if ENVIRONMENT.name == "dev" else ENVIRONMENT.name)   # each keeps its last 5
 
 # memory of the local AI (memory/install.sh)
-MEMPALACE_PY = Path.home() / ".local/pipx/venvs/mempalace/bin/python"
+PIPX_VENVS = Path.home() / ".local/pipx/venvs"
+MEMPALACE_PY = PIPX_VENVS / "mempalace/bin/python"
 MEMPALACE_PYTHON = "/opt/homebrew/opt/python@3.13/bin/python3.13"   # 3.15 doesn't have all wheels yet
 MEMPALACE_URL = "http://127.0.0.1:8765"
 MEMPALACE_LABEL = "local-ai-platform.mempalace"

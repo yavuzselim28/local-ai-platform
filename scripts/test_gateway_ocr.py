@@ -17,7 +17,7 @@ class TestPdfText(unittest.TestCase):
         code = ("import sys; sys.path.insert(0, 'gateway'); from pdf_pages import usable_text as u; "
                 "print(u('Mietvertrag zwischen Herrn Max Mustermann und Frau Erika Beispiel, Miete 850 Euro.'), "
                 "u(''.join(chr(i % 30 + 1) for i in range(300))), u('kurz'))")
-        out = subprocess.run([VLM_PYTHON, "-c", code], capture_output=True, text=True,
+        out = subprocess.run([VLM_PYTHON, "-c", code], capture_output=True, text=True, check=True, timeout=60,
                              cwd=os.path.dirname(os.path.abspath(__file__))).stdout.split()
         self.assertEqual(out, ["True", "False", "False"])
 

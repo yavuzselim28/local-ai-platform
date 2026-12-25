@@ -5,7 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from agents.patch_base import Component, ai_stack
+from agents.patch_base import Component, ai_stack, pipx_install
 from i18n import tr
 from lib import FAIL, INFO, OK, REPO_DIR, WARN, docker_desktop_update, http_status, log_change, run, version_kind
 
@@ -86,14 +86,14 @@ class MlxLm(Component):
                     current=current, latest=latest))
         if self.dry_run:
             return
-        rc, out = run(["pipx", "install", "--force", f"mlx-lm=={latest}"], timeout=900)
+        rc, out = run(pipx_install("mlx-lm", latest), timeout=900)
         ok, detail = rc == 0, out[-200:]
         if ok:
             ok, detail = self._test_ai_stack()
         if ok:
             log_change("mlx-lm", current, latest, "auto", "ok", tr("ai test --live passed"))
             return self.r.add("mlx-lm", "Update", OK, tr("{current} → {latest}, ai test --live passed", current=current, latest=latest))
-        rc, out = run(["pipx", "install", "--force", f"mlx-lm=={current}"], timeout=900)
+        rc, out = run(pipx_install("mlx-lm", current), timeout=900)
         if rc != 0:
             detail = tr("{latest} faulty ({detail}), reinstalling {current} failed: {out}",
                         latest=latest, detail=detail, current=current, out=out[-200:])
