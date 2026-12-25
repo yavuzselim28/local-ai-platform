@@ -164,7 +164,9 @@ class H(BaseHTTPRequestHandler):
     def send(self, data):
         self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(data).encode())
     def do_GET(self): self.send({"palace": {"sqlite_integrity": {"ok": mode != "damaged"}}})
-    def do_POST(self): self.send({"result": {"isError": mode == "search"}})
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))        # answering earlier can break the connection
+        self.send({"result": {"isError": mode == "search"}})
     def log_message(self, *a): pass
 HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), H).serve_forever()
 """

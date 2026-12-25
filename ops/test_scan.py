@@ -1,0 +1,89 @@
+"""Security scan: what deserves a warning, and that nothing left out looks like a clean result."""
+import json
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import testing  # noqa: F401  (first: no real state)
+import lib
+from agents import scan as s
+from agents.patch_base import Job
+
+
+def match(name, severity="Critical", epss=0.0, exploited=False, fixed=(), related=None, package="nginx"):
+    v = {"id": name, "severity": severity, "fix": {"versions": list(fixed)}, "epss": [{"epss": epss}]}
+    if exploited:
+        v["knownExploited"] = [{"cve": name}]
+    return {"vulnerability": v, "relatedVulnerabilities": related or [], "artifact": {"name": package, "version": "1.0"}}
+
+
+class TestScan(unittest.TestCase):
+    def result(self, *matches, rc=0, out=None):
+        with mock.patch.object(s, "run", return_value=(rc, out if out is not None else json.dumps({"matches": list(matches)}))):
+            return s.scan("dir:/x")
+
+    def test_only_what_matters_is_urgent(self):
+        r = self.result(match("CVE-1", exploited=True, fixed=["1.1"]), match("CVE-2", epss=.5), match("CVE-3", epss=.01),
+                        match("CVE-4", "Medium", epss=.02), match("CVE-5", "Medium", epss=.9),
+                        match("CVE-6", "Negligible", epss=.9))
+        self.assertEqual((sorted(r["urgent"]), r["total"]), (["CVE-1", "CVE-2", "CVE-5"], 3))
+        self.assertIn("1.1", r["urgent"]["CVE-1"])
+
+    def test_one_vulnerability_counts_once(self):
+        cve = match("CVE-1", epss=.4)["vulnerability"]
+        r = self.result(match("CVE-1", epss=.4), match("CVE-1", epss=.4, package="nginx-module"), match("GHSA-x", related=[cve]))
+        self.assertEqual((list(r["urgent"]), r["total"]), (["CVE-1"], 1))
+
+    def test_no_result_is_no_clean_result(self):
+        for rc, out in ((1, ""), (0, ""), (0, "{}"), (1, '{"matches": []}')):
+            with self.subTest(out), self.assertRaises(ValueError):
+                self.result(rc=rc, out=out)
+
+    def test_images_by_digest_without_the_system(self):
+        def pod(namespace, *refs):
+            return {"metadata": {"namespace": namespace}, "status": {"containerStatuses": [{"imageID": r} for r in refs]}}
+        pods = [pod("ai", "ghcr.io/a/webui@sha256:1", ""), pod("kube-system", "registry.k8s.io/etcd@sha256:2"), pod("ai", "ghcr.io/a/webui@sha256:1"),
+                pod("ingress-nginx", "registry.k8s.io/ingress-nginx/controller@sha256:3"), {"metadata": {"namespace": "ai"}}]
+        with mock.patch.object(s, "run", return_value=(0, json.dumps({"items": pods}))):
+            self.assertEqual(s.images(), {"ghcr.io/a/webui@sha256:1": "a/webui", "registry.k8s.io/ingress-nginx/controller@sha256:3": "controller"})
+        with mock.patch.object(s, "run", return_value=(1, "")), self.assertRaises(OSError):
+            s.images()
+
+    def check(self, results, images=None, database=0):
+        job = Job(lib.Result(agent="scan"))
+        with mock.patch.multiple(s, programs=lambda: {k: k for k in results}, images=images or (lambda: {}), run=lambda *a, **k: (database, ""),
+                                 scan=mock.Mock(side_effect=lambda source: results[source]() if callable(results[source]) else results[source])), \
+                mock.patch.object(s.shutil, "which", return_value="/x/grype"):
+            return s.Scan(job).check(), [(c.name, c.level) for c in job.r.checks]
+
+    def test_report(self):
+        clean, bad = {"urgent": {}, "total": 9}, {"urgent": {f"CVE-{n}": f"CVE-{n}" for n in range(8)}, "total": 9}
+        self.assertEqual(self.check({"a": clean, "b": bad}), (True, [("a", lib.OK), ("b", lib.WARN)]))
+
+        def broken():
+            raise ValueError("no result")
+
+        def down():
+            raise OSError("Kubernetes does not answer")
+        self.assertEqual(self.check({"a": broken}), (False, [("a", lib.WARN)]))
+        self.assertEqual(self.check({"a": clean}, images=down), (False, [("Images", lib.INFO), ("a", lib.OK)]))
+        self.assertEqual(self.check({"a": clean}, database=1), (False, [("grype", lib.INFO), ("a", lib.OK)]))
+
+    def test_once_a_week_and_again_if_incomplete(self):
+        agent = s.Scan(Job(lib.Result(agent="scan")))
+        for last, complete, runs, saves in ((0, True, 1, 1), (0, False, 1, 0), (s.time.time() - 86400, True, 0, 0)):
+            with self.subTest(last=last, complete=complete), mock.patch.object(s, "load_state", return_value={"time": last}), \
+                    mock.patch.object(s, "save_state") as save, mock.patch.object(agent, "check", return_value=complete) as check, \
+                    mock.patch.object(s.shutil, "which", return_value="/x/grype"):
+                agent.update()
+                self.assertEqual((check.call_count, save.call_count), (runs, saves))
+
+    def test_exceptions_end_with_the_version(self):
+        entries = (Path(s.REPO_DIR) / ".grype.yaml").read_text().split("- vulnerability:")[1:]
+        self.assertTrue(entries)
+        for entry in entries:
+            self.assertRegex(entry, r"package: \{name: \S+, version: \S+\}\n +reason: \".{20,}\"")
+
+
+if __name__ == "__main__":
+    unittest.main()

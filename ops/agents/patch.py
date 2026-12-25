@@ -20,6 +20,7 @@ from agents.patch_k8s import Kubernetes
 from agents.patch_mempalace import MemPalace
 from agents.patch_webui import OpenWebUI
 from agents.recovery import Recovery
+from agents.scan import Scan
 from i18n import tr
 from lib import ENVIRONMENT, FAIL, INFO, Result
 
@@ -30,7 +31,7 @@ class PatchAgent(Job):
         self.channel, self.retry_failed = channel, retry_failed
         self.brew, self.docker, self.mlxlm = Brew(self), DockerDesktop(self), MlxLm(self)
         self.webui, self.k8s, self.mempalace = OpenWebUI(self), Kubernetes(self), MemPalace(self)
-        self.recovery = Recovery(self)
+        self.recovery, self.scan = Recovery(self), Scan(self)
 
     def pinned_components(self, pins: dict[str, str]) -> None:
         """Release channel: exactly these versions, no scout and no queue — the release was tested as a whole."""
@@ -50,10 +51,11 @@ class PatchAgent(Job):
 
     def run(self) -> Result:
         self.updates()
-        try:                     # after the updates: they make the freshest backups
-            self.recovery.update()
-        except Exception as e:  # noqa: BLE001 — must not cost the rest of the run its report
-            self.r.add(tr("Backups"), "Recovery", FAIL, tr("recovery agent crashed: {type}: {e}", type=type(e).__name__, e=e))
+        for name, part in (("Recovery", self.recovery), ("Scan", self.scan)):       # after the updates: what is there now
+            try:
+                part.update()
+            except Exception as e:  # must not cost the rest of the run its report
+                self.r.add(name, "Agent", FAIL, tr("crashed: {type}: {e}", type=type(e).__name__, e=e))
         return self.r
 
     def updates(self) -> None:

@@ -299,6 +299,7 @@ to catch up runs missed while the Mac was off).
 | Patch | One daily run: Homebrew incl. Docker Desktop, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`), mlx-lm (tested via test stack), MemPalace (backup every run; update → check → rollback of version and data), ArgoCD/ingress-nginx: patches always, minor/major versions automatically when the scout finds nothing affecting this setup, otherwise queued for `ai ops approve` (y/n) — all with rollback |
 | Rotation | Gateway API key: every 90 days in the patch run or `ai ops rotate`, without downtime (key file new+old → SOPS commit → ArgoCD → Open WebUI admin API → chat check → old key rejected), rollback on every step, only fingerprints in reports |
 | Recovery | Daily backup of Open WebUI; once a week (or `ai ops recovery`) it starts Open WebUI and MemPalace with copies of their newest backups to prove that they can be used |
+| Scan | Once a week (or `ai ops scan`): known vulnerabilities in images and AI programs with grype; warns only about what is exploited or likely to be |
 | Scout | Reads release notes between installed and latest version with the local model: security fixes, breaking changes, and whether they affect the configuration actually in use |
 | Reporter | Markdown report + macOS notification |
 

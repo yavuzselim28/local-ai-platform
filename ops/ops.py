@@ -12,6 +12,7 @@
                                          # ingress-nginx, mlx-lm, MemPalace — then a health check
   python3 ops/ops.py patch --dry-run     # only show what would happen
   python3 ops/ops.py recovery            # start Open WebUI and MemPalace with copies of their newest backups
+  python3 ops/ops.py scan                # known vulnerabilities in images and AI programs (grype)
   python3 ops/ops.py admin-key           # check the Open WebUI admin key on the clipboard and store it
   python3 ops/ops.py rotate              # rotate the gateway key now, without downtime (otherwise every 90 days in the
                                          # patch run; --dry-run only checks the requirements)
@@ -43,6 +44,7 @@ from agents.patch_base import Job              # noqa: E402
 from agents.recovery import Recovery          # noqa: E402
 from agents.reporter import report            # noqa: E402
 from agents.rotate import run_rotation        # noqa: E402
+from agents.scan import Scan                  # noqa: E402
 from agents.scout import run_scout            # noqa: E402
 from cli_spec import COMMANDS, GROUPS         # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
@@ -199,10 +201,10 @@ def main() -> int:
         elif a.command == "rotate":
             results = [run_rotation(force=True, dry_run=a.dry_run)]
             name = "rotate" + ("-dryrun" if a.dry_run else "")
-        elif a.command == "recovery":
-            job = Job(Result(agent="recovery"))
-            Recovery(job).trials()
-            results, name = [job.r], "recovery"
+        elif a.command in ("recovery", "scan"):
+            job, name = Job(Result(agent=a.command)), a.command
+            Recovery(job).trials() if name == "recovery" else Scan(job).check()
+            results = [job.r]
         else:
             results = [run_health(with_updates=not a.no_updates)]
             name = "health"

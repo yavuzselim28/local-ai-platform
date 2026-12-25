@@ -20,18 +20,18 @@ class TestPatchModes(unittest.TestCase):
     def calls(self, k8s=True):
         a = PatchAgent("daily", dry_run=True)
         seen = []
-        for name in ("brew", "docker", "webui", "k8s", "mlxlm", "mempalace", "recovery"):
+        for name in ("brew", "docker", "webui", "k8s", "mlxlm", "mempalace", "recovery", "scan"):
             getattr(a, name).update = lambda n=name: seen.append(n)
         a.k8s_ready, a.rotation = (lambda: k8s), lambda: seen.append("rotation")
         a.run()
         return seen, a.r
 
     def test_daily_runs_everything(self):
-        self.assertEqual(self.calls()[0], ["brew", "docker", "webui", "k8s", "rotation", "mlxlm", "mempalace", "recovery"])
+        self.assertEqual(self.calls()[0], ["brew", "docker", "webui", "k8s", "rotation", "mlxlm", "mempalace", "recovery", "scan"])
 
     def test_without_k8s_skips_k8s_parts_as_info(self):
         seen, r = self.calls(k8s=False)
-        self.assertEqual(seen, ["brew", "docker", "mlxlm", "mempalace", "recovery"])
+        self.assertEqual(seen, ["brew", "docker", "mlxlm", "mempalace", "recovery", "scan"])
         self.assertEqual(r.level, lib.INFO)
 
     def test_docker_desktop_never_via_brew(self):

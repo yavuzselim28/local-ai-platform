@@ -34,6 +34,10 @@ COMMANDS = {
                  N_("Starts Open WebUI and MemPalace with copies of their newest backups, without touching the running system.\n"
                     "The daily run does this once a week by itself and backs up Open WebUI every day."),
                  [NO_AI, QUIET]),
+    "scan": (N_("look for known vulnerabilities"),
+             N_("Scans the images in the cluster and the AI programs with grype. Warns only about what is exploited or likely to be.\n"
+                "The daily run does this once a week by itself. Accepted ones, with their reason: .grype.yaml"),
+             [NO_AI, QUIET]),
     "approve": (N_("review and approve queued major updates"),
                 N_("Minor/major versions where the scout found something relevant wait here for your y/n."),
                 [("--yes", N_("apply all queued updates without asking")), DRY_RUN, NO_AI]),
@@ -53,6 +57,6 @@ COMMANDS = {
 # overview of "ops --help", grouped by task
 GROUPS = (
     (N_("Look"), ("status", "report")),
-    (N_("Check and update"), ("health", "patch", "recovery", "approve", "versions")),
+    (N_("Check and update"), ("health", "patch", "recovery", "scan", "approve", "versions")),
     (N_("Secrets"), ("rotate", "admin-key")),
 )
