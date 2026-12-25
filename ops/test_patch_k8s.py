@@ -1,4 +1,4 @@
-"""Tests for updates of ArgoCD and ingress-nginx."""
+"""Tests for updates of ArgoCD and Envoy Gateway."""
 import contextlib
 import re
 import tempfile
@@ -14,7 +14,7 @@ from agents.scout import heuristic
 
 
 def manifest(url: str) -> str:
-    return f"kind: Deployment\n        image: registry.k8s.io/ingress-nginx/controller:{re.search(r'v[0-9.]+[0-9]', url)[0]}@sha256:abc\n"
+    return f"kind: Deployment\n        image: docker.io/envoyproxy/gateway:{re.search(r'v[0-9.]+[0-9]', url)[0]}@sha256:abc\n"
 
 
 class TestK8sUpdates(unittest.TestCase):
@@ -39,37 +39,37 @@ class TestK8sUpdates(unittest.TestCase):
 
     def test_auto_when_model_says_setup_unaffected(self):
         a = self.agent({"source": "daily model", "affects_setup": False, "summary": "ok"})
-        a.component("ingress-nginx")
+        a.component("Envoy Gateway")
         self.assertEqual(self.applied, [("v1.12.7", "v1.15.1", "auto")])   # straight to the newest, no separate patch
         self.assertEqual(lib.pending_approvals(), {})
 
     def test_queued_when_setup_affected_but_patch_still_applied(self):
         a = self.agent({"source": "daily model", "affects_setup": True, "summary": "Annotation entfernt"})
-        a.component("ingress-nginx")
+        a.component("Envoy Gateway")
         self.assertEqual(self.applied, [("v1.12.7", "v1.12.8", "auto")])
-        item = lib.pending_approvals()["ingress-nginx"]
+        item = lib.pending_approvals()["Envoy Gateway"]
         self.assertEqual(item["target"], "v1.15.1")
         self.assertIn("Annotation entfernt", item["reason"])
 
     def test_queued_without_model(self):
         a = self.agent(heuristic("x", "minor"))
-        a.component("ingress-nginx")
-        self.assertIn("nicht vom Modell", lib.pending_approvals()["ingress-nginx"]["reason"])
+        a.component("Envoy Gateway")
+        self.assertIn("nicht vom Modell", lib.pending_approvals()["Envoy Gateway"]["reason"])
 
     def test_failed_auto_update_is_queued(self):
         a = self.agent({"source": "daily model", "affects_setup": False, "summary": ""}, apply_ok=False)
-        a.component("ingress-nginx")
-        self.assertIn("zurückgerollt", lib.pending_approvals()["ingress-nginx"]["reason"])
+        a.component("Envoy Gateway")
+        self.assertIn("zurückgerollt", lib.pending_approvals()["Envoy Gateway"]["reason"])
 
     def test_failed_auto_update_is_not_repeated_every_day(self):
         good = {"source": "daily model", "affects_setup": False, "summary": ""}
         for _ in range(2):
-            self.agent(good, apply_ok=False).component("ingress-nginx")
+            self.agent(good, apply_ok=False).component("Envoy Gateway")
         self.assertEqual([t for _, t, _ in self.applied if t == "v1.15.1"], ["v1.15.1"])
-        self.assertIn("gescheitert", lib.pending_approvals()["ingress-nginx"]["reason"])
+        self.assertIn("gescheitert", lib.pending_approvals()["Envoy Gateway"]["reason"])
         a = self.agent(good)
         patch.k8s_versions = lambda name: ("v1.12.7", ["v1.16.0", "v1.12.7"])     # a newer one gets its own try
-        a.component("ingress-nginx")
+        a.component("Envoy Gateway")
         self.assertEqual(self.applied[-1][1], "v1.16.0")
 
     def test_rollback_must_be_proven(self):
@@ -86,17 +86,33 @@ class TestK8sUpdates(unittest.TestCase):
                         Path(cmd[cmd.index("-o") + 1]).write_text(manifest(cmd[-1]))
                     elif "create" in cmd:
                         image = re.search(r"image: (.*)", Path(cmd[cmd.index("-f") + 1]).read_text())[1]
-                        return 0, f"Deployment|ingress-nginx-controller|{image}"
+                        return 0, f"Deployment|envoy-gateway|{image}"
                     elif "apply" in cmd:
                         applied.append(Path(cmd[-1]).read_text())
                         return (1, "kaputt") if len(applied) == 1 else (apply_back, "")
+                    if "-l" in cmd:                       # the Envoy of the gateways
+                        return 0, "envoyproxy/gateway:v1.12.7"
                     return (get, "deployment.apps/x") if "get" in cmd else (ready, "timed out") if "rollout" in cmd else (0, "")
                 patch.run, patch._image_tag = run, lambda ns, d, tag=tag: tag
                 a = PatchAgent("daily").k8s
-                self.assertIs(a.apply("ingress-nginx", "v1.12.7", "v1.15.1", "auto"), False)
+                self.assertIs(a.apply("Envoy Gateway", "v1.12.7", "v1.15.1", "auto"), False)
                 self.assertEqual([next(v for v in ("v1.12.7", "v1.15.1") if v in url) for url in applied], ["v1.15.1", "v1.12.7"])
                 self.assertEqual(lib.load_changes()[-1]["result"], "rolled back" if ok else "failed")
                 self.assertEqual("NICHT bestätigt" in a.r.checks[-1].message, not ok)
+
+    def test_the_envoy_of_the_gateways_must_follow(self):
+        for out, ok in (((0, "a/b:v1\na/b:v1@sha256:0"), True), ((0, ""), True), ((0, "a/b:v1\na/b:v0"), False), ((0, "a/b:v11"), False), ((1, ""), False)):
+            with self.subTest(out), mock.patch.object(patch, "run", return_value=out):
+                self.assertIs(patch._proxies_follow("v1"), ok)
+        cfg, ready = patch.K8S["Envoy Gateway"], mock.Mock(side_effect=[(True, ""), (False, "proxy down")])
+        with mock.patch.multiple(patch, rollout_ok=ready, wait_until=lambda check, *a: check(), run=lambda *a, **k: (0, "x:v1")):
+            self.assertEqual(patch.Kubernetes._ready(cfg, "v1"), (False, "proxy down"))      # looked at again after the switch
+            ready.side_effect = [(True, "")]
+            self.assertFalse(patch.Kubernetes._ready(cfg, "v2")[0])
+
+    def test_newest_version_first_whatever_the_date(self):
+        with mock.patch.multiple(patch, _image_tag=lambda *a: "v1.10.1", _gh_releases=lambda repo: ["v1.9.5", "v1.11.2", "v1.12.0"]):
+            self.assertEqual(patch.k8s_versions("Envoy Gateway")[1], ["v1.12.0", "v1.11.2", "v1.9.5"])
 
     def test_nothing_starts_without_both_manifests(self):
         """Without the old one there would be no way back. It is no failure of the version either: the next run tries again."""
@@ -111,13 +127,13 @@ class TestK8sUpdates(unittest.TestCase):
                     Path(cmd[cmd.index("-o") + 1]).write_text(manifest(cmd[-1]))
                     return 0, ""
                 self.assertIn("--dry-run=client", cmd)
-                self.assertIn('containers[?(@.name=="controller")]', cmd[-1])       # not a sidecar
+                self.assertIn('containers[?(@.name=="envoy-gateway")]', cmd[-1])       # not a sidecar
                 image = re.search(r"image: (.*)", Path(cmd[cmd.index("-f") + 1]).read_text())[1]
-                return 0, f"Deployment|ingress-nginx-controller|{image}"
+                return 0, f"Deployment|envoy-gateway|{image}"
             a = self.agent({"source": "daily model", "affects_setup": False, "summary": ""})
             del a.apply                                    # the real one
             with self.subTest(lost), mock.patch.object(patch, "run", run):
-                a.component("ingress-nginx")
+                a.component("Envoy Gateway")
                 self.assertEqual((set(commands), lib.pending_approvals()), ({"curl", "kubectl"}, {}))
                 self.assertIn(f"Manifest von {lost}", a.r.checks[-1].message)
 
@@ -147,23 +163,23 @@ class TestK8sUpdates(unittest.TestCase):
     def test_dry_run_changes_nothing(self):
         a = self.agent({"source": "daily model", "affects_setup": True, "summary": ""})
         a.job.dry_run = True
-        a.component("ingress-nginx")
+        a.component("Envoy Gateway")
         self.assertEqual((self.applied, lib.pending_approvals()), ([], {}))
 
     def test_approve_applies_and_unqueues(self):
         a = self.agent({"source": "daily model", "affects_setup": True, "summary": ""})
-        a.component("ingress-nginx")
+        a.component("Envoy Gateway")
         self.applied.clear()
         b = self.agent(None)
-        self.assertFalse(b.approve("ingress-nginx", "v1.14.0"))       # shown was another one: a run changed the queue meanwhile
-        self.assertEqual((self.applied, list(lib.pending_approvals())), ([], ["ingress-nginx"]))
-        self.assertTrue(b.approve("ingress-nginx", "v1.15.1"))
+        self.assertFalse(b.approve("Envoy Gateway", "v1.14.0"))       # shown was another one: a run changed the queue meanwhile
+        self.assertEqual((self.applied, list(lib.pending_approvals())), ([], ["Envoy Gateway"]))
+        self.assertTrue(b.approve("Envoy Gateway", "v1.15.1"))
         self.assertEqual(self.applied, [("v1.12.7", "v1.15.1", "approved")])
         self.assertEqual(lib.pending_approvals(), {})
 
     def test_dry_run_of_an_approval_keeps_the_queue(self):
-        self.agent({"source": "daily model", "affects_setup": True, "summary": ""}).component("ingress-nginx")
+        self.agent({"source": "daily model", "affects_setup": True, "summary": ""}).component("Envoy Gateway")
         a = self.agent(None, current="v1.15.1")      # already installed by hand
         a.job.dry_run = True
-        self.assertTrue(a.approve("ingress-nginx", "v1.15.1"))
-        self.assertEqual(list(lib.pending_approvals()), ["ingress-nginx"])
+        self.assertTrue(a.approve("Envoy Gateway", "v1.15.1"))
+        self.assertEqual(list(lib.pending_approvals()), ["Envoy Gateway"])

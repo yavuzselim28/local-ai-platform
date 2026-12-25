@@ -1,0 +1,1 @@
+serviceType: LoadBalancer   # NodePort where nothing provides load balancers, e.g. kind (scripts/settings.py)

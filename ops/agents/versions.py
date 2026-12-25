@@ -32,7 +32,7 @@ def installed() -> dict[str, str]:
         "open-webui": _image_tag(WEBUI_NS, WEBUI_APP),
         "searxng": _image_tag("search", "searxng"),
         "argocd": _image_tag("argocd", "argocd-server"),
-        "ingress-nginx": _image_tag("ingress-nginx", "ingress-nginx-controller"),
+        "envoy-gateway": _image_tag("envoy-gateway-system", "envoy-gateway"),
         "docker-desktop": docker_desktop_update()[0],
         "mlx-lm": _package(PIPX_VENVS / "mlx-lm/bin/python", "mlx-lm"),
         "mlx-vlm": _package(PIPX_VENVS / "mlx-vlm/bin/python", "mlx-vlm"),

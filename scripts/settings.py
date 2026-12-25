@@ -5,7 +5,7 @@ Per checkout, in environment.json next to README.md (not in git): which cluster 
 file it is "dev", the everyday one (docker-desktop, port 3000). Example for a second cluster (kind, terraform/bootstrap):
 
   {"name": "prod", "context": "kind-prod", "kubeconfig": "/path/to/terraform/bootstrap/kubeconfig",
-   "webui_port": 3001, "webui_service": "NodePort", "ingress": "kind", "host": false, "updates": "release"}
+   "webui_port": 3001, "webui_service": "NodePort", "host": false, "updates": "release"}
 
   python3 scripts/settings.py kubectl         kubectl options for shell scripts, one per line
   python3 scripts/settings.py webui-service   service type for Open WebUI
@@ -34,7 +34,6 @@ class Environment:
     kubeconfig: str = ""                  # "" = kubectl's default; a relative path starts at the checkout
     webui_port: int = 3000                # Open WebUI on this Mac
     webui_service: str = "LoadBalancer"   # NodePort where nothing provides load balancers (kind)
-    ingress: str = "cloud"                # ingress-nginx manifest: deploy/static/provider/<ingress>
     host: bool = True                     # manages Homebrew, Docker Desktop, mlx-lm, MemPalace on this Mac
     daily_at: str = ""                    # HH:MM of the daily run, "" = 09:30, without host 10:30 (after the Mac's own)
     updates: str = ""                     # latest | release, "" = the user's setting
@@ -58,8 +57,10 @@ def load_environment(path: Path = ENVIRONMENT_FILE) -> Environment:
     if not path.exists():
         return Environment()
     try:
-        env = Environment(**json.loads(path.read_text()))
-    except (ValueError, TypeError) as e:
+        values = json.loads(path.read_text())
+        values.pop("ingress", None)          # a setting of older versions
+        env = Environment(**values)
+    except (ValueError, TypeError, AttributeError) as e:
         raise SystemExit(f"{path}: {e}") from None
     if env.updates not in ("", *CHANNELS) or (env.context != Environment.context and env.name in ("", Environment.name)):
         raise SystemExit(f"{path}: updates must be one of {', '.join(CHANNELS)}; another context needs its own name")

@@ -226,7 +226,7 @@ PUSH_TIMEOUT_S = 480            # the pre-push hook runs all tests first
 WEBUI_VALUES = REPO_DIR / "charts/open-webui/values.yaml"
 WEBUI_NS = "ai"                 # namespace, ArgoCD app, deployment and pod label of Open WebUI
 WEBUI_APP = "open-webui"
-ARGO_APPS = ("root", WEBUI_APP, "platform")
+ARGO_APPS = ("root", WEBUI_APP, "platform", "gateway")
 
 
 def git(*args: str, timeout: float = 120) -> tuple[int, str]:

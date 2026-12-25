@@ -2,7 +2,7 @@
 
 Source: GitHub releases of all versions between installed and newest. Assessed by the local Daily model
 (only if running), otherwise keyword search. The model also gets the configuration actually in use
-(e.g. ingress annotations) and judges whether breaking changes affect THIS setup.
+(e.g. kinds of the Gateway API) and judges whether breaking changes affect THIS setup.
 
 Only model assessments are cached (ops/state/scout.json) — a keyword search is provisional and is
 re-assessed as soon as the model runs. For minor/major versions the keyword search honestly says
@@ -17,7 +17,7 @@ import hashlib
 import json
 import re
 
-from lib import ENVIRONMENT, INFO, WARN, Result, Update, gateway_headers, http_json, load_state, parse_version, run, save_state
+from lib import INFO, WARN, Result, Update, gateway_headers, http_json, load_state, parse_version, run, save_state
 from i18n import N_, lang, tr
 
 GATEWAY = "http://localhost:8083"
@@ -25,7 +25,7 @@ GATEWAY = "http://localhost:8083"
 SOURCES = {
     "Open WebUI": ("open-webui/open-webui", "v"),
     "ArgoCD": ("argoproj/argo-cd", "v"),
-    "ingress-nginx": ("kubernetes/ingress-nginx", "controller-v"),
+    "Envoy Gateway": ("envoyproxy/gateway", "v"),
     "mlx-lm": ("ml-explore/mlx-lm", "v"),
     "MemPalace": ("MemPalace/mempalace", "v"),
 }
@@ -111,17 +111,16 @@ def setup_context(component: str) -> str:
     except (ValueError, KeyError):
         k8s = UNKNOWN
     lines = [f"Local single-user cluster (Docker Desktop), Kubernetes {k8s}."]
-    if component == "ingress-nginx":
-        rc, out = run(["kubectl", "get", "ingress", "-A", "-o", "json"], timeout=15, stderr=False)
+    if component == "Envoy Gateway":
+        kinds = "gatewayclasses,gateways,httproutes,tlsroutes,envoyproxies"
+        rc, out = run(["kubectl", "get", kinds, "-A", "-o", "json"], timeout=15, stderr=False)
         try:
-            items = json.loads(out)["items"] if rc == 0 else None
-        except (ValueError, KeyError):
-            items = None
-        annotations = sorted({a for i in items or [] for a in (i["metadata"].get("annotations") or {})
-                              if "nginx" in a})
-        lines += [f"Installed from the static manifest (provider/{ENVIRONMENT.ingress}), {UNKNOWN if items is None else len(items)} ingress object(s).",
-                  "Ingress annotations in use: " + (", ".join(annotations) or "none"),
-                  "Controller ConfigMap keys: " + _keys("ingress-nginx", "ingress-nginx-controller", "none (defaults)")]
+            used = sorted({f"{i['kind']} ({i['apiVersion']}): " + ", ".join(sorted(i["spec"])) for i in json.loads(out)["items"]}) if rc == 0 else [UNKNOWN]
+        except (ValueError, KeyError, TypeError):
+            used = [UNKNOWN]
+        lines += ["Installed from the static install.yaml, which includes the CRDs of the Gateway API.",
+                  "Objects in use, with their fields: " + ("; ".join(used) or "none"),
+                  "HTTP on port 80 and TLS passthrough on port 443, no policies or extensions unless listed above."]
     elif component == "ArgoCD":
         rc, out = run(["kubectl", "get", "applications", "-n", "argocd", "-o", "name"], timeout=15)
         lines += [f"Installed from manifests/install.yaml (without HA), {len(out.split()) if rc == 0 else UNKNOWN} application(s).",

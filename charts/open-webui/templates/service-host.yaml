@@ -1,5 +1,5 @@
 # Open WebUI on the Mac at localhost:{{ .Values.openWebui.hostPort }} (Docker Desktop binds LoadBalancer ports on
-# the host). The ClusterIP service stays for in-cluster users such as the chat.local ingress.
+# the host). The ClusterIP service stays for in-cluster users such as the chat.local route.
 apiVersion: v1
 kind: Service
 metadata:

@@ -1,0 +1,28 @@
+# Gateway for chat.local and argocd.local (Helm chart charts/gateway).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: gateway
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: {{ required "repoURL is set by argocd/bootstrap.sh" .Values.repoURL }}
+    targetRevision: {{ .Values.revision }}
+    path: charts/gateway
+    helm:
+      releaseName: gateway
+      {{- if ne .Values.webuiService "LoadBalancer" }}
+      parameters:
+        - name: serviceType
+          value: {{ .Values.webuiService }}
+      {{- end }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: gateway
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

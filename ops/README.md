@@ -18,7 +18,7 @@ work; the local LLM only summarizes and assesses release notes (where a mistake 
 | Agent | File | Job |
 |---|---|---|
 | Health | `agents/health.py` | Docker/K8s, pods (container status + restarts since the last run), disk/swap/RAM, AI stack incl. a real 1-token request to the Daily model and memory (MemPalace), ArgoCD sync, repo, available updates. Changes nothing. |
-| Patch | `agents/patch.py` (order), `agents/patch_*.py` (one per component) | One daily run updates everything: Homebrew, Docker Desktop (its own updater, no sudo — Docker/Kubernetes are awaited afterwards), Open WebUI via GitOps (DB backup → commit + push of `charts/open-webui/values.yaml` → ArgoCD rolls out → version check → on failure `git revert` + push; skipped if Kubernetes isn't up), mlx-lm (only while the AI stack is off; test stack + `test_gateway.py --live`, otherwise back), MemPalace (backup on every run with the service briefly stopped; update → check service/integrity/search, otherwise roll back version **and** data), ArgoCD/ingress-nginx: patches always, **minor/major versions automatically if the scout gives the green light**, otherwise queued for `ai ops approve` (rollback to the old version on failure). Every change → `ops/state/changes.jsonl`. Agent commits: `chore: … (Ops-Agent)`. |
+| Patch | `agents/patch.py` (order), `agents/patch_*.py` (one per component) | One daily run updates everything: Homebrew, Docker Desktop (its own updater, no sudo — Docker/Kubernetes are awaited afterwards), Open WebUI via GitOps (DB backup → commit + push of `charts/open-webui/values.yaml` → ArgoCD rolls out → version check → on failure `git revert` + push; skipped if Kubernetes isn't up), mlx-lm (only while the AI stack is off; test stack + `test_gateway.py --live`, otherwise back), MemPalace (backup on every run with the service briefly stopped; update → check service/integrity/search, otherwise roll back version **and** data), ArgoCD/Envoy Gateway: patches always, **minor/major versions automatically if the scout gives the green light**, otherwise queued for `ai ops approve` (rollback to the old version on failure). Every change → `ops/state/changes.jsonl`. Agent commits: `chore: … (Ops-Agent)`. |
 | Scout | `agents/scout.py` | Release notes between installed and newest (for jumps: the `.0` release of every minor version + patches of the target version) → security update? Breaking changes? **Does it affect this setup?** (matched against the ingress annotations, ConfigMaps and K8s version in use). Daily model, otherwise keyword search; only model assessments are cached. |
 | Recovery | `agents/recovery.py` | Backs up Open WebUI every day, also without an update. Once a week, or with `ai ops recovery`, it starts Open WebUI (container without network) and MemPalace (read-only, own port) with **copies** of their newest backups: do they start, are accounts and chats there, does the search answer? Never touches the running system. |
 | Scan | `agents/scan.py` | Once a week, or with `ai ops scan`: known vulnerabilities in the images of the cluster and in the AI programs, found by [grype](https://github.com/anchore/grype) (`brew install grype`). Warns only if one is being exploited (CISA KEV) or likely to be (EPSS from 10 %), the rest is only counted. What was checked and does not apply here is in `ops/grype/` with its reason, only for that image or program, bound to the package version. |
@@ -51,7 +51,7 @@ report is still written as `latest.md` + notification). Command output and repor
 
 `ai config updates release`: reproducible releases. The run follows the newest tag `vX.Y.Z` of this repo and installs the
 versions from its `versions.json` (`agents/release.py`): DB backup → all ArgoCD applications on the tag → health and
-version check → ArgoCD, ingress-nginx, mlx-lm, MemPalace → check out the tag. If a step fails, the applications go back to
+version check → ArgoCD, Envoy Gateway, mlx-lm, MemPalace → check out the tag. If a step fails, the applications go back to
 the commit they ran on before and scheduled runs skip that release. Tags that were moved after being fetched are refused.
 Preview: `AI_UPDATES=release ai ops patch --dry-run`. Back to normal: `ai config updates latest`, `git checkout main`,
 `argocd/bootstrap.sh`.
@@ -124,7 +124,7 @@ If a run does not happen or keeps crashing, `ops-watch` (`ops/watch.py`, every 3
 turn reports if `ops-watch` is missing or fails. A broken schedule file is reported once per day, the others stay watched. All of this stays on the Mac: while it is off, nobody is told.
 
 ## Major updates: automatic, a human only when needed
-The patch agent applies minor/major versions of ArgoCD and ingress-nginx **automatically** if the Daily
+The patch agent applies minor/major versions of ArgoCD and Envoy Gateway **automatically** if the Daily
 model has read the release notes and no change affects **this setup** (if the model isn't running it is started
 briefly). Otherwise — or if an automatic attempt had to be rolled back — the update is queued: a note in the report,
 notification, `ai ops status` and `ai ops report`; `ai ops approve` shows the reasoning and asks y/n. Approved updates also run

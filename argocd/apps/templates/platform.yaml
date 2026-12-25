@@ -1,4 +1,4 @@
-# Platform manifests from k8s/: ingresses (chat.local, argocd.local) and SearXNG.
+# Platform manifests from k8s/: SearXNG. Nothing in there holds data, so what is removed from git is removed here too.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -14,5 +14,5 @@ spec:
     server: https://kubernetes.default.svc
   syncPolicy:
     automated:
-      prune: false
+      prune: true
       selfHeal: true

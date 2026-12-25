@@ -55,6 +55,17 @@ class TestPodCheck(unittest.TestCase):
         self.assertIn("+2", c["Neustarts"].message)
 
 
+class TestVersionsOfTheCluster(unittest.TestCase):
+    def test_patch_and_newest_version_whatever_the_date(self):
+        r = Result(agent="health")
+        tags = {"argoproj/argo-cd": ["v3.6.7"], "envoyproxy/gateway": ["v1.10.4", "v1.9.9", "v1.12.0", "v1.11.0"]}
+        with mock.patch.multiple(health, run=lambda *a, **k: (1, ""), http_json=lambda *a, **k: None, docker_desktop_update=lambda: ("", ""),
+                                 _gh_releases=lambda repo, limit=40: tags.get(repo, []),
+                                 _image_tag=lambda ns, deploy: {"argocd": "v3.6.7", "envoy-gateway-system": "v1.10.1"}.get(ns, "")):
+            health.check_updates(r, True)
+        self.assertEqual([(u.component, u.latest, u.kind) for u in r.updates], [("Envoy Gateway", "v1.10.4", "patch"), ("Envoy Gateway", "v1.12.0", "minor")])
+
+
 class TestRobustness(unittest.TestCase):
     """Crash of 2026-12-03: brew wrote a warning to stderr, run() appended it to the JSON → JSONDecodeError."""
 

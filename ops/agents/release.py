@@ -3,7 +3,7 @@
 The newest tag vX.Y.Z is the target; its versions.json names the component versions. Steps:
   1. ArgoCD: DB backup, then all applications follow the approved commit of the tag → wait until synced, healthy and on
      the right version
-  2. ArgoCD itself, ingress-nginx, mlx-lm, MemPalace: the versions from versions.json, each with its own rollback
+  2. ArgoCD itself, Envoy Gateway, mlx-lm, MemPalace: the versions from versions.json, each with its own rollback
   3. only if nothing failed: check out the tag here, so scripts and gateway match (active after the next ai start)
 The tag is resolved to its commit once; from then on only that commit counts, also for the versions: a tag can be moved.
 The way back is a commit too, the one all applications were running on before. Without such a common healthy start nothing

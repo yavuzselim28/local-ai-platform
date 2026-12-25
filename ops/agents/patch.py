@@ -3,7 +3,7 @@
 One run (daily) updates everything:
   brew formulae and casks, Docker Desktop (its own updater, no sudo; then waits for Docker/Kubernetes),
   Open WebUI (GitOps: DB backup → commit → ArgoCD → verify, else git revert) if Kubernetes is up,
-  mlx-lm, MemPalace (always with backup), ArgoCD and ingress-nginx:
+  mlx-lm, MemPalace (always with backup), ArgoCD and Envoy Gateway:
   patches always; minor/major versions automatically if the scout (model) read the release notes
   and nothing affects this setup — otherwise queued for "ai ops approve" (a human decides with y/n).
   If the model isn't running, it is started briefly for the assessment.

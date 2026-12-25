@@ -26,7 +26,7 @@ from settings import ENVIRONMENT
 
 WEBUI_PORT = ENVIRONMENT.webui_port          # Open WebUI of this checkout
 WEBUI = TARGET = f"http://localhost:{WEBUI_PORT}"
-PORT = 8443   # not 443: Docker Desktop holds *:443 (ingress-nginx LoadBalancer) and intercepts the connections
+PORT = 8443   # not 443: Docker Desktop holds *:443 (LoadBalancer of the gateway) and intercepts the connections
 APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"   # belongs to the running app service
 DEFAULT_LOGIN = ("admin@localhost", "admin")                       # creates Open WebUI in no-login mode
 GREEN, YELLOW, RED, DIM, BOLD, RESET = "\033[32m", "\033[33m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"

@@ -10,7 +10,7 @@ import os
 import re
 import shutil
 
-from lib import (ARGO_APPS, WEBUI_APP, WEBUI_NS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, ENVIRONMENT, OK, WEBUI_URL, WARN, REPO_DIR, Result, Update, argo_app, docker_desktop_update, http_json,
+from lib import (ARGO_APPS, WEBUI_APP, WEBUI_NS, FAIL, INFO, MEMPALACE_PY, MEMPALACE_URL, ENVIRONMENT, OK, WEBUI_URL, WARN, REPO_DIR, Result, Update, argo_app, docker_desktop_update, http_json, parse_version,
                  http_status, load_state, run, save_state, version_kind)
 from i18n import tr  # noqa: E402
 from agents import quality, risks  # noqa: E402
@@ -266,22 +266,16 @@ def check_updates(r: Result, k8s_ok: bool) -> None:
     tags = _gh_releases("open-webui/open-webui", 5)
     if webui and tags:
         _add_update(r, "Open WebUI", webui, tags[0].lstrip("v"))
-    argo = _image_tag("argocd", "argocd-server")
-    tags = _gh_releases("argoproj/argo-cd")
-    if argo and tags:
-        same_minor = [t for t in tags if t.startswith(".".join(argo.split(".")[:2]) + ".")]
+    for name, ns, deploy, repo in (("ArgoCD", "argocd", "argocd-server", "argoproj/argo-cd"),
+                                   ("Envoy Gateway", "envoy-gateway-system", "envoy-gateway", "envoyproxy/gateway")):
+        current, tags = _image_tag(ns, deploy), sorted(_gh_releases(repo), key=parse_version, reverse=True)
+        if not current or not tags:
+            continue
+        same_minor = [t for t in tags if t.startswith(".".join(current.split(".")[:2]) + ".")]
         if same_minor:
-            _add_update(r, "ArgoCD", argo, same_minor[0], tr("patch within the minor version"))
-        if tags[0] != (same_minor[0] if same_minor else argo):
-            _add_update(r, "ArgoCD", argo, tags[0], tr("latest version"))
-    ingress = _image_tag("ingress-nginx", "ingress-nginx-controller")
-    tags = [t.removeprefix("controller-") for t in _gh_releases("kubernetes/ingress-nginx") if t.startswith("controller-v")]
-    if ingress and tags:
-        same_minor = [t for t in tags if t.startswith(".".join(ingress.split(".")[:2]) + ".")]
-        if same_minor:
-            _add_update(r, "ingress-nginx", ingress, same_minor[0], tr("patch within the minor version"))
-        if tags[0] != (same_minor[0] if same_minor else ingress):
-            _add_update(r, "ingress-nginx", ingress, tags[0], tr("latest version"))
+            _add_update(r, name, current, same_minor[0], tr("patch within the minor version"))
+        if tags[0] != (same_minor[0] if same_minor else current):
+            _add_update(r, name, current, tags[0], tr("latest version"))
 
 
 def _guarded(r: Result, area: str, check, *args):

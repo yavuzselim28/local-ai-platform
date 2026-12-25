@@ -118,7 +118,7 @@
   "check state + available updates": "Zustand + verfügbare Updates prüfen",
   "Docker/Kubernetes, pods, storage, AI stack, secrets, repo, updates — read-only, changes nothing.": "Docker/Kubernetes, Pods, Speicher, KI-Stack, Secrets, Repo, Updates — nur lesen, ändert nichts.",
   "update everything, then a health check": "alles aktualisieren, danach Health-Check",
-  "Brew (incl. Docker Desktop), Open WebUI, ArgoCD, ingress-nginx, mlx-lm, MemPalace and — when\ndue — the gateway key rotation. Every step with rollback. Runs daily at 9:30 by itself.": "Brew (inkl. Docker Desktop), Open WebUI, ArgoCD, ingress-nginx, mlx-lm, MemPalace und — wenn\nfällig — die Rotation des Gateway-Schlüssels. Jeder Schritt mit Rollback. Läuft täglich 9:30 von selbst.",
+  "Brew (incl. Docker Desktop), Open WebUI, ArgoCD, Envoy Gateway, mlx-lm, MemPalace and — when\ndue — the gateway key rotation. Every step with rollback. Runs daily at 9:30 by itself.": "Brew (inkl. Docker Desktop), Open WebUI, ArgoCD, Envoy Gateway, mlx-lm, MemPalace und — wenn\nfällig — die Rotation des Gateway-Schlüssels. Jeder Schritt mit Rollback. Läuft täglich 9:30 von selbst.",
   "review and approve queued major updates": "vorgemerkte große Updates ansehen und freigeben",
   "Minor/major versions where the scout found something relevant wait here for your y/n.": "Neben-/Hauptversionen, bei denen der Scout etwas Relevantes fand, warten hier auf dein y/n.",
   "replace the gateway key now, without downtime": "Gateway-Schlüssel sofort tauschen, ohne Ausfall",
@@ -741,12 +741,11 @@
   "Open WebUI could not be started": "Open WebUI ließ sich nicht starten",
   "⏳ Waiting until the pods are ready...": "⏳ Warte, bis die Pods bereit sind...",
   "Open WebUI is not ready after 2 min": "Open WebUI ist nach 2 min nicht bereit",
-  "Ingress not created": "Ingress nicht angelegt",
   "Port 80 is already in use, e.g. by chat-local of another checkout": "Port 80 ist schon belegt, z. B. durch chat-local eines anderen Checkouts",
   "Port 80 is in use, but not by the Open WebUI of this cluster": "Port 80 ist belegt, aber nicht vom Open WebUI dieses Clusters",
   "The port-forward on port 80 has ended": "Port-Forward auf Port 80 ist beendet",
   "The port-forward on port 80 does not answer": "Port-Forward auf Port 80 antwortet nicht",
-  "Open WebUI cannot be reached through the ingress": "Open WebUI ist über den Ingress nicht erreichbar",
+  "Open WebUI cannot be reached through the gateway": "Open WebUI ist über das Gateway nicht erreichbar",
   "Start the AI backends:": "AI-Backends starten:",
   "  ai models mlx  → MLXServer: Qwen3.8-27B Daily (port 8081) + Qwen3-Coder-30B (port 8082) ✅ recommended": "  ai models mlx  → MLXServer: Qwen3.8-27B Daily (Port 8081) + Qwen3-Coder-30B (Port 8082) ✅ empfohlen",
   "  ai chat        → terminal chat with auto routing (Daily/Coder)": "  ai chat        → Terminal-Chat mit Auto-Routing (Daily/Coder)",
@@ -908,5 +907,6 @@
   "Backups": "Backups",
   "the notes about proven backups cannot be read. No old backup is deleted until all newest ones have passed a trial": "die Notizen über geprüfte Backups sind nicht lesbar. Kein altes Backup wird gelöscht, bis alle neuesten die Probe bestanden haben",
   "nothing can be compared: all tasks are other ones": "nichts vergleichbar: Alle Aufgaben sind andere",
-  "compared: {n} of {all} tasks, the others were changed": "verglichen: {n} von {all} Aufgaben, die anderen wurden geändert"
+  "compared: {n} of {all} tasks, the others were changed": "verglichen: {n} von {all} Aufgaben, die anderen wurden geändert",
+  "what it runs is not on {version}": "was es betreibt, ist nicht auf {version}"
 }

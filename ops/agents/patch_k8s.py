@@ -1,4 +1,4 @@
-"""Patch agent: ArgoCD and ingress-nginx, installed from upstream manifests.
+"""Patch agent: ArgoCD and Envoy Gateway, installed from upstream manifests.
 
 Patches always; minor/major versions automatically if the scout read the release notes and nothing affects this setup,
 otherwise queued for "ai ops approve"."""
@@ -9,30 +9,35 @@ from datetime import datetime
 from pathlib import Path
 
 from agents.health import _gh_releases, _image_tag
-from agents.patch_base import Component, StackLeft, ai_stack
+from agents.patch_base import Component, StackLeft, ai_stack, wait_until
 from agents.scout import DAILY, assess, auto_ok, cached, model_ready, setup_context
 from i18n import tr
-from lib import ENVIRONMENT, FAIL, INFO, OK, WARN, Update, load_state, log_change, run, save_state, version_kind
+from lib import FAIL, INFO, OK, WARN, Update, load_state, log_change, parse_version, run, save_state, version_kind
 
 ARGOCD_MANIFEST = "https://raw.githubusercontent.com/argoproj/argo-cd/{v}/manifests/install.yaml"
-# variant "cloud" (service type LoadBalancer) or "kind", see settings.py
-INGRESS_MANIFEST = ("https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-{v}/deploy/static/provider/"
-                    + ENVIRONMENT.ingress + "/deploy.yaml")
+ENVOY = "envoy-gateway-system"
+ENVOY_MANIFEST = "https://github.com/envoyproxy/gateway/releases/download/{v}/install.yaml"      # with the CRDs of the Gateway API
 
 
-def _delete_ingress_admission_jobs() -> None:   # jobs are immutable → delete before applying
-    run(["kubectl", "delete", "job", "-n", "ingress-nginx", "ingress-nginx-admission-create",
-         "ingress-nginx-admission-patch", "--ignore-not-found"], timeout=60)
+def _delete_certgen_job() -> None:   # jobs are immutable → delete before applying
+    run(["kubectl", "delete", "job", "-n", ENVOY, "eg-gateway-helm-certgen", "--ignore-not-found"], timeout=60)
+
+
+def _proxies_follow(version: str) -> bool:
+    """Envoy Gateway replaces the Envoy of every gateway itself, a moment after its own start. Their second container has
+    its version, so it shows whether that has happened."""
+    rc, out = run(["kubectl", "get", "deploy", "-n", ENVOY, "-l", "app.kubernetes.io/managed-by=envoy-gateway", "-o",
+                   'jsonpath={range .items[*]}{.spec.template.spec.containers[?(@.name=="shutdown-manager")].image}{"\\n"}{end}'], timeout=20, stderr=False)
+    return rc == 0 and all(image.split("@")[0].endswith(f":{version}") for image in out.split())
 
 
 # Kubernetes components installed from upstream manifests (no Helm): update = new manifest
 # apply, rollback = reapply the old manifest.
 K8S = {
     "ArgoCD": {"ns": "argocd", "deploy": "argocd-server", "container": "argocd-server", "manifest": ARGOCD_MANIFEST,
-               "repo": "argoproj/argo-cd", "tag_prefix": "", "prepare": None},
-    "ingress-nginx": {"ns": "ingress-nginx", "deploy": "ingress-nginx-controller", "container": "controller", "manifest": INGRESS_MANIFEST,
-                      "repo": "kubernetes/ingress-nginx", "tag_prefix": "controller-",
-                      "prepare": _delete_ingress_admission_jobs},
+               "repo": "argoproj/argo-cd", "tag_prefix": "", "prepare": None, "follow": None},
+    "Envoy Gateway": {"ns": ENVOY, "deploy": "envoy-gateway", "container": "envoy-gateway", "manifest": ENVOY_MANIFEST,
+                      "repo": "envoyproxy/gateway", "tag_prefix": "", "prepare": _delete_certgen_job, "follow": _proxies_follow},
 }
 
 
@@ -42,7 +47,7 @@ def k8s_versions(name: str) -> tuple[str, list[str]]:
     current = _image_tag(cfg["ns"], cfg["deploy"])
     pre = cfg["tag_prefix"]
     tags = [t.removeprefix(pre) for t in _gh_releases(cfg["repo"]) if t.startswith(pre + "v")]
-    return current, tags
+    return current, sorted(tags, key=parse_version, reverse=True)       # GitHub: by date, a patch of an old version may be first
 
 
 def newer_version(current: str, tags: list[str]) -> tuple[str, str] | None:
@@ -169,9 +174,7 @@ class Kubernetes(Component):
             prepare()
         rc, out = run(["kubectl", "apply", "-n", ns, "--server-side", "--force-conflicts", "-f",
                        str(files[target])], timeout=600)
-        ok, detail = (rc == 0, out[-200:])
-        if ok:
-            ok, detail = rollout_ok(ns)
+        ok, detail = self._ready(cfg, target) if rc == 0 else (False, out[-200:])
         if ok and _image_tag(ns, cfg["deploy"]) == target:
             self.r.add(name, "Update", OK, tr("{current} → {target}, all pods ready", current=current, target=target))
             log_change(name, current, target, trigger, "ok", tr("all pods ready"), assessment)
@@ -180,7 +183,7 @@ class Kubernetes(Component):
             prepare()
         rc, out = run(["kubectl", "apply", "-n", ns, "--server-side", "--force-conflicts", "-f",
                        str(files[current])], timeout=600)
-        back, why = rollout_ok(ns) if rc == 0 else (False, out[-150:])
+        back, why = self._ready(cfg, current) if rc == 0 else (False, out[-150:])
         if back and (now := _image_tag(ns, cfg["deploy"])) != current:   # healthy, but is it the old version?
             back, why = False, tr("installed is {now}", now=now or tr("unknown"))
         self.r.add(name, "Update", FAIL, tr("{target} not healthy → ", target=target) + (tr("back to {current}", current=current) if back else
@@ -188,10 +191,19 @@ class Kubernetes(Component):
         log_change(name, current, target, trigger, "rolled back" if back else "failed", detail, assessment)
         return False
 
+    @staticmethod
+    def _ready(cfg: dict, version: str) -> tuple[bool, str]:
+        ok, why = rollout_ok(cfg["ns"])
+        if not ok or not cfg["follow"]:
+            return ok, why
+        if not wait_until(lambda: cfg["follow"](version), 120, 3):
+            return False, tr("what it runs is not on {version}", version=version)
+        return rollout_ok(cfg["ns"])
+
     def pinned(self, pins: dict[str, str]) -> None:
         """Release channel: exactly these versions."""
         for name in K8S:
-            current, target = _image_tag(K8S[name]["ns"], K8S[name]["deploy"]), pins.get(name.lower(), "")
+            current, target = _image_tag(K8S[name]["ns"], K8S[name]["deploy"]), pins.get(name.lower().replace(" ", "-"), "")
             if not current or not target:
                 self.r.add(name, "Version", WARN, tr("version cannot be determined"))
             elif current == target:

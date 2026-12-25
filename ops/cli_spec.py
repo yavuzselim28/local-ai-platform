@@ -27,7 +27,7 @@ COMMANDS = {
                N_("Docker/Kubernetes, pods, storage, AI stack, secrets, repo, updates — read-only, changes nothing."),
                [NO_AI, QUIET, ("--no-updates", N_("skip the update check (faster)"))]),
     "patch": (N_("update everything, then a health check"),
-              N_("Brew (incl. Docker Desktop), Open WebUI, ArgoCD, ingress-nginx, mlx-lm, MemPalace and — when\n"
+              N_("Brew (incl. Docker Desktop), Open WebUI, ArgoCD, Envoy Gateway, mlx-lm, MemPalace and — when\n"
                  "due — the gateway key rotation. Every step with rollback. Runs daily at 9:30 by itself."),
               [DRY_RUN, NO_AI, QUIET, ("--auto", N_("only run if today's scheduled run has not happened (launchd)"))]),
     "recovery": (N_("try out the newest backups with a copy"),

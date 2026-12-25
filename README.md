@@ -19,7 +19,7 @@ Host (macOS, Apple Silicon)
 Cluster (docker-desktop)
 ├── ai                  → Open WebUI (custom Helm chart, login on) — talks to the gateway on the host
 ├── search              → SearXNG: private web search for Open WebUI (no API key)
-├── ingress-nginx       → NGINX Ingress Controller (chat.local, argocd.local)
+├── gateway             → Gateway API with Envoy Gateway (chat.local, argocd.local)
 └── argocd              → ArgoCD
 ```
 
@@ -28,8 +28,8 @@ Cluster (docker-desktop)
 | URL | Service |
 |-----|---------|
 | http://localhost:3000 | Open WebUI (LoadBalancer service, bound on the Mac by Docker Desktop) |
-| http://chat.local | Open WebUI via Ingress (`chat-local`) |
-| http://argocd.local | ArgoCD |
+| http://chat.local | Open WebUI via the gateway (`chat-local`) |
+| https://argocd.local | ArgoCD, with its own certificate |
 
 ---
 
@@ -39,7 +39,7 @@ Cluster (docker-desktop)
 |------|---------|
 | Docker Desktop | Local Kubernetes cluster |
 | Helm | Deploys Open WebUI (custom chart) |
-| NGINX Ingress | Ingress controller with local DNS via /etc/hosts |
+| Envoy Gateway | Gateway API, with local DNS via /etc/hosts |
 | ArgoCD | GitOps tool, kept patched by the ops agents |
 | MLX (mlx_lm.server, mlx_vlm.server, vllm-swift) | Local LLM inference on Apple Silicon (text + images) |
 | MemPalace | Local long-term memory (ChromaDB + multilingual EmbeddingGemma), MCP over HTTP |
@@ -64,9 +64,9 @@ cd ~/mac-setup && ./setup-mac.sh
 ```
 local-ai-platform/          # cloned to ~/mac-setup
 ├── charts/open-webui/values.yaml   # Helm values for Open WebUI
+├── charts/gateway/          # Gateway API objects: chat.local, argocd.local
 ├── secrets/                 # SOPS-encrypted secrets, decrypted by ArgoCD (KSOPS)
 ├── k8s/
-│   ├── open-webui-ingress.yaml   # Ingress chat.local → Open WebUI
 │   └── searxng.yaml                  # SearXNG web search (namespace search)
 ├── scripts/
 │   ├── ai-start.sh          # One command: Docker/K8s, loopback, Open WebUI, both models
@@ -97,7 +97,7 @@ local-ai-platform/          # cloned to ~/mac-setup
 │   ├── test_gateway.py      # Tests for routing rules and gateway: all test_gateway_*.py (--live: running stack)
 │   ├── ai_stats.py          # Request statistics from the gateway
 │   ├── chat.py              # Terminal chat with automatic daily/coder routing
-│   ├── start.sh             # Open WebUI + ingress port-forward (chat-local)
+│   ├── start.sh             # Open WebUI + port-forward of the gateway (chat-local)
 │   ├── update-openwebui.sh  # Update Open WebUI (GitOps: commit + push → ArgoCD)
 │   └── git-hooks/pre-push   # quality-check.sh before every push, release review for tags
 ├── memory/                  # MemPalace: install.sh + LaunchAgent
@@ -153,10 +153,12 @@ lists for the models stay as they are, and stored values (e.g. `rolled back` in 
 
 ### GitOps: GitHub → ArgoCD → cluster
 Everything in the cluster that belongs to the platform comes from this repo: ArgoCD (`argocd/root.yaml.tmpl`, app of
-apps) deploys `charts/open-webui` (Open WebUI) and `k8s/` (ingresses, SearXNG) from `main`, with self-heal. A change is
+apps) deploys `charts/open-webui` (Open WebUI), `charts/gateway` (chat.local, argocd.local) and `k8s/` (SearXNG) from `main`, with self-heal. A change is
 a commit + push; a rollback is `git revert` + push. Bootstrap once: `argocd/bootstrap.sh`, which points
 ArgoCD at the `origin` of this checkout, so a fork or clone follows its own repo.
-ingress-nginx and ArgoCD itself are upstream manifests, kept up to date by the patch agent.
+Envoy Gateway and ArgoCD itself are upstream manifests, kept up to date by the patch agent. In a new cluster both must be there
+before the bootstrap; Envoy Gateway also brings the CRDs of the Gateway API:
+`kubectl apply --server-side -f https://github.com/envoyproxy/gateway/releases/download/VERSION/install.yaml` (version: `versions.json`).
 
 > Open WebUI stores its model connections in its database; change them under Admin Settings → Connections.
 
@@ -283,7 +285,7 @@ per chat with the globe icon. `ai start` deploys it if missing; the health agent
 `ai remote on` publishes Open WebUI with `tailscale serve` at `https://<mac>.<tailnet>.ts.net:8443` — reachable
 only from devices in your Tailscale network, as its access rules allow (no `funnel`, nothing public). It refuses to turn on while Tailscale
 is logged out, HTTPS certificates are off, Open WebUI has no login, or the default password is unchanged.
-Port 8443, not 443: Docker Desktop binds `*:443` for the ingress-nginx LoadBalancer and would catch the connections.
+Port 8443, not 443: Docker Desktop binds `*:443` for the LoadBalancer of the gateway and would catch the connections.
 
 ---
 
@@ -296,7 +298,7 @@ to catch up runs missed while the Mac was off).
 | Agent | Task |
 |-------|------|
 | Health | Docker/K8s, pod restarts, disk/swap/RAM, AI stack incl. memory, secrets (rotation ready: admin key valid, Open WebUI in sync), repo state, available updates — read-only |
-| Patch | One daily run: Homebrew incl. Docker Desktop, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`), mlx-lm (tested via test stack), MemPalace (backup every run; update → check → rollback of version and data), ArgoCD/ingress-nginx: patches always, minor/major versions automatically when the scout finds nothing affecting this setup, otherwise queued for `ai ops approve` (y/n) — all with rollback |
+| Patch | One daily run: Homebrew incl. Docker Desktop, Open WebUI (DB backup → commit + push → ArgoCD → check → `git revert`), mlx-lm (tested via test stack), MemPalace (backup every run; update → check → rollback of version and data), ArgoCD/Envoy Gateway: patches always, minor/major versions automatically when the scout finds nothing affecting this setup, otherwise queued for `ai ops approve` (y/n) — all with rollback |
 | Rotation | Gateway API key: every 90 days in the patch run or `ai ops rotate`, without downtime (key file new+old → SOPS commit → ArgoCD → Open WebUI admin API → chat check → old key rejected), rollback on every step, only fingerprints in reports |
 | Recovery | Daily backup of Open WebUI; once a week (or `ai ops recovery`) it starts Open WebUI and MemPalace with copies of their newest backups to prove that they can be used |
 | Scan | Once a week (or `ai ops scan`): known vulnerabilities in images and AI programs with grype; warns only about what is exploited or likely to be |
@@ -343,7 +345,7 @@ for login, exclusions, weekly scheduling and the shared approval directory.
 
 ## Skills Demonstrated
 
-- Kubernetes — Helm deployments with probes, PVCs and resource limits; NGINX Ingress
+- Kubernetes — Helm deployments with probes, PVCs and resource limits; Gateway API
 - Local LLM — MLX inference on Apple Silicon behind a custom LLM gateway: model routing, adaptive thinking with
   a safety net, thinking budget, on-demand model loading, self-healing watchdog, OCR via a vision model and
   gateway-side long-term memory (MemPalace)

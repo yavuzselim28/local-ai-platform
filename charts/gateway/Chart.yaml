@@ -1,0 +1,7 @@
+# Gateway for chat.local and argocd.local. Deployed by ArgoCD (argocd/apps/templates/gateway.yaml), not by helm.
+# Needs Envoy Gateway in the cluster, which brings the Gateway API: see README, "GitOps".
+apiVersion: v2
+name: gateway
+description: Gateway API objects (chat.local, argocd.local) for the local AI platform
+type: application
+version: 0.1.0

@@ -40,7 +40,7 @@ class TestScoutDecision(unittest.TestCase):
         self.assertEqual(heuristic("New feature.", "patch")["summary"], "keine Auffälligkeiten")
 
     def test_heuristic_not_cached_model_result_cached(self):
-        u = Update("ingress-nginx", "v1.12.8", "v1.15.1", "minor")
+        u = Update("Envoy Gateway", "v1.12.8", "v1.15.1", "minor")
         scout.ai_assessment = lambda *a: None                 # Modell aus
         self.assertEqual(scout.assess(u)["source"], "keyword search")
         self.assertEqual(lib.load_state("scout"), {})           # provisional only
@@ -53,20 +53,20 @@ class TestScoutDecision(unittest.TestCase):
     def test_release_notes_prefer_dot_zero_over_backports(self):
         tags = ["v1.15.1", "v1.14.5", "v1.13.9", "v1.15.0", "v1.14.0", "v1.13.0", "v1.12.9", "v1.12.8"]
         saved_run, saved_rn = scout.run, self.saved["release_notes"]
-        scout.run = lambda *a, **k: (0, json.dumps([{"tag": "controller-" + t, "body": "x"} for t in tags]))
+        scout.run = lambda *a, **k: (0, json.dumps([{"tag": t, "body": "x"} for t in tags]))
         try:
-            notes = saved_rn("kubernetes/ingress-nginx", "controller-v", "v1.12.8", "v1.15.1")
+            notes = saved_rn("envoyproxy/gateway", "v", "v1.12.8", "v1.15.1")
         finally:
             scout.run = saved_run
         got = [l[3:] for l in notes.splitlines() if l.startswith("## ")]
         # 1.12.9 (patch of the installed line) stays, 1.13.9/1.14.5 (backports in between) are dropped
-        self.assertEqual(got, ["controller-v1.12.9", "controller-v1.13.0", "controller-v1.14.0", "controller-v1.15.0",
-                               "controller-v1.15.1"])
+        self.assertEqual(got, ["v1.12.9", "v1.13.0", "v1.14.0", "v1.15.0",
+                               "v1.15.1"])
 
     def test_incomplete_information_never_allows_an_automatic_update(self):
         model = {"security": False, "breaking": False, "affects_setup": False, "summary": "s", "source": "daily model"}
         scout.ai_assessment = lambda *a: model
-        u = Update("ingress-nginx", "v1.12.8", "v1.15.1", "minor")
+        u = Update("Envoy Gateway", "v1.12.8", "v1.15.1", "minor")
         self.assertTrue(scout.auto_ok(scout.assess(u)))
         scout.setup_context = lambda c: "Setup mit neuer Annotation"
         scout.ai_assessment = lambda *a: {**model, "affects_setup": True}      # asked again, not from the cache
@@ -83,12 +83,11 @@ class TestScoutDecision(unittest.TestCase):
         scout.release_notes = lambda *a: "## v1.15.1\ncomplete by now"
         self.assertTrue(scout.auto_ok(scout.assess(u)))
 
-    def test_setup_names_the_installed_ingress_variant(self):
-        said = set()
-        for provider in ("cloud", "kind"):
-            with mock.patch.object(scout, "ENVIRONMENT", mock.Mock(ingress=provider)), mock.patch.object(scout, "run", lambda *a, **k: (1, "")):
-                said.add(self.saved["setup_context"]("ingress-nginx"))
-        self.assertEqual(sorted("provider/kind" in s for s in said), [False, True])
+    def test_setup_names_the_objects_in_use(self):
+        items = [{"kind": "HTTPRoute", "apiVersion": "g/v1", "spec": {"rules": [], "hostnames": []}}] * 2
+        with mock.patch.object(scout, "run", lambda *a, **k: (0, json.dumps({"items": items}))):
+            said = self.saved["setup_context"]("Envoy Gateway")
+        self.assertEqual(said.count("HTTPRoute (g/v1): hostnames, rules"), 1)
 
     def test_missing_release_notes_are_marked(self):
         def notes(*releases):
@@ -110,9 +109,9 @@ class TestScoutDecision(unittest.TestCase):
 
     def test_failed_queries_are_not_an_empty_setup(self):
         with mock.patch.object(scout, "run", lambda *a, **k: (1, "refused")):
-            for component in ("ingress-nginx", "ArgoCD"):
+            for component in ("Envoy Gateway", "ArgoCD"):
                 lines = self.saved["setup_context"](component).splitlines()
-                self.assertEqual([scout.UNKNOWN in line for line in lines if "annotations" not in line], [True] * (3 if component != "ArgoCD" else 4), lines)
+                self.assertEqual([scout.UNKNOWN in line for line in lines if "annotations" not in line], [True, False, True, False] if component != "ArgoCD" else [True] * 4, lines)
 
     def test_auto_ok(self):
         m = {"source": "daily model", "affects_setup": False}

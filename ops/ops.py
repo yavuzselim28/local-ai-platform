@@ -9,7 +9,7 @@
   python3 ops/ops.py health --no-ai      # without the AI summary
   python3 ops/ops.py health --quiet      # without a macOS notification (report only)
   python3 ops/ops.py patch               # update everything: Brew (incl. Docker Desktop), Open WebUI, ArgoCD,
-                                         # ingress-nginx, mlx-lm, MemPalace — then a health check
+                                         # Envoy Gateway, mlx-lm, MemPalace — then a health check
   python3 ops/ops.py patch --dry-run     # only show what would happen
   python3 ops/ops.py recovery            # start Open WebUI and MemPalace with copies of their newest backups
   python3 ops/ops.py scan                # known vulnerabilities in images and AI programs (grype)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # chat-local — also make Open WebUI reachable at http://chat.local:
-#   scale up the Open WebUI pod, apply the ingress, port-forward the ingress controller on port 80 (needs sudo).
+#   scale up the Open WebUI pod, port-forward the gateway on port 80 (needs sudo).
 # For normal use ai start is enough (Open WebUI at http://localhost:3000).
 case "${1:-}" in -h|--help) awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; exit 0;; esac
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/cluster.sh"
@@ -17,25 +17,23 @@ stop() { echo "✗ $(t "$@")" >&2; exit 1; }
 t "⏳ Waiting until the pods are ready..."
 "${KUBECTL[@]}" wait --for=condition=ready pod -l app=open-webui -n ai --timeout=120s || stop "Open WebUI is not ready after 2 min"
 
-"${KUBECTL[@]}" apply -f "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/k8s/open-webui-ingress.yaml" || stop "Ingress not created"
-
 # port-forward on port 80 (chat.local). One left over from an earlier start is ended first: the full command with the cluster
 # must match, so the one of another checkout keeps running (port 80 is taken then, reported below).
-FORWARD=(port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx)
+FORWARD=(port-forward svc/gateway 80:80 -n envoy-gateway-system)
 answers() { curl -s -m 3 -o /dev/null http://127.0.0.1:80; }
 PROBE="chat-local-$$-$RANDOM$RANDOM"
-# Any Open WebUI could answer there; only ours shows up in the access log of the ingress controller of this cluster
+# Any Open WebUI could answer there; only ours shows up in the access log of the gateway of this cluster
 webui() {
   curl -sf -m 3 -H 'Host: chat.local' "http://127.0.0.1:80/api/version?probe=$PROBE" 2>/dev/null | grep -q '"version"' &&
-    "${KUBECTL[@]}" logs -n ingress-nginx deploy/ingress-nginx-controller --since=2m 2>/dev/null | grep -q "probe=$PROBE"
+    "${KUBECTL[@]}" logs -n envoy-gateway-system deploy/gateway -c envoy --since=2m 2>/dev/null | grep -q "probe=$PROBE"
 }
-webui_soon() { local _; for _ in $(seq 1 15); do webui && return 0; sleep 1; done; return 1; }   # nginx needs a moment for the ingress
+webui_soon() { local _; for _ in $(seq 1 15); do webui && return 0; sleep 1; done; return 1; }   # the access log comes a moment later
 sudo pkill -f "^$(printf '%s' "${KUBECTL[*]} ${FORWARD[*]}" | sed 's/[][\.*^$+?(){}|]/\\&/g')\$" 2>/dev/null
 sleep 2
 FORWARD_PID=""
 end_forward() { sudo kill "$FORWARD_PID" 2>/dev/null; }   # it belongs to root, a plain kill is refused
 if answers; then   # Docker Desktop publishes LoadBalancer services on this Mac by itself
-  [ "$("${KUBECTL[@]}" get svc ingress-nginx-controller -n ingress-nginx -o jsonpath='{.spec.type}')" = LoadBalancer ] ||
+  [ "$("${KUBECTL[@]}" get svc gateway -n envoy-gateway-system -o jsonpath='{.spec.type}')" = LoadBalancer ] ||
     stop "Port 80 is already in use, e.g. by chat-local of another checkout"
   webui_soon || stop "Port 80 is in use, but not by the Open WebUI of this cluster"
 else
@@ -47,7 +45,7 @@ else
     sleep 1
   done
   answers || { end_forward; stop "The port-forward on port 80 does not answer"; }
-  webui_soon || { end_forward; stop "Open WebUI cannot be reached through the ingress"; }
+  webui_soon || { end_forward; stop "Open WebUI cannot be reached through the gateway"; }
 fi
 
 echo "✅ Done!"

@@ -31,7 +31,7 @@ printf '%s\\n' "$(basename "$0")$(printf ' %s' "$@") [KUBECONFIG=$KUBECONFIG]" >
 """
 STUBS = {
     "kubectl": 'case "$*" in *readyReplicas*) echo 1;; *sync.revision*) echo "$(git -C "$CHECKOUT" rev-parse HEAD) Synced Healthy";;'
-               ' *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *spec.type*) echo "$INGRESS_TYPE";;'
+               ' *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *spec.type*) echo "$GATEWAY_TYPE";;'
                ' *port-forward*) [ "$FORWARD_STUB" = dies ] && exit 1; touch "$CALLS.port80"; [ "$FORWARD_STUB" = stays ] && exec /bin/sleep 5; exec /bin/sleep 1;;'
                ' *" logs "*) [ -n "$OTHER_CLUSTER" ] || grep -o "probe=[^ ]*" "$CALLS";; "$FAIL") exit 1;; esac',
     "curl": 'case "$*" in *api.github.com*) echo \'{"tag_name": "v9.9.9"}\';;'
@@ -72,7 +72,7 @@ class TestClusterOfTheCheckout(unittest.TestCase):
 
     def script(self, name, cwd=None, **extra):
         env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "CALLS": str(self.calls), "CHECKOUT": str(self.repo),
-               "KUBECONFIG": "/user/config", "HOME": str(self.root), "FAIL": "-", "FORWARD_STUB": "", "INGRESS_TYPE": "NodePort", "PORT_80": "webui",
+               "KUBECONFIG": "/user/config", "HOME": str(self.root), "FAIL": "-", "FORWARD_STUB": "", "GATEWAY_TYPE": "NodePort", "PORT_80": "webui",
                "OTHER_CLUSTER": "", **extra}
         p = subprocess.run(["bash", str(self.repo / "scripts" / name)], env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
         return p, self.calls.read_text().splitlines()
@@ -128,7 +128,7 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.assertTrue([c for c in calls if c.startswith("sudo env KUBECONFIG=/user/config kubectl")])
 
     def test_chat_local_stops_at_the_first_failure(self):
-        for step, never in (("*scale*", " wait "), ("*wait*", " apply "), ("*apply*", "port-forward")):
+        for step, never in (("*scale*", " wait "), ("*wait*", "port-forward")):
             with self.subTest(step):
                 self.calls.write_text("")
                 body = STUBS["kubectl"].replace('"$FAIL")', f"{step})")
@@ -145,7 +145,7 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.assertTrue([c for c in calls if c.startswith("sudo kill -0 ")])      # it runs as root, a plain kill says "dead"
 
     def test_chat_local_ends_its_forward_as_root(self):
-        p, calls = self.script("start.sh", INGRESS_TYPE="NodePort", PORT_80="something else")
+        p, calls = self.script("start.sh", GATEWAY_TYPE="NodePort", PORT_80="something else")
         self.assertNotEqual(p.returncode, 0)
         self.assertEqual(len([c for c in calls if re.match(r"sudo kill \d", c)]), 1)
 
@@ -156,14 +156,14 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.assertIn("Port 80", p.stderr)
         self.assertEqual([c for c in calls if c.startswith("kubectl ") and "port-forward" in c], [])
         pattern = next(c for c in calls if c.startswith("sudo pkill")).split(" -f ")[1].split(" [KUBECONFIG")[0]
-        mine = "kubectl --kubeconfig /cluster/kubeconfig --context kind-x port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx"
+        mine = "kubectl --kubeconfig /cluster/kubeconfig --context kind-x port-forward svc/gateway 80:80 -n envoy-gateway-system"
         self.assertRegex(mine, pattern)
         self.assertNotRegex(mine.replace("kind-x", "docker-desktop"), pattern)
         self.assertNotRegex(mine.replace("80:80", "8080:80"), pattern)
 
     def test_chat_local_where_docker_desktop_publishes_port_80(self):
         Path(f"{self.calls}.port80").touch()
-        p, calls = self.script("start.sh", INGRESS_TYPE="LoadBalancer")
+        p, calls = self.script("start.sh", GATEWAY_TYPE="LoadBalancer")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("http://chat.local", p.stdout)
         self.assertEqual([c for c in calls if c.startswith("kubectl ") and "port-forward" in c], [])
@@ -172,16 +172,16 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         for kind in ("LoadBalancer", "NodePort"):                  # NodePort: our own forward, but Open WebUI does not answer
             with self.subTest(kind):
                 (Path(f"{self.calls}.port80").touch if kind == "LoadBalancer" else Path(f"{self.calls}.port80").unlink)()
-                p, _ = self.script("start.sh", INGRESS_TYPE=kind, PORT_80="something else")
+                p, _ = self.script("start.sh", GATEWAY_TYPE=kind, PORT_80="something else")
                 self.assertNotEqual(p.returncode, 0)
                 self.assertNotIn("Done", p.stdout)
 
     def test_chat_local_answered_by_the_open_webui_of_another_cluster(self):
-        """Same version, same answer; only the access log of the own ingress controller tells them apart."""
+        """Same version, same answer; only the access log of the own gateway tells them apart."""
         for kind in ("LoadBalancer", "NodePort"):
             with self.subTest(kind):
                 (Path(f"{self.calls}.port80").touch if kind == "LoadBalancer" else Path(f"{self.calls}.port80").unlink)()
-                p, _ = self.script("start.sh", INGRESS_TYPE=kind, OTHER_CLUSTER="yes")
+                p, _ = self.script("start.sh", GATEWAY_TYPE=kind, OTHER_CLUSTER="yes")
                 self.assertNotEqual(p.returncode, 0)
                 self.assertNotIn("Done", p.stdout)
 

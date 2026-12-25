@@ -15,7 +15,8 @@ decides, not this list. `scripts/test_third_party.py` fails if an image, model, 
 | `docker.io/searxng/searxng` | web search | [AGPL-3.0](https://github.com/searxng/searxng/blob/master/LICENSE) |
 | `quay.io/argoproj/argocd` | deployment from Git | [Apache-2.0](https://github.com/argoproj/argo-cd/blob/master/LICENSE) |
 | `viaductoss/ksops` | decrypts secrets for ArgoCD | [Apache-2.0](https://github.com/viaduct-ai/kustomize-sops/blob/master/LICENSE) |
-| `ingress-nginx` | ingress | [Apache-2.0](https://github.com/kubernetes/ingress-nginx/blob/main/LICENSE) |
+| `envoy-gateway` | gateway for chat.local and argocd.local, with the CRDs of the [Gateway API](https://github.com/kubernetes-sigs/gateway-api/blob/main/LICENSE) (Apache-2.0) | [Apache-2.0](https://github.com/envoyproxy/gateway/blob/main/LICENSE) |
+| `docker.io/envoyproxy/envoy` | the proxy it starts | [Apache-2.0](https://github.com/envoyproxy/envoy/blob/main/LICENSE) |
 
 ## Models
 

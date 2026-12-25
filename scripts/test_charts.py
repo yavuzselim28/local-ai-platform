@@ -43,6 +43,24 @@ class TestOpenWebuiChart(unittest.TestCase):
         with self.assertRaises(AssertionError):
             render("argocd/apps")
 
+    def test_service_type_reaches_open_webui_and_the_gateway(self):
+        repo = ("--set", "repoURL=https://example.org/repo.git")
+        self.assertNotIn("serviceType", render("argocd/apps", *repo))
+        apps = render("argocd/apps", *repo, "--set", "webuiService=NodePort")
+        self.assertEqual(re.findall(r"name: (\S*serviceType)\n\s+value: NodePort", apps), ["serviceType", "openWebui.serviceType"])
+        self.assertRegex(render("charts/gateway", "--set", "serviceType=NodePort"), r"envoyService:\n\s+name: gateway.*\n\s+type: NodePort")
+
+    def test_routes_contain_the_defaults(self):
+        """Without them ArgoCD never reports the application as in sync."""
+        routes = [d for d in render("charts/gateway").split("\n---\n") if re.search(r"^kind: (HTTP|TLS)Route$", d, re.M)]
+        self.assertEqual(len(routes), 3)
+        for d in routes:
+            for line in re.findall(r"parentRefs: (.*)", d):
+                self.assertIn("group: gateway.networking.k8s.io, kind: Gateway", line)
+            for line in re.findall(r"backendRefs: (.*)", d):
+                self.assertRegex(line, r'group: "", kind: Service, .*weight: 1')
+            self.assertEqual("matches:" in d, "kind: HTTPRoute" in d)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
