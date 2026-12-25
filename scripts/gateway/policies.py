@@ -21,8 +21,8 @@ import datetime
 import re
 from dataclasses import dataclass
 
-from .config import TARGETS
-from .routing import IMAGE_PART_TYPES
+from .config import NO_THINKING_MODELS, TARGETS
+from .routing import IMAGE_PART_TYPES, text_of
 
 LANG_HINT = "Antworte immer in der Sprache der letzten Nachricht des Nutzers (Code-Kommentare ebenso)."
 TOOL_KEYS = ("tools", "tool_choice", "parallel_tool_calls")
@@ -121,6 +121,24 @@ def needs_care(question: str) -> bool:
     thinking) or questions with at least two numbers (arithmetic/trick questions) be answered directly. If the rule
     is wrong it only costs time (thorough path), never quality."""
     return bool(CURRENT_WORDS.search(question)) or len(NUMBER.findall(question)) >= 2
+
+
+@dataclass
+class Thinking:
+    allowed: bool           # may the model think at all?
+    careful: bool           # question that must not be answered without thinking (needs_care)
+    fast_safety: bool       # qwen-fast thinks after all, because of `careful`
+
+
+def thinking_for(requested: str, how: str, messages: list[dict]) -> Thinking:
+    last_user_i = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
+    # If tool results already follow the question (web search), the model has fresh data → no safety net
+    fresh_data = any(m.get("role") == "tool" for m in messages[last_user_i + 1:])
+    careful = last_user_i >= 0 and not fresh_data and needs_care(text_of(messages[last_user_i].get("content")))
+    # qwen-fast never thinks — except for questions about the current state ("lebt … noch?"): answered from
+    # memory without thinking they were out of date (2026-12-23). The thinking path searches first.
+    fast_safety = requested in NO_THINKING_MODELS and how != "aufgabe" and careful
+    return Thinking(how != "aufgabe" and (requested not in NO_THINKING_MODELS or fast_safety), careful, fast_safety)
 
 
 def triage_request(body: dict) -> dict:

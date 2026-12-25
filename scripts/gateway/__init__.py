@@ -13,5 +13,8 @@ Modules:
   ocr       — text recognition for Open WebUI (scanned PDFs, images) via the vision model
   priority  — chats take priority over background tasks
   watchdog  — restart a hung Daily server
-  server    — HTTP gateway server (orchestration only)
+  stream    — pass a model's answer on to the client, with loop guard and thinking budget
+  forward   — one request to a model: triage, hung Daily, errors in the middle of an answer
+  app       — the parts of a running gateway, put together from the settings
+  server    — HTTP: check a request, let the parts above work on it, start and stop
 """

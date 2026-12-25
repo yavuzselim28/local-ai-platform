@@ -86,7 +86,10 @@ local-ai-platform/          # cloned to ~/mac-setup
 │   │   ├── stats.py         #   JSONL request statistics with rotation
 │   │   ├── upstream.py      #   model server health checks
 │   │   ├── memory.py        #   memory via MemPalace: recall before, file after each answer
-│   │   └── server.py        #   HTTP gateway server (orchestration only)
+│   │   ├── stream.py        #   pass an answer on: loop guard, thinking budget, time to first token
+│   │   ├── forward.py       #   one request to a model: triage, hung Daily, errors in the middle of an answer
+│   │   ├── app.py           #   the parts of a running gateway, put together from the settings
+│   │   └── server.py        #   HTTP: check a request, let the parts above work on it
 │   ├── ai_gateway.py        # Entry point for the gateway
 │   ├── free_ports.py        # stops a previous model server before a start, never another program on the port
 │   ├── cluster.sh           # sourced by the scripts: kubectl for the cluster of this checkout

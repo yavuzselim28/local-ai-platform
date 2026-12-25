@@ -195,13 +195,13 @@ class TestVision(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
 
     def test_build_app_wires_coder_and_vision(self):
-        from gateway import server
+        from gateway.app import build_app
         with tempfile.TemporaryDirectory() as d:
             saved = config.STATS_FILE
             config.STATS_FILE = os.path.join(d, "stats.jsonl")
             os.environ["QWEN_MEMORY"] = "0"
             try:
-                app = server.build_app()
+                app = build_app()
             finally:
                 config.STATS_FILE = saved
                 os.environ.pop("QWEN_MEMORY")

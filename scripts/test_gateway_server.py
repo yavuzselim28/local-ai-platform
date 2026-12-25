@@ -30,21 +30,21 @@ class TestFirstToken(unittest.TestCase):
         self.assertIsNone(first_token_kind("data: [DONE]"))
 
     def test_relay_records_thinking_then_answer(self):
-        import io, time, types
-        from gateway.server import Handler
+        import io
+        from gateway.stream import relay_stream
         t0 = time.time()
         class Slow:                          # model stream: role → (0.1 s) thinking → (0.1 s) answer
             def __iter__(self_):
                 yield self.sse({"role": "assistant"}); yield b"\n"
                 time.sleep(0.1); yield self.sse({"reasoning": "Überlege"}); yield b"\n"
                 time.sleep(0.1); yield self.sse({"content": "51"}); yield b"\n"
-        fake = types.SimpleNamespace(wfile=io.BytesIO())
+        out = io.BytesIO()
         timing = {"ttft_s": None, "answer_s": None}
-        content, loop = Handler._relay_stream(fake, Slow(), "daily", "m", timing, t0)
+        content, loop = relay_stream(out, Slow(), "daily", "m", timing, t0)
         self.assertEqual(content, "51")
         self.assertGreaterEqual(timing["ttft_s"], 0.09)
         self.assertGreaterEqual(timing["answer_s"] - timing["ttft_s"], 0.09)
-        self.assertIn(b"51", fake.wfile.getvalue())    # stream is passed through unchanged
+        self.assertIn(b"51", out.getvalue())    # stream is passed through unchanged
 
 
 # ── Chats take priority over background tasks ──────────────────
@@ -124,7 +124,7 @@ class TestThinkBudget(unittest.TestCase):
     def test_second_request_fails_after_the_budget(self):
         """HTTP 500 after the thinking was cut: the open stream ends readably, nothing counts as a good answer."""
         self.fake.fail_direct = (500, b'{"error": "out of memory"}')
-        with self.assertLogs("gateway.server", "ERROR"):
+        with self.assertLogs("gateway", "ERROR"):
             text, took, row = self.chat("qwen-auto")
         self.assertIn("Gedanke 0", text)
         self.assertIn("HTTP 500", text)                          # visible for the user, as a normal message …
@@ -141,7 +141,7 @@ class TestThinkBudget(unittest.TestCase):
             remember = staticmethod(lambda *a: saved.append(a) or True)
         self.gateway.app.memory = Memory()
         self.fake.fail_direct = (500, b"{}")
-        with self.assertLogs("gateway.server", "ERROR"):
+        with self.assertLogs("gateway", "ERROR"):
             self.chat("qwen-auto", memory="on")
         self.assertEqual(saved, [])
         self.fake.fail_direct = None
@@ -166,7 +166,7 @@ class TestThinkBudget(unittest.TestCase):
         app.coder = CoderManager(start_process=broken, is_up=lambda: False, idle_seconds=60, label="Coder")
         app.vision = CoderManager(start_process=broken, is_up=lambda: False, idle_seconds=60, label="Vision")
         dead = {n: dataclasses.replace(config.TARGETS[n], port=1) for n in ("coder", "vision")}   # nothing listens there
-        with mock.patch.dict(config.TARGETS, dead), self.assertLogs("gateway.server", "ERROR"):
+        with mock.patch.dict(config.TARGETS, dead), self.assertLogs("gateway", "ERROR"):
             text, took, row = self.chat("qwen-coder")
             self.assertEqual((row["target"], app.coder._active), ("daily", 0))
             with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -180,7 +180,7 @@ class TestThinkBudget(unittest.TestCase):
         app.coder = CoderManager(start_process=lambda: self.fail("already up"), is_up=lambda: True, idle_seconds=60, rival_wait=0.1)
         app.coder._stopping = True
         with mock.patch.dict(config.TARGETS, {"coder": dataclasses.replace(config.CODER, port=self.fake.port)}):
-            with self.assertLogs("gateway.server", "WARNING"):
+            with self.assertLogs("gateway", "WARNING"):
                 self.assertEqual(self.chat("qwen-coder")[2]["target"], "daily")
 
     def test_fallback_to_coder_holds_the_coder(self):
@@ -188,7 +188,7 @@ class TestThinkBudget(unittest.TestCase):
         app = self.gateway.app
         app.coder = CoderManager(start_process=lambda: self.fail("already up"), is_up=lambda: True, idle_seconds=60)
         ports = {"daily": dataclasses.replace(config.DAILY, port=1), "coder": dataclasses.replace(config.CODER, port=self.fake.port)}
-        with mock.patch.dict(config.TARGETS, ports), self.assertLogs("gateway.server", "WARNING"):
+        with mock.patch.dict(config.TARGETS, ports), self.assertLogs("gateway", "WARNING"):
             seen, done = [], threading.Event()
 
             def watch():
