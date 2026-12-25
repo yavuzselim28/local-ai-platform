@@ -257,6 +257,19 @@ unless search results are already in the conversation. Measured: easy questions 
 - *Loop guard* — stops answers that repeat themselves.
 
 The coder only gets research tools (web search, fetch URL, uploaded files) out of Open WebUI's ~39 built-in tools.
+
+Run `ai dashboard` to open Agent Arcade at http://127.0.0.1:8787 and watch local agent activity and model availability.
+The dashboard shows interactive Claude Code status for this account, plus open Codex session files.
+Recent Codex activity means a file changed in the last 30 seconds. Only the file metadata is checked.
+Tool labels are sampled from running child processes. Short commands can be missed.
+The Qwen robot shows current gateway activity and labels the last ten seconds of completed phases separately.
+Restart the gateway after upgrading to enable live labels. Older gateways only provide logs and review signals.
+During the daily run it shows the current step, for every checkout on this Mac. Runs started with a relative path are not seen.
+Activity history stays in the browser tab and resets on reload.
+Use `ai dashboard --no-open` to skip opening the browser. Ctrl-C in the terminal that started the server stops it.
+
+![Agent Arcade](docs/images/arcade-preview.png)
+
 Statistics per request (routing, time to first token, thinking, triage decisions): `ai stats`. Whether the models still answer as well
 and as fast after an update: `ai eval` (see [ops/README.md](ops/README.md#do-the-models-still-answer-as-well)).
 

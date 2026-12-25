@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Arcade · Local AI</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--mint:#68ffce;--dim:#a1acca;--line:#263355;--sky:#75dffe;--gold:#ffda79}
+body{margin:0;background:radial-gradient(ellipse at 30% 0%,#151d41,transparent 58%),#080b17;color:#edf2ff;font:14px ui-monospace,Menlo,monospace}
+main{width:min(1360px,95%);margin:0 auto;padding:32px 0}
+header,.row,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row{justify-content:space-between}
+h1,h2,p{margin:0}
+h1{font:900 clamp(24px,3vw,39px) system-ui;letter-spacing:-1.6px}
+h1 span{color:var(--mint)}
+small,.cap{font-size:11px;letter-spacing:1.6px;font-weight:bold;text-transform:uppercase;color:var(--dim)}
+button{cursor:pointer;background:#17213a;color:inherit;font:inherit;border:1px solid #354366;border-radius:8px;padding:9px 13px}
+button:hover,button:focus-visible{border-color:white}
+#clock{color:var(--dim);font-size:16px;letter-spacing:2px}
+#notice{color:var(--gold);line-height:1.6;margin:18px 0 12px;font-size:13px;min-height:22px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 325px;gap:16px}
+.panel,aside{background:#0d1327;border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.panel{padding:18px}
+#board{display:block;width:100%;margin:16px 0;background:#070c1e;border-radius:12px;border:1px solid #263968}
+#board text{font-weight:bold;letter-spacing:1px}
+.slot{cursor:pointer;outline:none}
+.slot:hover .frame,.slot:focus-visible .frame,.slot.selected .frame{stroke:var(--c);fill:var(--c);fill-opacity:.09}
+.slot.running .bot{filter:drop-shadow(0 0 5px var(--c))}
+.legend{color:var(--dim);font-size:12px;justify-content:center;gap:20px}
+.runningText{color:var(--mint)}
+#models{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:16px}
+.model{background:#101a31;border:1px solid var(--line);border-radius:10px;padding:14px}
+.model b{display:block;margin:7px 0 0;font-size:13px}
+aside section{padding:18px;border-bottom:1px solid var(--line)}
+aside section:last-child{border:0}
+#portrait{width:53px;height:53px;display:grid;place-items:center;border-radius:12px;background:#070d21}
+#focus{display:flex;align-items:center;gap:13px;margin:17px 0 12px}
+h2{font:700 22px system-ui}
+p{font:14px/1.5 system-ui;color:#bdc8e3}
+#sessionInfo{margin-top:8px;color:var(--sky)}
+#source{font-size:11px;margin-top:12px;color:var(--dim)}
+#active button{width:100%;display:flex;justify-content:space-between;margin-top:8px;font-size:13px}
+#active p,#feed p{margin-top:12px}
+.log{display:grid;grid-template-columns:72px 1fr auto;font-size:12px;gap:6px;padding-top:14px}
+.log time,footer{color:var(--dim)}
+footer{margin-top:15px;line-height:1.7;font-size:12px}
+@media(max-width:980px){.layout{grid-template-columns:1fr}aside{display:grid;grid-template-columns:1fr 1fr}aside section:first-child{grid-row:span 2}}
+@media(max-width:620px){main{padding-top:16px}.panel{padding:9px}aside{display:block}#models{grid-template-columns:1fr 1fr}.legend{gap:9px}.scroll{overflow:auto}#board{min-width:645px}button{padding:8px}}
+</style>
+<main>
+<header>
+<div><small>Local AI Platform &nbsp; / &nbsp; macOS</small><h1>Agent <span>Arcade</span></h1></div>
+<time id="clock"></time>
+</header>
+<div id="notice" role="status"></div>
+<div class="layout">
+<div>
+<div class="panel">
+<div class="row"><span class="cap">01 &nbsp; <span data-t>Mission plan</span></span><strong id="count" class="runningText"></strong></div>
+<div class="scroll"><svg id="board" viewBox="0 0 900 502" aria-label="Agents"></svg></div>
+<div class="legend"><span class="runningText">◆ <span data-t>Active</span></span><span>◇ <span data-t>No signal</span></span><span data-t>Click a figure for details</span></div>
+</div>
+<div id="models"></div>
+<div class="panel" style="margin-top:16px"><span class="cap" data-t>Activity since this page was opened</span><div id="history"></div></div>
+</div>
+<aside>
+<section><span class="cap">02 &nbsp; <span data-t>Agent in focus</span></span>
+<div id="focus"><div id="portrait"></div><div><h2 id="name"></h2><strong id="status"></strong></div></div>
+<p id="info"></p><p id="sessionInfo"></p><div id="source"></div></section>
+<section><span class="cap">03 &nbsp; <span data-t>Activity</span></span><div id="active"></div></section>
+<section><span class="cap">04 &nbsp; <span data-t>Latest gateway requests</span></span><div id="feed"></div></section>
+</aside>
+</div>
+<footer><span data-t>Display only. Models show whether they can be reached, not how busy they are.</span>
+<br><span data-t>Claude reports its status itself. For Codex, recent means written to in the last 30 seconds.</span></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const texts={};     // filled in by the server
+const T=(s,v={})=>(texts[s]||s).replace(/\{(\w+)\}/g,(m,k)=>v[k]??m);
+document.querySelectorAll('[data-t]').forEach(e=>e.textContent=T(e.textContent));
+const agents=[
+ ['codex','Codex','#6fffd1',T('Reviews the code in ai quality.')],
+ ['claude','Claude','#ff997e',T('Reviews the code as the second reviewer.')],
+ ['qwen','Qwen','#bf9cff',T('Answers local requests through the gateway.')],
+ ['offline','Tests','#ffdc7f',T('Runs the offline tests in ai quality.')],
+ ['eval','Evaluator','#70dfff',T('Measures answer quality and speed with fixed tasks.')],
+ ['health','Health','#70dfff',T('Checks the state of the platform.')],
+ ['patch','Patch','#ffdc7f',T('Runs updates, backups, checks and the final report.')],
+ ['recovery','Recovery','#6fffd1',T('Tries out the restore on copies of the backups.')],
+ ['scan','Scan','#ff89bc',T('Checks installed programs and container images with Grype.')],
+ ['rotate','Rotate','#bf9cff',T('Changes the gateway key.')]
+];
+const models={daily:'Daily',coder:'Coder',vision:'Vision',memory:'Memory'};
+const names={...models,ocr:'OCR'};
+const steps={release:T('Release'),brew:'Homebrew',docker:'Docker',webui:'Open WebUI',kubernetes:'Kubernetes',mlx:'mlx-lm',mempalace:'MemPalace'};
+const demo=location.protocol==='file:',epoch=Date.now();
+const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+let selected='codex',state={},now=0,last=0,frame;
+function bot(i,c){
+ const face=['M-10 -4h6v7h-6zM4 -4h6v7H4z','M-11 -3h8v4h-8zM3 -3h8v4H3z','M-9 -5h4v4h-4zM-5 -1h4v4h-4zM3 -4h6v7H3z'][i%3];
+ return `<g fill="${c}" shape-rendering="crispEdges">
+ <path d="M-17 -10h5v-5h10v-6h4v6h10v5h5v17h-5v5h-24v-5h-5zM-12 14h8v5h-8zM4 14h8v5H4z"/>
+ <path d="M-13 -7h26v13h-26z" fill="#060c21"/><path d="${face}" fill="#f3ffff"/>
+ <path d="${i%2?'M-22 -8h4V4h-4zM18 -8h4V4h-4z':'M-20 -19h5v9h-5zM15 -19h5v9h-5z'}"/>
+ <path d="M-4 -24h8v5h-8z" fill="#fff"/></g>`;
+}
+const tracks=[];
+let scene='<defs><pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".9" fill="#1e2d54"/></pattern></defs><rect width="900" height="502" fill="url(#grid)"/>';
+for(let row=0;row<2;row++){
+ const y=246*row;
+ scene+=`<g transform="translate(0 ${y})"><text x="26" y="34" fill="#96a9dc" font-size="15">${row?'B / OPERATIONS':'A / AI LAB'}</text>
+ <path d="M205 28H843l20 20v156l-20 20H56l-20-20V57" fill="none" stroke="#304fa3" stroke-width="4" stroke-linejoin="round"/>
+ <path d="M218 28H841l22 21v156l-20 19H57l-21-19V58" fill="none" stroke="#a9c7ff" stroke-width="4" stroke-dasharray="3 15"/>
+ <path d="M26 50h20v12H26zM210 23h10v10h-10z" fill="#69e1ff"/></g>`;
+}
+agents.forEach(([id,label,c],i)=>{
+ const x=120+(i%5)*165,y=133+Math.floor(i/5)*246;
+ scene+=`<g transform="translate(${x} ${y})" class="slot" id="slot${i}" style="--c:${c}" role="button" aria-label="${label}" tabindex="0">
+ <rect class="frame" x="-76" y="-81" width="152" height="162" rx="14" fill="#0b132c" stroke="#233769" stroke-width="2"/>
+ <path id="route${i}" d="M0 -58H44Q56 -58 56 -46V-5Q56 7 44 7H-44Q-56 7 -56 -5V-46Q-56 -58 -44 -58Z" stroke="#405997" stroke-width="4" stroke-dasharray="3 10" fill="none"/>
+ <path d="M-30 -38h60v24h-60z" fill="#101d40" stroke="#2d4d9c" stroke-width="3"/>
+ <g class="bot" transform="translate(0 -26)">${bot(i,c)}</g>
+ <text text-anchor="middle" y="43" font-size="19" fill="${c}">${label}</text>
+ <text id="line${i}" y="66" text-anchor="middle" font-size="13"></text></g>`;
+});
+$('board').innerHTML=scene;
+agents.forEach(([id],i)=>{
+ const slot=$('slot'+i),path=$('route'+i);
+ tracks.push({path,len:path.getTotalLength(),node:slot.querySelector('.bot')});
+ slot.onclick=()=>choose(id);
+ slot.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();choose(id)}};
+});
+function choose(id){selected=id;focusAgent()}
+const tasks={
+ daily:['Daily',T('Daily request')],chat:['Chat',T('Answers a chat request')],coder:['Coding',T('Works on a coding request')],
+ vision:[T('Image'),T('Looks at an image')],ocr:['OCR',T('Reads scanned pages')],
+ memory:['Memory',T('Looks up memories')],background:['WebUI',T('Works on a background task')],
+ review:['Review',T('Reviews code')],eval:['Evaluation',T('Works on a test task')],
+ scout:['Scout',T('Assesses release notes')],report:[T('Report'),T('Writes an operations report')]
+};
+let sessions={},reviews={},previousSignals={},activity=null,qwen=[],finished=[];
+function qwenText(){
+ const current=qwen.map(k=>tasks[k][1]+(activity?.active[k]>1?' ×'+activity.active[k]:''));
+ if(finished.length)current.push(T('Recently')+': '+finished.map(k=>tasks[k][0]).join(', '));
+ return current.join(' · ');
+}
+function timeline(){
+ for(const [id,title] of [['claude','Claude'],['codex','Codex'],['qwen','Qwen']]){
+  const current=id==='qwen'?(activity||qwen.length||finished.length):sessions[id],before=previousSignals[id];
+  if(!current){delete previousSignals[id];continue}
+  const text=sessionText(id);
+  if(before!==text&&(text||before)){
+   const row=document.createElement('p');
+   row.textContent=clock(Date.now())+' · '+title+' · '+(text||(id==='qwen'?T('No request running'):T('No session found')));
+   $('history').prepend(row);
+   if($('history').children.length>5)$('history').lastChild.remove();
+  }
+  previousSignals[id]=text;
+ }
+}
+function sessionText(id){
+ if(id==='qwen')return qwenText();
+ const s=sessions[id];
+ if(!s?.count)return '';
+ const parts=[s.count===1?T('1 session'):T('{n} sessions',{n:s.count})];
+ if(s.busy)parts.push(T('{n} busy',{n:s.busy}));
+ if(s.idle)parts.push(T('{n} idle',{n:s.idle}));
+ if(s.waiting)parts.push(T('{n} waiting',{n:s.waiting}));
+ if(s.recent)parts.push(T('{n} recently active',{n:s.recent}));
+ if(s.tools?.length)parts.push(T('Tools')+': '+s.tools.join(', '));
+ return parts.join(' · ');
+}
+function detail(id){
+ if(id==='qwen'){
+  if(qwen.length)return tasks[qwen[0]][0]+(qwen.length>1?' +'+(qwen.length-1):'');
+  if(finished.length)return T('Recently');
+  if(activity)return T('Resting');
+ }
+ const s=sessions[id];
+ if(!(id in reviews)&&s?.count){
+  if(s.busy)return T('Working');
+  if(s.recent)return T('Recently');
+  if(s.waiting)return T('Waiting');
+  if(s.idle===s.count)return T('Idle');
+  return T('Open');
+ }
+ const v=state[id];
+ return v===undefined?T('No signal'):v==='dry'?T('Dry run'):steps[v]?steps[v]:v?T('Part {n}',{n:v}):T('Active');
+}
+function focusAgent(){
+ const i=agents.findIndex(a=>a[0]===selected),[id,label,c,desc]=agents[i];
+ agents.forEach(([k],j)=>$('slot'+j).classList.toggle('selected',k===id));
+ $('portrait').innerHTML=`<svg width="48" height="48" viewBox="-26 -26 52 52">${bot(i,c)}</svg>`;
+ $('name').textContent=label;
+ $('status').textContent=detail(id);$('status').style.color=c;
+ const session=sessionText(id);
+ $('sessionInfo').textContent=session;
+ $('info').textContent=session&&!(id in reviews)
+  ? id==='claude'?T('Claude Code: interactive sessions on this Mac.')
+    :T('Codex: open session files. Writing to them does not say which task it is.')
+  :desc;
+ if(id==='qwen'){
+  $('info').textContent=qwen.length?T('Working locally'):activity?T('Nothing in progress.'):T('No live signal. Check the version of the gateway and the connection.');
+  $('source').textContent=demo?T('Simulated data'):(activity?T('Gateway · live'):T('Gateway · statistics'))+(reviews.qwen!==undefined?' + ai quality':'');
+  return;
+ }
+ const sources=[];
+ if(session)sources.push(id==='claude'?'Claude Code':T('Codex · file time'));
+ if(id in reviews||(!session&&i<4))sources.push('ai quality');
+ if(i>=4)sources.push(T('local process'));
+ $('source').textContent=demo?T('Simulated data'):T('Source')+' · '+sources.join(' + ');
+}
+const clock=t=>new Date(t).toLocaleTimeString(document.documentElement.lang,{hour12:false});
+function render(data){
+ const before=Object.keys(state).join();
+ sessions=data.sessions||{};
+ reviews=data.review||{};
+ activity=data.activity||null;
+ qwen=Object.keys(activity?.active||{});
+ if('qwen' in reviews&&!qwen.includes('review'))qwen.push('review');
+ finished=(activity?.recent||[]).filter(k=>!qwen.includes(k));
+ if(!activity){
+  const mapping={daily:'daily',coder:'coder',vision:'vision'};
+  for(const [ts,id] of data.events||[]){
+   const age=Date.now()/1000-ts,k=mapping[id];
+   if(age>=0&&age<10&&k&&!finished.includes(k))finished.push(k);
+  }
+ }
+ timeline();
+ state={...data.jobs,...reviews};
+ if(qwen.length)state.qwen="";
+ if(sessions.claude?.busy)state.claude??='';
+ const active=agents.filter(([id])=>id in state);
+ if(!before && active.length)selected=active[0][0];
+ $('count').textContent=T('{n} of {all} active',{n:active.length,all:agents.length});
+ $('active').replaceChildren();
+ if(!active.length&&!sessions.codex?.count&&!sessions.claude?.count)$('active').innerHTML='<p>'+T('No active task found.')+'</p>';
+ agents.forEach(([id,label,c],i)=>{
+  const busy=id in state,slot=$('slot'+i),line=$('line'+i);
+  slot.classList.toggle('running',busy);
+  const session=sessions[id],seen=id==='qwen'?finished.length>0:session?.count>0,recent=id==='qwen'?seen:session?.recent>0;
+  tracks[i].node.style.opacity=busy||seen?1:.58;
+  line.setAttribute('fill',busy?'#68ffce':recent?'#ffda79':'#94a5ce');
+  line.textContent=busy?'◆ '+detail(id):seen?'◇ '+detail(id):id==='qwen'&&activity?'◇ '+T('Resting'):'◇ —';
+  if(busy||seen){
+   const b=document.createElement('button');b.style.color=c;
+   const tools=session?.tools||[];
+   b.textContent=label+(session?.count>1?' ×'+session.count:'')+' · '+detail(id)+(tools.length?' · '+tools[0]:'');
+   b.onclick=()=>choose(id);$('active').append(b);
+  }
+ });
+ focusAgent();
+ $('models').innerHTML=Object.entries(models).map(([id,label])=>{
+  const ok=data.models?.[id];
+  return `<div class="model"><small>${label}</small><b style="color:${ok?'var(--mint)':'var(--dim)'}">${ok?'● '+T('Reachable'):ok===false?'○ '+T('Not ready'):'– '+T('Unknown')}</b></div>`;
+ }).join('');
+ $('feed').innerHTML=(data.events||[]).map(([ts,id,sec,err])=>`<div class="log"><time>${clock(ts*1000)}</time><span>${names[id]}</span><span>${err?T('Error'):sec.toFixed(1)+' s'}</span></div>`).join('')||'<p>'+T('No recent entries.')+'</p>';
+}
+function animate(t){
+ const paused=reducedMotion.matches;
+ if(!paused)now+=Math.min(100,t-last);last=t;
+ tracks.forEach(({path,len,node},i)=>{
+  const running=agents[i][0] in state;
+  if(running&&!paused){
+   const {x,y}=path.getPointAtLength((now*.064+i*29)%len);
+   node.setAttribute('transform',`translate(${Math.round(x)} ${Math.round(y)})`);
+  }else node.setAttribute('transform','translate(0 -26)');
+ });
+ if(!paused)frame=requestAnimationFrame(animate);
+}
+reducedMotion.addEventListener('change',()=>{
+ cancelAnimationFrame(frame);
+ frame=requestAnimationFrame(animate);
+});
+async function tick(){
+ let data,msg;
+ if(demo){
+  const n=Math.floor((Date.now()-epoch)/5000);
+  data={activity:{active:[{eval:1},{report:1},{ocr:1},{review:1},{chat:1}][n%5],recent:[]},
+   sessions:{claude:{count:1,busy:n%2,idle:1-n%2,tools:n%2?['git']:[]},codex:{count:2,recent:1}},review:[{codex:'2/4'},{codex:'3/4'},{claude:'1/2'},{qwen:''},{offline:''}][n%5],
+   jobs:[{scan:'',eval:''},{scan:''},{recovery:''},{health:''},{patch:'dry'}][n%5],
+   models:{daily:true,coder:n%2===0,vision:n%2===1,memory:true},
+   events:[3,17,48,90,145,250].map((s,i)=>[epoch/1000+n*5-s,['daily','coder','ocr'][(n+i)%3],[2.5,8,11,4,6,13][i]])};
+  msg=T('DEMO with simulated data. For live data run ai dashboard.');
+ }else{
+  try{
+   const res=await fetch('/state',{signal:AbortSignal.timeout(5500)});
+   if(!res.ok)throw Error();
+   data=await res.json();
+   msg='LIVE · '+clock(Date.now())+(data.models?(data.activity?'':' · '+T('no live signal of Qwen')):' · '+T('gateway cannot be reached'))+(data.jobs?'':' · '+T('no process status'))+(data.sessions?.codex?'':' · '+T('no Codex status'));
+  }catch{data={};msg=T('Connection lost, no live data')}
+ }
+ $('notice').textContent=msg;
+ render(data);
+ setTimeout(tick,demo?5000:2500);
+}
+function updateClock(){ $('clock').textContent=clock(Date.now()) }
+updateClock();
+setInterval(updateClock,1000);
+$('notice').textContent=T('Loading …');
+render({});
+tick();
+frame=requestAnimationFrame(animate);
+</script>
+</html>

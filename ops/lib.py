@@ -164,6 +164,19 @@ def load_state(name: str) -> dict:
     return read_state(name) or {}
 
 
+@contextlib.contextmanager
+def step(name: str):
+    """What a run is busy with right now, for ai dashboard. Only a display: never a reason to stop."""
+    before = load_state("step")
+    with contextlib.suppress(OSError):
+        save_state("step", {"step": name})
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            save_state("step", before)
+
+
 def save_state(name: str, data: dict) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     path = STATE_DIR / f"{name}.json"

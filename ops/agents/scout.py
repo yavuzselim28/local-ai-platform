@@ -155,7 +155,7 @@ def ai_assessment(component: str, update: Update, notes: str, setup: str = "") -
                  "notes. Invent nothing.\n\nSetup:\n",
                  component=component, current=update.current, latest=update.latest, kind=update.kind) + (setup or "Local single-user Mac.") +
               "\n\nRelease Notes:\n" + notes)
-    resp = http_json(f"{GATEWAY}/v1/chat/completions", timeout=300, headers=gateway_headers(), data={
+    resp = http_json(f"{GATEWAY}/v1/chat/completions", timeout=300, headers={**gateway_headers(), "X-Qwen-Activity": "scout"}, data={
         "model": "qwen-daily", "max_tokens": 4000, "messages": [{"role": "user", "content": prompt}]})
     try:
         text = resp["choices"][0]["message"]["content"].split("</think>")[-1]

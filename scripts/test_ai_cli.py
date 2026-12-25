@@ -49,6 +49,10 @@ class TestRegistryMatchesTools(unittest.TestCase):
         self.assertEqual(reg_opts, real_opts, f"ai {cmd_name}: Optionen weichen ab")
         self.assertEqual(reg_subs, real_subs, f"ai {cmd_name}: Unterbefehle/Optionen weichen ab")
 
+    def test_dashboard(self):
+        import arcade
+        self.assert_same("dashboard", arcade.build_parser())
+
     def test_quality(self):
         from agents.quality import build_parser
         self.assert_same("quality", build_parser())
@@ -201,7 +205,8 @@ def marked_texts() -> list[str]:
                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
                 if node.args[0].value not in seen:
                     seen.append(node.args[0].value)
-    return seen
+    import arcade
+    return seen + [t for t in dict.fromkeys(arcade.page_texts(arcade.HTML.read_text())) if t not in seen]
 
 
 class TestI18n(unittest.TestCase):

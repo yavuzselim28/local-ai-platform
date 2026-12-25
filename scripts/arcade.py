@@ -1,0 +1,229 @@
+"""Read-only local dashboard. Run ai dashboard or open arcade.html for a simulation."""
+import argparse
+import contextlib
+import errno
+import http.client
+import json
+import os
+import re
+import sys
+import time
+import webbrowser
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from arcade_sessions import observe
+from gateway import config
+from gateway.stats import ACTIVITIES
+from i18n import catalog, lang, tr
+
+ROOT = Path(__file__).resolve().parents[1]
+QUALITY = Path.home() / "Library/Application Support/local-ai-platform/quality"
+MODELS = ("daily", "coder", "vision", "memory")
+OPS = {"health", "patch", "rotate", "scan", "recovery"}
+STEPS = {"release", "brew", "docker", "webui", "kubernetes", "mlx", "mempalace"}      # of a patch run, besides the agents
+AGENTS = {"health", "rotate", "scan", "recovery", "eval"}
+MARK = "X-Agent-Arcade"
+PORT = 8787
+HTML = Path(__file__).with_suffix(".html")
+
+
+def tail(path):
+    try:
+        with path.open("rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 32768))
+            return f.read().decode(errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def recent(lines):
+    events = []
+    for line in reversed(lines):
+        with contextlib.suppress(ValueError, TypeError, KeyError, AttributeError):
+            data = json.loads(line)
+            name = "ocr" if data.get("event") == "ocr" else data.get("target")
+            if data.get("event") not in ("ocr", "request") or name not in (*MODELS, "ocr"):
+                continue
+            ts, duration = float(data["ts"]), float(data["seconds"])
+            if 0 < ts < 1e11 and 0 <= duration < 86400:
+                events.append([ts, name, round(duration, 2), bool(data.get("error"))])
+                if len(events) == 6:
+                    break
+    return events
+
+
+def review(path):
+    # The progress log is shared across checkouts. Never return free-form log text.
+    with contextlib.suppress(OSError):
+        if 0 <= time.time() - path.stat().st_mtime < 1200:
+            for line in reversed(tail(path)):
+                if not re.match(r"^\d\d:\d\d:\d\d ", line):
+                    continue
+                m = re.match(r"^.{9}(Codex|Claude|Qwen|Offline-[Tt]ests) (?:reviews|prüft|running|laufen) .*…$", line)
+                if m:
+                    part = re.search(r"(?:part|Teil) (\d{1,5}) (?:of|von) (\d{1,5})", line)
+                    return {m[1].lower().split("-")[0]: "/".join(part.groups()) if part else ""}
+                break
+    return {}
+
+
+def python_args(lines):
+    """The arguments of every Python process: script first."""
+    for line in lines:
+        match = re.match(r"^\s*(?:\S*/)?[Pp]ython[\d.]*\s+(?:-[IBu] +)?(.+)$", line)
+        if match:
+            yield match[1].split()
+
+
+@lru_cache(maxsize=64)
+def checkout(script, entry):
+    """The checkout that this script is the entry point of: dev, prod or a worktree."""
+    root = Path(script[:-len(entry)]) if script.endswith("/" + entry) else None
+    return root if root and (root / "ops/agents/patch.py").is_file() else None
+
+
+def current_step(root):
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        name = json.loads((root / "ops/state/step.json").read_text()).get("step")
+        return name if name in STEPS | AGENTS else ""
+    return ""
+
+
+def jobs(lines):
+    # Match the Python interpreter and exact entry point. Never send process arguments to the browser.
+    active = {}
+    for args in python_args(lines):
+        if args[0].endswith("evaluation.py") and checkout(args[0], "ops/agents/evaluation.py") and "--last" not in args:
+            active["eval"] = ""
+        root = checkout(args[0], "ops/ops.py") if len(args) > 1 and args[1] in OPS else None
+        if not root:
+            continue
+        active[args[1]] = "dry" if "--dry-run" in args else ""
+        now = current_step(root) if args[1] == "patch" else ""
+        if now in AGENTS:
+            active.setdefault(now, "")
+        elif now and not active["patch"]:
+            active["patch"] = now
+    return active
+
+
+def reviewing(lines):
+    """Is a review at work? Its log alone does not say so: an aborted one leaves its last line there."""
+    return any(re.search(r"(^|/)ops/agents/quality\.py$", args[0])
+               and not {"--watch", "--status", "--risks", "--decide", "--accept", "--fixed"} & set(args) for args in python_args(lines))
+
+
+def health():
+    with contextlib.suppress(OSError, http.client.HTTPException, ValueError, AttributeError):
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", config.GATEWAY_PORT, timeout=1.5)) as conn:
+            conn.request("GET", "/health", headers={"X-Qwen-Dashboard": "1"})
+            response = conn.getresponse()
+            if response.status == 200:
+                data = json.loads(response.read(8192))
+                if isinstance(data, dict):
+                    return data
+    return None
+
+
+def activity(raw):
+    if not isinstance(raw, dict):
+        return None
+    active, finished = raw.get("active"), raw.get("recent")
+    if not isinstance(active, dict) or not isinstance(finished, list):
+        return None
+    return {"active": {k: v for k, v in active.items() if k in ACTIVITIES and type(v) is int and v > 0},
+            "recent": [k for k in finished if k in ACTIVITIES][:len(ACTIVITIES)]}
+
+
+def snapshot():
+    sessions, commands = observe()
+    status = health()
+    models = {k: status[k] for k in MODELS if isinstance(status.get(k), bool)} if status is not None else None
+    current = activity(status.get("activity")) if status else None
+    return {"sessions": sessions, "models": models, "activity": current,
+            "jobs": jobs(commands) if commands is not None else None,
+            "review": review(QUALITY / "progress.log") if commands is None or reviewing(commands) else {},
+            "events": recent(tail(Path(config.STATS_FILE)))}
+
+
+def page_texts(html):
+    """Every text of the page that is shown: data-t elements and T('…') in the script."""
+    return re.findall(r"data-t>([^<]+)<", html) + re.findall(r"\bT\('([^']+)'", html)
+
+
+def page():
+    html, code = HTML.read_text(), lang()
+    known = catalog(code)
+    texts = json.dumps({t: known[t] for t in page_texts(html) if t in known}, ensure_ascii=False).replace("<", "\\u003c")
+    return html.replace("const texts={}", f"const texts={texts}", 1).replace('<html lang="en">', f'<html lang="{code}">', 1).encode()
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 10        # a connection that says nothing must not stay
+
+    def do_GET(self):
+        if self.headers.get("Host") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
+            return self.send_error(403)
+        if self.path == "/":
+            kind, body = "text/html", page()
+        elif self.path == "/state":
+            kind, body = "application/json", json.dumps(snapshot()).encode()
+        else:
+            return self.send_error(404)
+        self.send_response(200)
+        self.send_header("Content-Type", kind + "; charset=utf-8")
+        self.send_header(MARK, "1")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                         "connect-src 'self'; frame-ancestors 'none'")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="ai dashboard", allow_abbrev=False)
+    parser.add_argument("--no-open", action="store_true", help=tr("skip opening the browser"))
+    return parser
+
+
+def already_running():
+    with contextlib.suppress(OSError, http.client.HTTPException):
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)) as conn:
+            conn.request("GET", "/")
+            response = conn.getresponse()
+            return response.status == 200 and response.getheader(MARK) == "1"
+    return False
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    url = f"http://127.0.0.1:{PORT}"
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        if not already_running():
+            print(tr("Port {port} is already in use", port=PORT), file=sys.stderr)
+            return 1
+        server = None
+    with server or contextlib.nullcontext():
+        message = tr("Ctrl-C stops the dashboard server") if server else tr("Dashboard already running")
+        print(f"{url} · {message}", flush=True)
+        if not args.no_open:
+            with contextlib.suppress(OSError, webbrowser.Error):
+                webbrowser.open(url)
+        if server:
+            with contextlib.suppress(KeyboardInterrupt):
+                server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

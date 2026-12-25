@@ -8,7 +8,7 @@ from pathlib import Path
 from agents import evaluation
 from agents.patch_base import Component, StackLeft, ai_stack, pipx_install
 from i18n import tr
-from lib import FAIL, INFO, OK, REPO_DIR, WARN, docker_desktop_update, http_status, log_change, run, version_kind
+from lib import FAIL, INFO, OK, REPO_DIR, WARN, docker_desktop_update, http_status, log_change, run, step, version_kind
 
 PIPX_PY = Path.home() / ".local/pipx/venvs/mlx-lm/bin/python"
 
@@ -119,7 +119,8 @@ class MlxLm(Component):
             with ai_stack("ai-qwen-eval.log") as up:
                 if not up:
                     raise evaluation.NotReady(tr("the stack did not start (log: {log})", log="ops/state/ai-qwen-eval.log"))
-                result = evaluation.evaluate()
+                with step("eval"):
+                    result = evaluation.evaluate()
             evaluation.save(result)
             return result
         except StackLeft:

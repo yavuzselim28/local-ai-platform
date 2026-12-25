@@ -50,7 +50,7 @@ def ai_summary(results: list[Result]) -> str | None:
                  "Invent nothing, mention only what is in the data. \"actions\" were already carried out by the agent — "
                  "report them as done, never as a task for the user. If there is nothing notable, say so in one "
                  "sentence.\n\nData (only what is notable):\n") + facts)
-    resp = http_json(f"{GATEWAY}/v1/chat/completions", timeout=180, headers=gateway_headers(), data={
+    resp = http_json(f"{GATEWAY}/v1/chat/completions", timeout=180, headers={**gateway_headers(), "X-Qwen-Activity": "report"}, data={
         "model": "qwen-daily", "max_tokens": 2000, "messages": [{"role": "user", "content": prompt}]})
     try:
         text = (resp["choices"][0]["message"]["content"] or "").strip()   # empty if the model only "thinks"

@@ -61,6 +61,19 @@ class TestPruning(RecoveryCase):
         self.assertEqual(left(), ["21", "23", "24"])
 
 
+class TestSteps(unittest.TestCase):
+    def test_the_step_inside_ends_first(self):
+        now = lambda: lib.load_state("step").get("step")  # noqa: E731
+        with lib.step("mlx"):
+            with self.assertRaises(ValueError), lib.step("eval"):
+                self.assertEqual(now(), "eval")
+                raise ValueError
+            self.assertEqual(now(), "mlx")
+        self.assertIsNone(now())
+        with mock.patch.object(lib, "save_state", side_effect=OSError("disk full")), lib.step("mlx"):
+            pass
+
+
 class TestSchedule(RecoveryCase):
     def test_backup_once_a_day(self):
         made = mock.Mock(return_value=Path("webui-new.db"))

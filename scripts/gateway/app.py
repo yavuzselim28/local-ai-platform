@@ -11,7 +11,7 @@ from .auth import KeyRing
 from .coder import OnDemandModel, make_rivals
 from .memory import BlockStore, MemoryClient
 from .priority import PrefillGate
-from .stats import StatsWriter
+from .stats import Activity, StatsWriter
 from .upstream import is_up, target_up
 from .watchdog import DailyWatchdog
 
@@ -26,6 +26,7 @@ class App:
     gate: PrefillGate = field(default_factory=PrefillGate)   # chats take priority over background tasks
     watchdog: DailyWatchdog | None = None                   # restarts a hung Daily (production only)
     keys: KeyRing = field(default_factory=KeyRing)          # no keys = no key needed (config.key_ring)
+    activity: Activity = field(default_factory=Activity)
 
     def manager(self, target: str) -> OnDemandModel | None:
         return {"coder": self.coder, "vision": self.vision}.get(target)

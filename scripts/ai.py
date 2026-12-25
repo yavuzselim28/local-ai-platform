@@ -152,6 +152,9 @@ START, MEMORY, OPS, SECRETS, ADVANCED, SETTINGS = (N_("Start and use"), N_("Memo
 REGISTRY: tuple[Command, ...] = (
     Command("start", START, N_("start everything: Docker/K8s, Open WebUI, models, memory"), _sh("scripts/ai-start.sh"),
             examples=(("ai start", N_("then Open WebUI: http://localhost:3000 · Ctrl-C stops the models")),)),
+    Command("dashboard", START, N_("open Agent Arcade to watch local agents and models"), _py("scripts/arcade.py"),
+            options=(("--no-open", N_("skip opening the browser")),),
+            examples=(("ai dashboard", N_("Ctrl-C stops the dashboard server")),)),
     Command("chat", START, N_("terminal chat with automatic routing (second tab)"), _py("scripts/chat.py"),
             options=(("--show-think", N_("show the model's reasoning")), ("--system", N_("own system prompt"))),
             examples=(("ai chat", N_("in the chat: /code … /chat … /mode auto|code|chat /think /reset /exit")),)),

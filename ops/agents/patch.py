@@ -22,7 +22,7 @@ from agents.patch_webui import OpenWebUI
 from agents.recovery import Recovery
 from agents.scan import Scan
 from i18n import tr
-from lib import ENVIRONMENT, FAIL, INFO, Result
+from lib import ENVIRONMENT, FAIL, INFO, Result, step
 
 
 class PatchAgent(Job):
@@ -45,7 +45,8 @@ class PatchAgent(Job):
         """Gateway key older than ROTATE_AFTER_DAYS → rotate without downtime (agents/rotate.py)."""
         from agents.rotate import COMPONENT, Rotator
         try:
-            Rotator(self.r, dry_run=self.dry_run).run_if_due()
+            with step("rotate"):
+                Rotator(self.r, dry_run=self.dry_run).run_if_due()
         except Exception as e:   # a rotation bug must not cost the rest of the run its report
             self.r.add("Secrets", COMPONENT, FAIL, tr("rotation agent crashed: {type}: {e}", type=type(e).__name__, e=e))
 
@@ -53,7 +54,8 @@ class PatchAgent(Job):
         self.updates()
         for name, part in (("Recovery", self.recovery), ("Scan", self.scan)):       # after the updates: what is there now
             try:
-                part.update()
+                with step(name.lower()):
+                    part.update()
             except Exception as e:  # must not cost the rest of the run its report
                 self.r.add(name, "Agent", FAIL, tr("crashed: {type}: {e}", type=type(e).__name__, e=e))
         return self.r
@@ -61,16 +63,23 @@ class PatchAgent(Job):
     def updates(self) -> None:
         if self.channel == "release":
             from agents.release import ReleaseSync
-            return ReleaseSync(self, self.retry_failed).run()
+            with step("release"):
+                return ReleaseSync(self, self.retry_failed).run()
         if ENVIRONMENT.host:
-            self.brew.update()
-            self.docker.update()
+            with step("brew"):
+                self.brew.update()
+            with step("docker"):
+                self.docker.update()
         if not self.k8s_ready():   # Docker Desktop not running: try again on the next run
             self.r.add("Kubernetes", "API", INFO, tr("not ready — Open WebUI/Kubernetes updates skipped"))
         else:
-            self.webui.update()
-            self.k8s.update()
+            with step("webui"):
+                self.webui.update()
+            with step("kubernetes"):
+                self.k8s.update()
             self.rotation()
         if ENVIRONMENT.host:
-            self.mlxlm.update()
-            self.mempalace.update()
+            with step("mlx"):
+                self.mlxlm.update()
+            with step("mempalace"):
+                self.mempalace.update()

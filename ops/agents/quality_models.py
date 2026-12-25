@@ -103,7 +103,7 @@ def local(prompt, timeout, info=None):
     con = http.client.HTTPConnection("127.0.0.1", config.GATEWAY_PORT, timeout=timeout)
     try:
         con.request("POST", "/v1/chat/completions", json.dumps(body),
-                    {"Content-Type": "application/json", "X-Qwen-Memory": "off", **config.auth_headers()})
+                    {"Content-Type": "application/json", "X-Qwen-Memory": "off", "X-Qwen-Activity": "review", **config.auth_headers()})
         response = con.getresponse()
         if response.status != 200:
             raise ValueError(f"Gateway HTTP {response.status}")

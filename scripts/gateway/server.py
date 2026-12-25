@@ -19,7 +19,7 @@ import signal
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from i18n import tr
@@ -31,6 +31,7 @@ from .memory import WING, memory_wing
 from .ocr import layout_parsing
 from .policies import prepare_request, thinking_for, triage_request
 from .routing import choose_target
+from .stats import activity_name
 from .upstream import is_up, target_up
 
 log = logging.getLogger("gateway.server")
@@ -80,11 +81,13 @@ class Handler(BaseHTTPRequestHandler):
                 for mid, (_, desc) in config.PUBLIC_MODELS.items() if mid not in config.HIDDEN_MODELS]})
         elif path in ("/health", ""):
             coder, vision, memory = self.app.coder, self.app.vision, self.app.memory
+            local = self.client_address[0] in ("127.0.0.1", "::1") and self.headers.get("X-Qwen-Dashboard") == "1"
             self.send_json(200, {"daily": is_up(config.DAILY.port), "coder": is_up(config.CODER.port),
                                  "coder_state": coder.state() if coder else tr("not managed"),
                                  "vision": target_up("vision"),
                                  "vision_state": vision.state() if vision else tr("not managed"),
-                                 "memory": memory.healthy() if memory else None})
+                                 "memory": memory.healthy() if memory else None,
+                                 **({"activity": self.app.activity.snapshot()} if local else {})})
         else:
             self.send_json(404, {"error": "not found"})
 
@@ -142,7 +145,8 @@ class Handler(BaseHTTPRequestHandler):
         prepared = prepare_request(body, target, config.coder_tools_enabled(), thinking=think.allowed)
         new_hits = 0
         if memory:   # after prepare: blocks go to the user messages as the model sees them
-            prepared.body["messages"], new_hits = memory.enrich(prepared.body.get("messages") or [], wing)
+            with self.app.activity.track("memory"):
+                prepared.body["messages"], new_hits = memory.enrich(prepared.body.get("messages") or [], wing)
         stream = bool(prepared.body.get("stream"))
         log.info("%s → %s (%s, stream=%s, msgs=%d, tools=%d%s%s%s)", requested, target, how, stream,
                  len(prepared.body.get("messages") or []), len(prepared.body.get("tools") or []),
@@ -155,7 +159,8 @@ class Handler(BaseHTTPRequestHandler):
         triage = (triage_request(prepared.body) if how in ("auto", "recherche") and target == "daily" and stream
                   and think.allowed and config.auto_triage() else None)
         prep_s = round(time.time() - t0, 2)   # memory recall + model start if needed, before the model computes
-        with self._turn(how) as (waited, first_token):
+        task = activity_name(self.headers.get("X-Qwen-Activity"), target, how)
+        with self._turn(how) as (waited, first_token), self.app.activity.track(task):
             result = Forwarder(self, self.app.watchdog).run(target, prepared.body, stream, "on" if memory else "off", t0,
                                                             first_token, triage, think.careful)
         answer = result.pop("answer")
@@ -199,9 +204,12 @@ class Handler(BaseHTTPRequestHandler):
         if vision:
             vision.begin()
         try:
-            def ensure_vision() -> bool:
-                return vision.ensure_up() if vision else target_up("vision")
-            answer, info = layout_parsing(payload, ensure_vision)
+            with ExitStack() as phases:
+                def ensure_vision() -> bool:
+                    # Text-only PDFs never invoke the model.
+                    phases.enter_context(self.app.activity.track("ocr"))
+                    return vision.ensure_up() if vision else target_up("vision")
+                answer, info = layout_parsing(payload, ensure_vision)
             log.info(tr("📄 Text recognition: %d page(s), %d of them by the image model (%.0f s)"), info["pages"],
                      info["ocr_pages"], time.time() - t0)
             self.send_json(200, answer)

@@ -112,6 +112,28 @@ class TestThinkBudget(unittest.TestCase):
         with open(self.stats) as f:
             return text, time.time() - t0, json.loads(f.readlines()[-1])
 
+    def test_local_dashboard_observes_request_without_changing_normal_health(self):
+        url = f"http://127.0.0.1:{self.gateway.server_address[1]}/health"
+
+        def health(dashboard):
+            headers = {"X-Qwen-Dashboard": "1"} if dashboard else {}
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=3) as response:
+                return json.load(response)
+
+        from gateway.forward import Forwarder
+        run = Forwarder.run
+        observed = []
+
+        def observe(*args, **kwargs):
+            observed.append(health(True)["activity"])
+            return run(*args, **kwargs)
+
+        with mock.patch.object(Forwarder, "run", observe):
+            self.chat("qwen-fast")
+        self.assertEqual(observed[0]["active"], {"chat": 1})
+        self.assertNotIn("activity", health(False))
+        self.assertEqual(health(True)["activity"], {"active": {}, "recent": ["chat"]})
+
     def test_long_thinking_is_cut_and_answered_directly(self):
         from gateway.policies import THINK_CUT_HINT
         text, took, row = self.chat("qwen-auto")

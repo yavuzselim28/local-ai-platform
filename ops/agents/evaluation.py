@@ -68,7 +68,7 @@ def ask(body: dict, port: int, timeout: float = ASK_S) -> dict:
         end.start()
         conn.request("POST", "/v1/chat/completions",
                      json.dumps({"stream": True, "stream_options": {"include_usage": True}, "temperature": 0, **body}),
-                     {"Content-Type": "application/json", OFF_HEADER: "off", **config.auth_headers()})
+                     {"Content-Type": "application/json", OFF_HEADER: "off", "X-Qwen-Activity": "eval", **config.auth_headers()})
         response = conn.getresponse()
         if response.status != 200:
             raise NotReady(f"HTTP {response.status}")
