@@ -332,17 +332,23 @@ def main(argv=None):
         if not args.no_open:
             open_page(url)
         if server:
-            for sig in (signal.SIGTERM, signal.SIGHUP):         # also when the terminal window is closed: the answers have their own session
+            ends = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+            ends = {s: before for s, before in ends.items() if before != signal.SIG_IGN}        # nohup
+            for sig in ends:            # also when the terminal window is closed: the answers have their own session
                 signal.signal(sig, signal.default_int_handler)
             try:
                 with contextlib.suppress(KeyboardInterrupt):
                     server.serve_forever()
             finally:
+                for sig in ends:        # a second Ctrl-C must not interrupt the tidying up
+                    signal.signal(sig, signal.SIG_IGN)
                 # whoever gets the port next must not pass for this dashboard
                 with contextlib.suppress(OSError):
                     if token_file().read_text() == token:
                         token_file().unlink()
                 answers.close()
+                for sig, before in ends.items():
+                    signal.signal(sig, before)
     return 0
 
 

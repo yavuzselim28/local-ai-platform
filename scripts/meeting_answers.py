@@ -43,7 +43,7 @@ def git(*args):
     return subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, timeout=8, check=True).stdout
 
 
-def prompt_for(agent, messages):
+def prompt_for(agent, messages, commit="HEAD"):
     kept, size = [], 0
     for m in reversed(messages):
         size += len(m["text"])
@@ -52,7 +52,7 @@ def prompt_for(agent, messages):
         kept.insert(0, {k: m[k] for k in ("author", "kind", "text")})
     names = {"claude": "Claude", "codex": "Codex"}
     return PROMPT.format(me=names[agent], other=names[next(a for a in AGENTS if a != agent)],
-                         commits=git("log", "-15", "--format=%h %s").decode(errors="replace").strip(),
+                         commits=git("log", "-15", "--format=%h %s", commit).decode(errors="replace").strip(),
                          messages=json.dumps(kept, ensure_ascii=False))
 
 
@@ -60,13 +60,11 @@ def command(agent, answer):
     if agent == "claude":       # --restricted keeps the file tools inside the folder
         return ["claude", "-p", "--tools", "Read,Grep,Glob", "--restricted", "--permission-mode", "dontAsk", "--strict-mcp-config",
                 "--setting-sources", "", "--no-session-persistence", "--output-format", "json"]
-    # --sandbox read-only could read the whole home folder with its keys. Only the folder of the program itself is needed from there.
+    # --sandbox read-only could read the whole home folder with its keys. Only the program itself is needed from there.
     program = Path(shutil.which("codex", path=clean_env().get("PATH")) or "codex").resolve()
     if not program.is_file():
         raise FileNotFoundError("codex")
-    if program.parent in (Path.home(), Path.home() / ".local/bin", Path.home() / "bin"):
-        raise ValueError(tr("Codex lies in a folder with other files, which it could read. Install it with its own installer."))
-    readable = {":minimal": "read", ":workspace_roots": {".": "read"}, str(program.parent): "read"}
+    readable = {":minimal": "read", ":workspace_roots": {".": "read"}, str(program): "read"}
     return [str(program), "exec", "--ephemeral", "--ignore-user-config", "--no-subagents", "--web-search", "disabled", "--skip-git-repo-check",
             "-c", 'default_permissions="room"', "-c", "permissions.room.filesystem=" + toml(readable), "-o", str(answer), "-"]
 
@@ -142,7 +140,8 @@ class Answers:
         with tempfile.TemporaryDirectory() as d:
             folder, answer = Path(d).resolve() / "project", Path(d).resolve() / "answer.txt"
             folder.mkdir()
-            with tarfile.open(fileobj=io.BytesIO(git("archive", "--format=tar", "HEAD"))) as tar:
+            commit = git("rev-parse", "HEAD").decode().strip()          # somebody may commit meanwhile
+            with tarfile.open(fileobj=io.BytesIO(git("archive", "--format=tar", commit))) as tar:
                 tar.extractall(folder, filter="data")
             def check(args):
                 done = self.run(agent, args, "", folder, 20)
@@ -151,7 +150,7 @@ class Answers:
             signed_in(agent, check)
             # what it said itself meanwhile belongs to it, otherwise it would answer the earlier question again
             history = [m for m in view["messages"] if m["id"] <= message or m["author"] == agent]
-            done = self.run(agent, command(agent, answer), prompt_for(agent, sorted(history, key=lambda m: m["id"] == message)), folder, ANSWER_S)
+            done = self.run(agent, command(agent, answer), prompt_for(agent, sorted(history, key=lambda m: m["id"] == message), commit), folder, ANSWER_S)
             if done.returncode:
                 raise ValueError(f"Exit {done.returncode}: " + ((done.stderr.strip() or done.stdout.strip())[-250:] or tr("no message")))
             if agent == "claude":
@@ -176,7 +175,7 @@ class Answers:
         try:
             out, err = proc.communicate(prompt, timeout=seconds)
         except subprocess.TimeoutExpired:
-            raise ValueError(tr("no answer after {n} min", n=f"{seconds / 60:.0f}")) from None
+            raise ValueError(tr("no answer after {n} s", n=seconds)) from None
         finally:
             with self.lock:
                 self.running.pop(agent, None)

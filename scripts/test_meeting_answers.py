@@ -201,15 +201,13 @@ class TestCommand(unittest.TestCase):
             program.touch(mode=0o755)
             (Path(d) / "bin/codex").symlink_to(program)
             claude, codex = (meeting_answers.command(a, Path("/x/answer")) for a in ("claude", "codex"))
-            with patch.object(Path, "home", lambda: program.parent), self.assertRaises(ValueError):
-                meeting_answers.command("codex", Path("/x/answer"))
             program.unlink()
             with self.assertRaises(FileNotFoundError):
                 meeting_answers.command("codex", Path("/x/answer"))
         self.assertEqual(claude[claude.index("--tools") + 1], "Read,Grep,Glob")
         self.assertIn("--restricted", claude)
         rights = next(a for a in codex if a.startswith("permissions."))
-        self.assertEqual(rights.split("=", 1)[1], f'{{":minimal"="read",":workspace_roots"={{"."="read"}},"{program.parent}"="read"}}')
+        self.assertEqual(rights.split("=", 1)[1], f'{{":minimal"="read",":workspace_roots"={{"."="read"}},"{program}"="read"}}')
         self.assertEqual(codex[0], str(program))
         self.assertNotIn("--sandbox", codex, "it would open the whole disk for reading")
         self.assertIn('default_permissions="room"', codex)

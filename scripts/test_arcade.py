@@ -240,9 +240,9 @@ class TestArcade(unittest.TestCase):
         self.assertFalse(arcade.token_file().exists())
 
     def test_end_of_the_terminal_ends_it_properly(self):
-        code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1]); import arcade; arcade.PORT = 0; "
+        code = ("import sys, pathlib, time; sys.path.insert(0, sys.argv[1]); import arcade; arcade.PORT = 0; "
                 "arcade.room_file = lambda: pathlib.Path(sys.argv[2]) / 'room.sqlite'; "
-                "arcade.answers.close = lambda: print('closed', flush=True); sys.exit(arcade.main(['--no-open']))")
+                "arcade.answers.close = lambda: (print('closing', flush=True), time.sleep(0.5), print('closed', flush=True)); sys.exit(arcade.main(['--no-open']))")
         for sig in (signal.SIGTERM, signal.SIGHUP):
             with self.subTest(sig), tempfile.TemporaryDirectory() as d:
                 proc = subprocess.Popen([sys.executable, "-c", code, str(arcade.ROOT / "scripts"), d], stdout=subprocess.PIPE, text=True)
@@ -253,6 +253,8 @@ class TestArcade(unittest.TestCase):
                     proc.stdout.readline()
                     time.sleep(0.2)
                     proc.send_signal(sig)
+                    self.assertEqual(proc.stdout.readline(), "closing\n")
+                    proc.send_signal(sig)           # impatient
                     self.assertEqual(proc.stdout.read(), "closed\n")
                 self.assertEqual(proc.wait(10), 0)
                 self.assertFalse((Path(d) / "arcade-token").exists())
