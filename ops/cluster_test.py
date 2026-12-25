@@ -180,6 +180,13 @@ def tests() -> None:
     if not backup:
         return
     app(WRITE, "after")
+    sql = lambda s: app(f"import sqlite3; c = sqlite3.connect('{db.DATA}/webui.db'); c.executescript(\"{s}\"); c.commit()")  # noqa: E731
+    unknown = db.migrated(backup)
+    sql("create table alembic_version(version_num); insert into alembic_version values ('a1')")
+    newer = db.backup()
+    same = newer and db.migrated(newer)
+    sql("update alembic_version set version_num = 'b2'")
+    check("structure of the database: unknown, same, changed", (unknown, same, newer and db.migrated(newer)) == (None, False, True), (unknown, same))
     r = restore(backup)
     ready()
     check("restore", r[0] and state() == CLEAN, (r, state()))

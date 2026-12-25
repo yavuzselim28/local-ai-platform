@@ -146,7 +146,10 @@ if __name__ == "__main__":
     if "-h" in sys.argv or "--help" in sys.argv:
         print(__doc__.strip() + "\n\nMore options (unittest):")
     argv = [a for a in sys.argv if a != "--live"]
-    for path in sorted(Path(__file__).parent.glob("test_gateway_*.py")):      # by name, so a new file cannot be forgotten
+    files = sorted(Path(__file__).parent.glob("test_gateway_*.py"))      # by name, so a new file cannot be forgotten
+    if not files:
+        sys.exit("test_gateway_*.py are missing")          # only skipped tests would look like a success
+    for path in files:
         module = importlib.import_module(path.stem)
         globals().update({f"{path.stem}.{n}": c for n, c in vars(module).items() if isinstance(c, type) and c.__module__ == path.stem})
     unittest.main(argv=argv, verbosity=2)

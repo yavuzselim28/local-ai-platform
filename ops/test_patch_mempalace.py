@@ -111,7 +111,7 @@ class TestMemPalacePatch(unittest.TestCase):
             return inner(cmd, **kw)
         patch.run = run
         saved, patch_base.wait_until = patch_base.wait_until, lambda check, *a: check()
-        self.addCleanup(setattr, patch, "wait_until", saved)
+        self.addCleanup(setattr, patch_base, "wait_until", saved)
 
     def test_running_service_is_neither_archived_nor_updated(self):
         a = self.agent()
@@ -188,7 +188,7 @@ class TestMemPalacePatch(unittest.TestCase):
     def test_hanging_launchctl_does_not_count_as_stopped(self):
         a = self.agent()
         saved, patch_base.wait_until = patch_base.wait_until, lambda check, *a: check()
-        self.addCleanup(setattr, patch, "wait_until", saved)
+        self.addCleanup(setattr, patch_base, "wait_until", saved)
         patch.run = lambda cmd, **kw: (124, "Timeout")
         self.assertFalse(a._service(start=False))
 

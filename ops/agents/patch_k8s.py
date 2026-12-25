@@ -192,17 +192,20 @@ class Kubernetes(Component):
         if pending.pop(name, None) is not None:
             save_state("pending", pending)
 
-    def approve(self, name: str) -> bool:
-        """Install an update approved by a human (ai ops approve)."""
+    def approve(self, name: str, target: str) -> bool:
+        """Install an update approved by a human (ai ops approve): only the version that was shown."""
         item = load_state("pending").get(name)
-        if not item:
+        if not item or item["target"] != target:      # a run that finished meanwhile changed the queue
+            self.r.add(name, "Update", WARN, tr("{target} is no longer the queued version — nothing installed, please look again: "
+                                                "ai ops approve", target=target))
             return False
         current, _ = k8s_versions(name)
         if not current:
             self.r.add(name, "Version", FAIL, tr("installed version cannot be determined"))
             return False
         if not version_kind(current, item["target"]):
-            self._unqueue(name)
+            if not self.dry_run:
+                self._unqueue(name)
             self.r.add(name, "Update", OK, tr("already on {current}", current=current))
             return True
         self.act(tr("{name} {current} → {target} (approved; rollback to {current} on failure)",

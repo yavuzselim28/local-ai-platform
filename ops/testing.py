@@ -7,6 +7,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 for _name in [n for n in os.environ if n.startswith("GIT_")]:   # set in git hooks: would point the throwaway repos at this one
     del os.environ[_name]
+os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")   # no hooks or signing of the user
 os.environ["AI_LANG"] = "de"   # whatever the user saved; this way the translations are checked as well
 import lib                                   # noqa: E402
 

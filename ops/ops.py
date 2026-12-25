@@ -235,10 +235,10 @@ def approve(a) -> int:
             print(f"  {flags}")
         print(tr("  Safety net: automatic rollback to the old version if it fails."))
         if a.yes:
-            chosen.append(name)
+            chosen.append((name, item["target"]))
         elif interactive:
             if input(tr("  Install? [y/N] ")).strip().lower() in ("y", "j", "ja", "yes"):
-                chosen.append(name)
+                chosen.append((name, item["target"]))
             else:
                 print(tr("  → stays queued"))
     if not chosen:
@@ -246,9 +246,9 @@ def approve(a) -> int:
             print(tr("\nTo approve: ai ops approve (in a terminal) or ai ops approve --yes"))
         return 0
     with Lock(HOST_LOCK), Lock():
-        for name in chosen:
+        for name, target in chosen:
             print(tr("\n{name}: installing …", name=name), flush=True)
-            agent.k8s.approve(name)
+            agent.k8s.approve(name, target)
         results = [agent.r]
         if not a.dry_run:
             results.append(run_health(with_updates=False))

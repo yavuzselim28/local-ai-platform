@@ -10,7 +10,7 @@ from i18n import N_, tr
 from . import config
 from .guard import closing_events
 from .policies import after_think_cut
-from .stream import Replay, post, relay_body, relay_stream, triage_peek
+from .stream import Replay, UpstreamError, connect, post, relay_body, relay_stream, triage_peek, upstream
 from .watchdog import FRIENDLY, is_dead_reply
 
 log = logging.getLogger("gateway.forward")
@@ -24,6 +24,12 @@ class Forwarder:
 
     def __init__(self, http, watchdog=None):
         self.http, self.wfile, self.watchdog = http, http.wfile, watchdog
+        self.open: list = []        # every connection to a model, closed at the end whatever happened
+
+    def _post(self, target: str, body: dict):
+        conn = connect(target)
+        self.open.append(conn)
+        return conn, post(conn, body)
 
     def run(self, target: str, body: dict, stream: bool, memory_state: str = "off",
             t0: float | None = None, on_first_token=None, triage_body: dict | None = None,
@@ -35,42 +41,44 @@ class Forwarder:
         result = {"chars": 0, "loop_guard": False, "status": None, "error": None, "answer": "",
                   "ttft_s": None, "answer_s": None}
         t0 = t0 or time.time()
-        conn, headers_sent, content = None, False, ""
+        headers_sent = False
         try:
             picked = self._triage(target, triage_body, careful, result) if triage_body is not None else None
             if picked:
                 conn, resp, content_type = picked
             else:
-                conn, resp = post(target, body)
+                conn, resp = self._post(target, body)
                 result["status"] = resp.status
                 content_type = resp.getheader("Content-Type", "application/json")
                 if resp.status != 200:
-                    raw = resp.read()
+                    with upstream():
+                        raw = resp.read()
                     if self._daily_dead(target, resp.status, raw, result):
                         return result
                     resp = Replay(raw)
             self._send_headers(result["status"], content_type, target, memory_state)
             headers_sent = True
             if stream and result["status"] == 200:
-                conn, content = self._stream_with_budget(conn, resp, target, body, result, t0, on_first_token)
-                result["answer"] = content
+                result["answer"] = self._stream_with_budget(conn, resp, target, body, result, t0, on_first_token)
             else:
                 result["answer"] = relay_body(self.wfile, resp)
             result["chars"] = len(result["answer"])
-        except (BrokenPipeError, ConnectionResetError):
+        except UpstreamError as e:
+            result["chars"] = len(e.content)
+            self._fail(target, e, result, headers_sent, stream, e.content, body["model"])
+        except OSError:              # everything else is writing to the client
             log.info(tr("the client closed the connection"))
             result["error"] = "client_closed"
-        except OSError as e:
-            self._fail(target, e, result, headers_sent, stream, content, body["model"])
         finally:
-            if conn:
-                conn.close()  # on client abort/loop also close the connection to the model → generation stops
+            result.pop("reasoning", None)
+            for c in self.open:
+                c.close()  # on client abort/loop also close the connection to the model → generation stops
         return result
 
     def _triage(self, target: str, triage_body: dict, careful: bool, result: dict):
         """Ask without thinking first. If the model answers directly or calls a tool → (conn, resp, content_type)
         to pass through; if it needs thinking (or the safety net applies) → None."""
-        tconn, tresp = post(target, triage_body)
+        tconn, tresp = self._post(target, triage_body)
         decision, buffered = triage_peek(tresp) if tresp.status == 200 else ("denken", [])
         if decision == "direkt" and careful:   # safety net: current state / numbers → thorough path
             decision = "netz"
@@ -99,9 +107,8 @@ class Forwarder:
         self.http.send_header("X-Qwen-Memory", memory_state)   # shows whether memory was active for this request
         self.http.end_headers()
 
-    def _stream_with_budget(self, conn, resp, target: str, body: dict, result: dict, t0: float, on_first_token):
-        """Pass the stream through; if the thinking budget runs out, let the model answer directly without thinking.
-        Returns the (possibly new) connection and the answer text."""
+    def _stream_with_budget(self, conn, resp, target: str, body: dict, result: dict, t0: float, on_first_token) -> str:
+        """Pass the stream through; if the thinking budget runs out, let the model answer directly without thinking."""
         content, result["loop_guard"] = relay_stream(self.wfile, resp, target, body["model"], result, t0,
                                                      on_first_token, config.think_budget_s())
         if result.pop("think_cut", False):
@@ -110,18 +117,21 @@ class Forwarder:
                         config.think_budget_s(), target, len(reasoning))
             result["think_capped"] = True
             conn.close()   # stop the first generation
-            conn, resp = post(target, after_think_cut(body, reasoning))
-            if resp.status != 200:   # the client already has 200 and part of the stream: end it readably
-                self._second_request_failed(target, resp, body["model"], content, result)
-                return conn, content
-            more, result["loop_guard"] = relay_stream(self.wfile, resp, target, body["model"], result, t0)
+            try:
+                conn, resp = self._post(target, after_think_cut(body, reasoning))
+                if resp.status != 200:   # the client already has 200 and part of the stream: end it readably
+                    self._second_request_failed(target, resp, body["model"], content, result)
+                    return content
+                more, result["loop_guard"] = relay_stream(self.wfile, resp, target, body["model"], result, t0)
+            except UpstreamError as e:
+                raise UpstreamError(str(e), content + e.content) from e
             content += more
-        result.pop("reasoning", None)
-        return conn, content
+        return content
 
     def _second_request_failed(self, target: str, resp, model: str, content: str, result: dict) -> None:
         """result["error"] keeps the exchange out of the memory and shows it in the statistics."""
-        raw = resp.read()
+        with upstream():
+            raw = resp.read()
         dead = target == "daily" and is_dead_reply(resp.status, raw)
         result["error"] = "daily_dead" if dead else tr("HTTP {status} after the thinking budget", status=resp.status)
         log.error(tr("Error from %s after the thinking budget: HTTP %d %s"), target, resp.status, raw[:200])
@@ -132,7 +142,7 @@ class Forwarder:
         self.wfile.write(closing_events(content, model, f"\n\n> ⚠️ *{note}*"))
         self.wfile.flush()
 
-    def _fail(self, target: str, e: OSError, result: dict, headers_sent: bool, stream: bool, content: str,
+    def _fail(self, target: str, e: UpstreamError, result: dict, headers_sent: bool, stream: bool, content: str,
               model: str) -> None:
         log.error(tr("Error from %s: %s"), target, e)
         result["error"] = str(e)[:120]

@@ -107,3 +107,7 @@ class TestCli(unittest.TestCase):
             self.assertIn("unbekannte Option: --yes", err.getvalue())
         finally:
             os.environ["AI_LANG"] = "en"
+
+
+if __name__ == "__main__":        # as before the tests were split: this command runs all of them
+    unittest.main(module=None, argv=["test_ops.py", "discover", "-s", str(lib.OPS_DIR), "-p", "test_*.py"])

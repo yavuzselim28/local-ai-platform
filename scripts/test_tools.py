@@ -85,11 +85,13 @@ class TestDelete(unittest.TestCase):
     def test_only_confirmed_deletions_count(self):
         ids = [str(n) for n in range(600)]
         for answers, ok, said in (([{"deleted": 500, "errors": 0}, {"deleted": 100}], True, ["✓ 600 "]),
-                                  ([{"deleted": 497, "errors": 3}, {"deleted": 100}], False, ["✓ 597 ", "3 konnten NICHT"]),
-                                  ([{"error": "no palace"}, {"error": "no palace"}], False, ["600 konnten NICHT"]),
+                                  ([{"deleted": 497, "errors": 3}, {"deleted": 100}], False, ["✓ 597 ", "3 NICHT als gelöscht"]),
+                                  ([{"error": "no palace"}, {"error": "no palace"}], False, ["600 NICHT als gelöscht"]),
+                                  ([{"deleted": 500, "errors": 1}, {"deleted": 100}], False, ["✓ 600 ", "1 NICHT als gelöscht"]),
                                   ([{"deleted": 500}, {"deleted": 100, "revisions_error": "x"}], False, ["✓ 600 ", "Frühere Fassungen"])):
-            with self.subTest(answers), mock.patch.object(memory_cli, "call", side_effect=answers), contextlib.redirect_stdout(io.StringIO()) as out:
+            with self.subTest(answers), mock.patch.object(memory_cli, "call", side_effect=answers) as call, contextlib.redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(memory_cli.delete(ids), ok)
+                self.assertEqual([c.kwargs["drawer_ids"] for c in call.call_args_list], [ids[:500], ids[500:]])
                 for part in said:
                     self.assertIn(part, out.getvalue())
                 self.assertEqual("✓" in out.getvalue(), "✓" in said[0])

@@ -326,7 +326,6 @@
   "unchanged, the new version never started": "unverändert, die neue Version wurde nie gestartet",
   "left alone, the container of the new version never started": "nicht angefasst, der Container der neuen Version wurde nie gestartet",
   "cannot be told whether the new version ran, so the database was left alone (restoring would delete chats since the backup)": "nicht feststellbar, ob die neue Version lief, Datenbank deshalb nicht angefasst (Rückspielen würde Chats seit dem Backup löschen)",
-  "restored from {detail}": "zurückgespielt aus {detail}",
   "Open WebUI {current} → {latest} (database backup → commit → ArgoCD → version check; git revert on failure)": "Open WebUI {current} → {latest} (DB-Backup → Commit → ArgoCD → Versionscheck; bei Fehler git revert)",
   "starting state not readable — update NOT installed": "Ausgangsstand nicht lesbar — Update NICHT eingespielt",
   "database backup failed — update NOT installed": "DB-Backup fehlgeschlagen — Update NICHT eingespielt",
@@ -808,6 +807,10 @@
   "answers": "antwortet",
   "daily model": "Daily-Modell",
   "keyword search": "Stichwortsuche",
-  "{red}{count} could NOT be deleted, they are still there{reset}": "{red}{count} konnten NICHT gelöscht werden, sie sind noch da{reset}",
-  "{red}Earlier versions of deleted memories could not be removed{reset}": "{red}Frühere Fassungen gelöschter Erinnerungen ließen sich nicht entfernen{reset}"
+  "{red}Earlier versions of deleted memories could not be removed{reset}": "{red}Frühere Fassungen gelöschter Erinnerungen ließen sich nicht entfernen{reset}",
+  "{target} is no longer the queued version — nothing installed, please look again: ai ops approve": "{target} ist nicht mehr die wartende Version — nichts eingespielt, bitte neu ansehen: ai ops approve",
+  "left alone, the new version did not change its structure, so no chat is lost": "unangetastet, die neue Version hat ihren Aufbau nicht geändert, es geht also kein Chat verloren",
+  "restored from {detail}; chats since that backup are in webui.db.failed on the volume": "zurückgespielt aus {detail}; Chats seit diesem Backup liegen in webui.db.failed auf dem Volume",
+  "the answer broke off": "die Antwort brach ab",
+  "{red}{count} NOT confirmed as deleted, please check: ai memory list{reset}": "{red}{count} NICHT als gelöscht bestätigt, bitte prüfen: ai memory list{reset}"
 }

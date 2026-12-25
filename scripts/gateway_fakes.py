@@ -45,6 +45,7 @@ class FakeThinker:
         fake = self
         self.bodies = []
         self.fail_direct = None      # (status, body): answer to requests without thinking
+        self.break_off = None        # "reset" before the answer, "early" in the middle of it (requests without thinking)
 
         class H(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.0"
@@ -61,6 +62,11 @@ class FakeThinker:
                 if fake.fail_direct and (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False:
                     self.send_response(fake.fail_direct[0]); self.end_headers(); self.wfile.write(fake.fail_direct[1])
                     return
+                if fake.break_off and (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False:
+                    if fake.break_off == "early":
+                        self.send_response(200); self.end_headers()
+                        self.wfile.write(b'data: {"choices": [{"delta": {"content": "Halbe Ant"}}]}\n\n'); self.wfile.flush()
+                    return          # "reset": no answer at all, http.client reports that as a ConnectionResetError
                 self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
                 ev = lambda d: ("data: " + json.dumps({"choices": [{"delta": d}]}) + "\n\n").encode()
                 try:

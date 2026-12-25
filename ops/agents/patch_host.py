@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 from agents.patch_base import Component, ai_stack
@@ -103,8 +104,11 @@ class MlxLm(Component):
 
     @staticmethod
     def _test_ai_stack() -> tuple[bool, str]:
-        with ai_stack() as up:
-            if not up:
-                return False, tr("the stack did not start (log: ops/state/ai-qwen-test.log)")
-            rc, out = run(["python3", str(REPO_DIR / "scripts/test_gateway.py"), "--live"], timeout=900, cwd=REPO_DIR)
-            return rc == 0, out[-300:]
+        try:
+            with ai_stack() as up:
+                if not up:
+                    return False, tr("the stack did not start (log: ops/state/ai-qwen-test.log)")
+                rc, out = run(["python3", str(REPO_DIR / "scripts/test_gateway.py"), "--live"], timeout=900, cwd=REPO_DIR)
+                return rc == 0, out[-300:]
+        except (OSError, subprocess.SubprocessError) as e:      # untested is not passed: back to the old version
+            return False, f"{type(e).__name__}: {e}"[:300]

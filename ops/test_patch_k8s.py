@@ -94,6 +94,15 @@ class TestK8sUpdates(unittest.TestCase):
         a.component("ingress-nginx")
         self.applied.clear()
         b = self.agent(None)
-        self.assertTrue(b.approve("ingress-nginx"))
+        self.assertFalse(b.approve("ingress-nginx", "v1.14.0"))       # shown was another one: a run changed the queue meanwhile
+        self.assertEqual((self.applied, list(lib.pending_approvals())), ([], ["ingress-nginx"]))
+        self.assertTrue(b.approve("ingress-nginx", "v1.15.1"))
         self.assertEqual(self.applied, [("v1.12.7", "v1.15.1", "approved")])
         self.assertEqual(lib.pending_approvals(), {})
+
+    def test_dry_run_of_an_approval_keeps_the_queue(self):
+        self.agent({"source": "daily model", "affects_setup": True, "summary": ""}).component("ingress-nginx")
+        a = self.agent(None, current="v1.15.1")      # already installed by hand
+        a.job.dry_run = True
+        self.assertTrue(a.approve("ingress-nginx", "v1.15.1"))
+        self.assertEqual(list(lib.pending_approvals()), ["ingress-nginx"])

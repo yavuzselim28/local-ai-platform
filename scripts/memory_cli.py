@@ -137,18 +137,20 @@ def confirm(question: str, full: bool = False) -> bool:
 
 def delete(ids: list[str]) -> bool:
     """Only what the service confirms counts as deleted; False if anything is left."""
-    done, revisions = 0, True
+    done, errors, revisions = 0, 0, True
     for start in range(0, len(ids), 500):
         res = call("mempalace_delete_drawers", drawer_ids=ids[start:start + 500])
         done += res.get("deleted") or 0
+        errors += res.get("errors") or 0
         revisions = revisions and not res.get("revisions_error")
     if done:
         print(tr("✓ {count} memories deleted", count=done))
-    if done < len(ids):
-        print(tr("{red}{count} could NOT be deleted, they are still there{reset}", red=RED, count=len(ids) - done, reset=RESET))
+    left = max(len(ids) - done, errors)
+    if left:
+        print(tr("{red}{count} NOT confirmed as deleted, please check: ai memory list{reset}", red=RED, count=left, reset=RESET))
     if not revisions:
         print(tr("{red}Earlier versions of deleted memories could not be removed{reset}", red=RED, reset=RESET))
-    return done == len(ids) and revisions
+    return not left and revisions
 
 
 # ── Commands ─────────────────────────────────────────────────

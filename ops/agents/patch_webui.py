@@ -27,6 +27,7 @@ class OpenWebUI(Component):
     rollout = staticmethod(lambda: webui_db.rollout())
     started = staticmethod(lambda version: webui_db.started(version))
     pulled = staticmethod(lambda version: webui_db.pulled(version))
+    migrated = staticmethod(lambda backup: webui_db.migrated(backup))
 
     def db_back(self, switched_back, version: str, new: str, backup: Path, rollout: str,
                       started: bool | None) -> tuple[bool, str]:
@@ -51,8 +52,10 @@ class OpenWebUI(Component):
         if started is None:
             return False, (tr("cannot be told whether the new version ran, so the database was left alone (restoring "
                               "would delete chats since the backup)"))
+        if self.migrated(backup) is False:
+            return True, tr("left alone, the new version did not change its structure, so no chat is lost")
         ok, detail = self.restore(backup, version)
-        return ok, tr("restored from {detail}", detail=detail) if ok else detail
+        return ok, tr("restored from {detail}; chats since that backup are in webui.db.failed on the volume", detail=detail) if ok else detail
 
     def update(self) -> None:
         current = _image_tag(WEBUI_NS, WEBUI_APP)

@@ -1,6 +1,7 @@
 """Tests for the rollback of Open WebUI."""
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import testing  # noqa: F401  (first: language, state folder)
 import agents.patch_webui as patch
@@ -41,6 +42,18 @@ class TestWebuiRollback(unittest.TestCase):
         message, result = self.update("0.14.0")
         self.assertEqual((len(self.restored), result), (1, "rolled back"))
         self.assertIn("Datenbank zurückgespielt", message)
+
+    def test_no_restore_if_the_structure_is_unchanged(self):
+        """The new version ran, but the old one can go on with the database: a restore would only take chats away."""
+        with mock.patch.object(patch.OpenWebUI, "migrated", staticmethod(lambda backup: False)):
+            message, result = self.update("0.14.0")
+        self.assertEqual((self.restored, result), ([], "rolled back"))
+        self.assertIn("kein Chat verloren", message)
+        for unknown in (None, True):
+            with mock.patch.object(patch.OpenWebUI, "migrated", staticmethod(lambda backup, unknown=unknown: unknown)):
+                self.image = "0.14.0"
+                self.assertIn("webui.db.failed", self.update("0.14.0")[0])
+        self.assertEqual(len(self.restored), 2)
 
     def test_no_restore_while_the_new_version_is_still_there(self):
         message, result = self.update("0.14.3")

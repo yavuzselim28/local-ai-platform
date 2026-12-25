@@ -51,6 +51,12 @@ src, dst = sqlite3.connect('{DATA}/webui.db'), sqlite3.connect('/tmp/webui-backu
 src.backup(dst)
 dst.execute('pragma journal_mode=delete')
 """
+# Open WebUI writes every change of the structure of its database into this table
+SCHEMA = "select version_num from alembic_version order by 1"
+SCHEMA_PY = f"""import json, sqlite3
+db = sqlite3.connect('file:{DATA}/webui.db?mode=ro', uri=True)
+print(json.dumps([db.execute('pragma quick_check').fetchone()[0], [r[0] for r in db.execute('{SCHEMA}')]]))
+"""
 # argv[1] = sha256 of the backup on the Mac: the copy on the volume must be exactly the file that was checked there
 RESTORE_PY = f"""import hashlib, os, shutil, sqlite3, sys
 new, live = '{DATA}/webui.db.restore', '{DATA}/webui.db'
@@ -290,6 +296,24 @@ def started(version: str) -> bool | None:
             else None
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+def migrated(backup: Path) -> bool | None:
+    """Has the live database another structure than the backup? False needs proof: both readable, equal, and the live one intact.
+
+    Then the old version can go on with it, and restoring would only take away the chats since the backup."""
+    try:
+        with contextlib.closing(sqlite3.connect(f"{backup.resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as db:
+            before = [r[0] for r in db.execute(SCHEMA)]
+    except (sqlite3.Error, OSError):
+        return None
+    pod = next((p for p in _pods() if p != "?"), "")
+    rc, out = run(["kubectl", "exec", "-n", WEBUI_NS, pod, "--", "python3", "-c", SCHEMA_PY], timeout=60, stderr=False) if pod else (1, "")
+    try:
+        check, now = json.loads(out) if rc == 0 else ("", [])
+    except (ValueError, TypeError):
+        return None
+    return now != before if check == "ok" and before and now else None
 
 
 class _Undo:

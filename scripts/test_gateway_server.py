@@ -38,6 +38,7 @@ class TestFirstToken(unittest.TestCase):
                 yield self.sse({"role": "assistant"}); yield b"\n"
                 time.sleep(0.1); yield self.sse({"reasoning": "Überlege"}); yield b"\n"
                 time.sleep(0.1); yield self.sse({"content": "51"}); yield b"\n"
+                yield b"data: [DONE]\n"
         out = io.BytesIO()
         timing = {"ttft_s": None, "answer_s": None}
         content, loop = relay_stream(out, Slow(), "daily", "m", timing, t0)
@@ -133,13 +134,44 @@ class TestThinkBudget(unittest.TestCase):
         self.assertIn("HTTP 500", row["error"])
         self.assertFalse(row["memory_saved"])
 
-    def test_failed_second_request_is_not_remembered(self):
+    def remembered(self) -> list:
         saved = []
 
         class Memory:
             enrich = staticmethod(lambda msgs, wing: (msgs, 0))
             remember = staticmethod(lambda *a: saved.append(a) or True)
         self.gateway.app.memory = Memory()
+        return saved
+
+    def test_model_that_breaks_off_is_not_a_good_answer(self):
+        """It ends without [DONE]: said in the chat, not remembered, and what was already visible stays."""
+        saved, self.fake.break_off = self.remembered(), "early"
+        for model, before in (("qwen-fast", ""), ("qwen-auto", "Gedanke 0")):        # alone, and after the thinking budget
+            with self.subTest(model), self.assertLogs("gateway", "ERROR"):
+                text, took, row = self.chat(model, memory="on")
+                self.assertIn(before, text)
+                self.assertIn("Halbe Ant", text)
+                self.assertIn("die Antwort brach ab", text)
+                self.assertTrue(text.endswith("data: [DONE]\n\n"))
+                self.assertEqual((row["error"], row["chars"], row["memory_saved"]), ("die Antwort brach ab", len("Halbe Ant"), False))
+        self.assertEqual(saved, [])
+
+    def test_reset_by_the_model_is_not_a_client_that_went_away(self):
+        self.fake.break_off = "reset"
+        with self.assertLogs("gateway", "ERROR"), self.assertRaises(urllib.error.HTTPError) as ctx:
+            self.chat("qwen-fast")
+        self.assertEqual(ctx.exception.code, 502)
+        ctx.exception.close()
+
+    def test_client_that_goes_away_stops_the_model(self):
+        from gateway.forward import Forwarder
+        gone = mock.Mock(**{"wfile.write.side_effect": BrokenPipeError()})
+        f = Forwarder(gone)
+        result = f.run("daily", {"model": "m", "stream": True, "messages": [{"role": "user", "content": "x"}]}, True)
+        self.assertEqual((result["error"], [c.sock for c in f.open]), ("client_closed", [None]))
+
+    def test_failed_second_request_is_not_remembered(self):
+        saved = self.remembered()
         self.fake.fail_direct = (500, b"{}")
         with self.assertLogs("gateway", "ERROR"):
             self.chat("qwen-auto", memory="on")
@@ -229,7 +261,7 @@ class TestThinkBudget(unittest.TestCase):
         self.assertNotIn("DENKEN", text)                          # the marker never reaches the chat
         self.assertIn("Gedanke 0", text)                          # second request thinks (here with a budget cut)
         second = self.fake.bodies[1]
-        self.assertNotIn("chat_template_kwargs", {k: v for k, v in second.items() if k != "chat_template_kwargs"})
+        self.assertIsNot((second.get("chat_template_kwargs") or {}).get("enable_thinking"), False)
         self.assertNotIn(TRIAGE_HINT, json.dumps(second, ensure_ascii=False))   # instruction only in the triage request
 
     def test_triage_is_on_by_default(self):

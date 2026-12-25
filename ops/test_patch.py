@@ -40,6 +40,16 @@ class TestPatchModes(unittest.TestCase):
             PatchAgent("daily").brew.update()
         self.assertFalse(any("upgrade" in c for c in calls))
 
+    def test_mlx_lm_goes_back_if_the_test_cannot_even_run(self):
+        installed, a = [], PatchAgent("daily")
+        a.pins = {"mlx-lm": "2.0"}
+        run = lambda cmd, **kw: (0, "1.0") if cmd[0] != "pipx" else (installed.append(cmd[-1]), (0, ""))[1]  # noqa: E731
+        with mock.patch.multiple(host, run=run, http_status=lambda url: None, log_change=lambda *x, **k: None,
+                                 ai_stack=mock.Mock(side_effect=OSError("no such file"))):
+            a.mlxlm.update()
+        self.assertEqual((installed, a.r.level), (["mlx-lm==2.0", "mlx-lm==1.0"], lib.FAIL))
+        self.assertIn("no such file", a.r.checks[-1].message)
+
     def test_docker_desktop_uses_own_updater(self):
         calls, versions = [], iter([("4.101.0", "4.102.0"), ("4.102.0", "")])
         a = PatchAgent("daily")

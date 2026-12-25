@@ -3,11 +3,13 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 import testing  # noqa: F401  (first: language, state folder)
 
@@ -402,6 +404,25 @@ class TestRestoreLeavesNoTraces(unittest.TestCase):
                 self.assertIn("ist eingespielt", why)
                 self.assertIn(word, why)
         self.assertIsNone(self.cluster.pause)              # the other steps ran nevertheless
+
+
+class TestMigrated(unittest.TestCase):
+    """Only a proven "same structure" may prevent a restore."""
+    def test_answers(self):
+        from agents import webui_db as db
+        with tempfile.TemporaryDirectory() as d:
+            good, old = Path(d) / "good.db", Path(d) / "old.db"
+            for path, sql in ((good, "create table alembic_version(version_num); insert into alembic_version values ('a1')"), (old, "create table x(y)")):
+                with contextlib.closing(sqlite3.connect(path)) as c:
+                    c.executescript(sql)
+            for backup, pod, answer, want in ((good, "p", (0, '["ok", ["a1"]]'), False), (good, "p", (0, '["ok", ["b2"]]'), True),
+                                              (good, "p", (0, '["row missing", ["a1"]]'), None), (good, "p", (0, '["ok", []]'), None),
+                                              (good, "p", (1, "Error"), None), (good, "p", (0, "warning"), None), (good, "?", (0, '["ok", ["a1"]]'), None),
+                                              (old, "p", (0, '["ok", ["a1"]]'), None), (Path(d) / "none.db", "p", (0, '["ok", ["a1"]]'), None)):
+                with self.subTest(backup=backup.name, pod=pod, answer=answer), \
+                        mock.patch.multiple(db, run=lambda *a, answer=answer, **k: answer, _pods=lambda pod=pod: [pod]):
+                    self.assertIs(db.migrated(backup), want)
+            self.assertFalse((Path(d) / "none.db").exists())
 
 
 class TestWebuiDb(unittest.TestCase):
