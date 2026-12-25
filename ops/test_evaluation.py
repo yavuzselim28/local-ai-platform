@@ -232,9 +232,9 @@ class TestSandbox(unittest.TestCase):
 
     def test_awake_only_during_the_block(self):
         with mock.patch.object(ev.subprocess, "Popen") as popen, self.assertRaises(KeyError), ev.awake():
-            popen.return_value.terminate.assert_not_called()
+            popen.return_value.kill.assert_not_called()
             raise KeyError
-        popen.return_value.terminate.assert_called_once()
+        popen.return_value.kill.assert_called_once()
         with mock.patch.object(ev.subprocess, "Popen", side_effect=OSError), ev.awake():
             pass
 

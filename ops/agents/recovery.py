@@ -26,7 +26,7 @@ from agents import webui_db
 from agents.patch_base import Component, end_group, wait_until
 from agents.versions import _image_tag
 from i18n import tr
-from lib import BACKUP_DIR, ENV, ENVIRONMENT, FAIL, INFO, MEMPALACE_PY, OK, WARN, WEBUI_APP, WEBUI_NS, automatic_backups, http_json, http_status, load_state, read_state, run, save_state
+from lib import BACKUP_DIR, ENV, ENVIRONMENT, FAIL, INFO, MEMPALACE_PY, OK, WARN, WEBUI_APP, WEBUI_NS, automatic_backups, http_json, http_status, load_state, proven_backups, run, save_state
 
 DAY = 86400
 BACKUP_EVERY, TRIAL_EVERY = 0.8 * DAY, 6.5 * DAY       # a bit less than a day and a week: the run does not start to the second
@@ -186,7 +186,7 @@ TRIALS = (("webui", ".db", "Open WebUI", try_webui), ("mempalace", ".tar.gz", "M
 class Recovery(Component):
     def update(self) -> None:
         """The part of the daily run."""
-        if read_state("recovery") is None:
+        if proven_backups() is None:
             self.r.add(tr("Backups"), tr("Backup trial"), WARN, tr("the notes about proven backups cannot be read. No old backup is deleted "
                                                                   "until all newest ones have passed a trial"))
         self.backup()
@@ -211,8 +211,8 @@ class Recovery(Component):
 
     def trials(self) -> bool:
         """True if all backups work. Otherwise the next daily run tries again. The last one that works is never pruned."""
-        complete, state = True, read_state("recovery")
-        good = dict((state or {}).get("good", {}))
+        complete, known = True, proven_backups()
+        good = dict(known or {})
         for kind, suffix, label, trial in TRIALS:
             if kind == "mempalace" and not (ENVIRONMENT.host and MEMPALACE_PY.exists()):
                 continue
@@ -221,8 +221,9 @@ class Recovery(Component):
                 complete = False
                 self.r.add(label, tr("Backup trial"), FAIL, tr("there is no backup"))
                 continue
-            d = tempfile.mkdtemp(prefix="ai-recovery-")
+            d = ""
             try:
+                d = tempfile.mkdtemp(prefix="ai-recovery-")
                 self.r.add(label, tr("Backup trial"), OK, f"{source.name}: {trial(source, Path(d))}")
                 good[kind] = source.name
             except ValueError as e:
@@ -232,8 +233,8 @@ class Recovery(Component):
                 complete = False
                 self.r.add(label, tr("Backup trial"), WARN, tr("{name} could not be tried: {error}", name=source.name, error=e))
             finally:
-                if not wait_until(lambda d=d: deleted(d), 10, 2):
+                if d and not wait_until(lambda d=d: deleted(d), 10, 2):
                     self.r.add(label, tr("Backup trial"), WARN, tr("the copy could not be deleted, please remove it: {folder}", folder=d))
-        if state is not None or complete:       # unreadable notes are only replaced by complete ones
-            save_state("recovery", {**(state or {}), "good": good})
+        if known is not None or complete:       # damaged notes are only replaced by complete ones
+            save_state("recovery", {**load_state("recovery"), "good": good})
         return complete

@@ -21,6 +21,8 @@ LIKELY = 0.1                    # EPSS: probability of being exploited within 30
 SYSTEM = {"kube-system", "local-path-storage"}      # part of Docker Desktop and kind, updated with them
 SCAN_S, SHOWN = 600, 5
 CONFIGS = REPO_DIR / "ops/grype"
+# only for exactly what was looked at, not for another image with the same last name
+EXCEPTIONS = {"ghcr.io/open-webui/open-webui": "open-webui.yaml", f"dir:{PIPX_VENVS / 'mempalace'}": "mempalace.yaml"}
 
 
 def images() -> tuple[dict[str, str], list[str]]:
@@ -51,10 +53,10 @@ def programs() -> dict[str, str]:
     return {f"dir:{p}": p.name for name in ("mlx-lm", "mlx-vlm", "mempalace") if (p := PIPX_VENVS / name).is_dir()}
 
 
-def scan(source: str, name: str) -> dict:
+def scan(source: str) -> dict:
     """{"urgent": {id: text}, "total": number of critical and high ones}; ValueError without a result."""
-    configs = [CONFIGS / "base.yaml", CONFIGS / f"{name.rsplit('/', 1)[-1]}.yaml"]
-    rc, out = run(["grype", source, "-q", "-o", "json", *(x for c in configs if c.is_file() for x in ("-c", str(c)))], timeout=SCAN_S, stderr=False)
+    configs = ["base.yaml", *([EXCEPTIONS[known]] if (known := source.split("@")[0]) in EXCEPTIONS else [])]
+    rc, out = run(["grype", source, "-q", "-o", "json", *(x for c in configs for x in ("-c", str(CONFIGS / c)))], timeout=SCAN_S, stderr=False)
     try:
         matches = json.loads(out)["matches"] if rc == 0 else None
     except (ValueError, KeyError):
@@ -109,7 +111,7 @@ class Scan(Component):
 
         def one(source):
             try:
-                return scan(source, sources[source])
+                return scan(source)
             except (OSError, ValueError, KeyError, TypeError) as e:
                 return e
         with ThreadPoolExecutor(3) as pool:

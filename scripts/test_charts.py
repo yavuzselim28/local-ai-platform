@@ -52,14 +52,18 @@ class TestOpenWebuiChart(unittest.TestCase):
 
     def test_routes_contain_the_defaults(self):
         """Without them ArgoCD never reports the application as in sync."""
-        routes = [d for d in render("charts/gateway").split("\n---\n") if re.search(r"^kind: (HTTP|TLS)Route$", d, re.M)]
-        self.assertEqual(len(routes), 3)
-        for d in routes:
-            for line in re.findall(r"parentRefs: (.*)", d):
-                self.assertIn("group: gateway.networking.k8s.io, kind: Gateway", line)
-            for line in re.findall(r"backendRefs: (.*)", d):
-                self.assertRegex(line, r'group: "", kind: Service, .*weight: 1')
-            self.assertEqual("matches:" in d, "kind: HTTPRoute" in d)
+        parent = r"parentRefs: \[\{group: gateway.networking.k8s.io, kind: Gateway, name: main, namespace: \S+, sectionName: \S+\}\]\n"
+        everything = r"matches: \[\{path: \{type: PathPrefix, value: /\}\}\]\n"
+        backend = r'backendRefs: \[\{group: "", kind: Service, name: %s, port: \d+, weight: 1\}\]\n'
+        routes = {re.search(r"^  name: (\S+)", d, re.M)[1]: d for d in render("charts/gateway").split("\n---\n") if re.search(r"^kind: \w+Route$", d, re.M)}
+        self.assertEqual(sorted(routes), ["argocd", "argocd-to-https", "open-webui"])
+        for name, needs in (("argocd", (parent, backend % "argocd-server")), ("argocd-to-https", (parent, everything)),
+                            ("open-webui", (parent, everything, backend % "open-webui"))):
+            for need in needs:
+                self.assertRegex(routes[name], need)
+
+    def test_names_chat_local_relies_on(self):
+        self.assertRegex(render("charts/gateway"), r"envoyDeployment:\n\s+name: gateway\n")
 
 
 if __name__ == "__main__":

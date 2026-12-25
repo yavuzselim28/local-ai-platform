@@ -31,9 +31,9 @@ printf '%s\\n' "$(basename "$0")$(printf ' %s' "$@") [KUBECONFIG=$KUBECONFIG]" >
 """
 STUBS = {
     "kubectl": 'case "$*" in *readyReplicas*) echo 1;; *sync.revision*) echo "$(git -C "$CHECKOUT" rev-parse HEAD) Synced Healthy";;'
-               ' *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *spec.type*) echo "$GATEWAY_TYPE";;'
+               ' *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *"get svc gateway -n envoy-gateway-system "*spec.type*) echo "$GATEWAY_TYPE";;'
                ' *port-forward*) [ "$FORWARD_STUB" = dies ] && exit 1; touch "$CALLS.port80"; [ "$FORWARD_STUB" = stays ] && exec /bin/sleep 5; exec /bin/sleep 1;;'
-               ' *" logs "*) [ -n "$OTHER_CLUSTER" ] || grep -o "probe=[^ ]*" "$CALLS";; "$FAIL") exit 1;; esac',
+               ' *" logs -n envoy-gateway-system deploy/gateway -c envoy "*) [ -n "$OTHER_CLUSTER" ] || grep -o "probe=[^ ]*" "$CALLS";; "$FAIL") exit 1;; esac',
     "curl": 'case "$*" in *api.github.com*) echo \'{"tag_name": "v9.9.9"}\';;'
             ' *127.0.0.1:80/api/version*) [ -e "$CALLS.port80" ] && [ "$PORT_80" = webui ] && echo \'{"version": "9.9.9"}\';; */api/version*) echo \'{"version": "9.9.9"}\';;'
             ' */health*) echo \'{"daily": true, "memory": true}\';; *127.0.0.1:80) [ -e "$CALLS.port80" ];; esac',
@@ -155,7 +155,10 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("Port 80", p.stderr)
         self.assertEqual([c for c in calls if c.startswith("kubectl ") and "port-forward" in c], [])
-        pattern = next(c for c in calls if c.startswith("sudo pkill")).split(" -f ")[1].split(" [KUBECONFIG")[0]
+        pattern, before = (c.split(" -f ")[1].split(" [KUBECONFIG")[0] for c in calls if c.startswith("sudo pkill"))
+        old = "kubectl --kubeconfig /cluster/kubeconfig --context kind-x port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx"
+        self.assertRegex(old, before)                              # one left over from the time before the gateway
+        self.assertNotRegex(old.replace("kind-x", "docker-desktop"), before)
         mine = "kubectl --kubeconfig /cluster/kubeconfig --context kind-x port-forward svc/gateway 80:80 -n envoy-gateway-system"
         self.assertRegex(mine, pattern)
         self.assertNotRegex(mine.replace("kind-x", "docker-desktop"), pattern)

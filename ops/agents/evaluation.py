@@ -220,7 +220,7 @@ def awake():
         yield
     finally:
         if proc:
-            proc.terminate()
+            proc.kill()             # it has nothing to finish
             proc.wait()
 
 

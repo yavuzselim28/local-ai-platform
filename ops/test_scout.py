@@ -83,11 +83,20 @@ class TestScoutDecision(unittest.TestCase):
         scout.release_notes = lambda *a: "## v1.15.1\ncomplete by now"
         self.assertTrue(scout.auto_ok(scout.assess(u)))
 
-    def test_setup_names_the_objects_in_use(self):
-        items = [{"kind": "HTTPRoute", "apiVersion": "g/v1", "spec": {"rules": [], "hostnames": []}}] * 2
-        with mock.patch.object(scout, "run", lambda *a, **k: (0, json.dumps({"items": items}))):
-            said = self.saved["setup_context"]("Envoy Gateway")
-        self.assertEqual(said.count("HTTPRoute (g/v1): hostnames, rules"), 1)
+    def test_setup_names_every_object_of_the_gateway(self):
+        def said(spec, kinds="httproutes.x\nsecuritypolicies.x"):
+            asked = []
+
+            def run(cmd, **k):
+                asked.append(cmd)
+                return (0, kinds) if "api-resources" in cmd else (0, json.dumps({"items": [{"kind": "Gateway", "apiVersion": "g/v1", "spec": spec}]}))
+            with mock.patch.object(scout, "run", run):
+                return self.saved["setup_context"]("Envoy Gateway"), asked
+        text, asked = said({"tls": {"mode": "Passthrough"}})
+        self.assertIn('Gateway (g/v1) {"tls": {"mode": "Passthrough"}}', text)
+        self.assertIn("securitypolicies.x", asked[-1][2])                       # also what somebody added by hand
+        self.assertNotEqual(text, said({"tls": {"mode": "Terminate"}})[0])        # another setup is assessed again
+        self.assertIn(scout.UNKNOWN, said({}, kinds="")[0])
 
     def test_missing_release_notes_are_marked(self):
         def notes(*releases):
@@ -111,7 +120,7 @@ class TestScoutDecision(unittest.TestCase):
         with mock.patch.object(scout, "run", lambda *a, **k: (1, "refused")):
             for component in ("Envoy Gateway", "ArgoCD"):
                 lines = self.saved["setup_context"](component).splitlines()
-                self.assertEqual([scout.UNKNOWN in line for line in lines if "annotations" not in line], [True, False, True, False] if component != "ArgoCD" else [True] * 4, lines)
+                self.assertEqual([scout.UNKNOWN in line for line in lines if "annotations" not in line], [True, False, True] if component != "ArgoCD" else [True] * 4, lines)
 
     def test_auto_ok(self):
         m = {"source": "daily model", "affects_setup": False}

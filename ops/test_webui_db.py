@@ -711,7 +711,7 @@ class TestWebuiDb(unittest.TestCase):
         with mock.patch.object(self.db, "KEEP", 2), mock.patch.object(lib, "STATE_DIR", self.data / "state"):
             (self.data / "state").mkdir()
             notes = self.data / "state/recovery.json"
-            for broken in ("", "{cut", "[]"):
+            for broken in ("", "{cut", "[]", '{"good": []}', '{"good": {"webui": 5}}', '{"good": {"webui": "x"}}'):
                 notes.write_text(broken)
                 self.db.prune(self.data)
                 self.assertEqual(len(list(self.data.glob("*.db"))), 7)        # not known which one is proven: all stay

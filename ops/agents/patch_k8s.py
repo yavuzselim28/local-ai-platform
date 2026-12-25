@@ -26,9 +26,14 @@ def _delete_certgen_job() -> None:   # jobs are immutable → delete before appl
 def _proxies_follow(version: str) -> bool:
     """Envoy Gateway replaces the Envoy of every gateway itself, a moment after its own start. Their second container has
     its version, so it shows whether that has happened."""
-    rc, out = run(["kubectl", "get", "deploy", "-n", ENVOY, "-l", "app.kubernetes.io/managed-by=envoy-gateway", "-o",
-                   'jsonpath={range .items[*]}{.spec.template.spec.containers[?(@.name=="shutdown-manager")].image}{"\\n"}{end}'], timeout=20, stderr=False)
-    return rc == 0 and all(image.split("@")[0].endswith(f":{version}") for image in out.split())
+    gateways, proxies = (run(["kubectl", "get", *what], timeout=20, stderr=False) for what in (
+        ("gateway", "-A", "-o", 'jsonpath={range .items[*]}{.metadata.name}|{.status.conditions[?(@.type=="Programmed")].status}{"\\n"}{end}'),
+        ("deploy", "-n", ENVOY, "-l", "app.kubernetes.io/managed-by=envoy-gateway", "-o",
+         'jsonpath={range .items[*]}{.metadata.name}|{.spec.template.spec.containers[?(@.name=="shutdown-manager")].image}{"\\n"}{end}')))
+    if gateways[0] or proxies[0]:
+        return False
+    ready, images = ([line.split("|")[1] for line in out.split()] for _, out in (gateways, proxies))
+    return len(images) >= len(ready) and all(r == "True" for r in ready) and all(i.split("@")[0].endswith(f":{version}") for i in images)
 
 
 # Kubernetes components installed from upstream manifests (no Helm): update = new manifest
@@ -82,7 +87,13 @@ def usable(manifest: Path, deploy: str, container: str, version: str) -> bool:
 
 
 class Kubernetes(Component):
+    def _forget_retired(self) -> None:
+        """Queued updates of a component that is no longer part of the platform."""
+        for name in [n for n in load_state("pending") if n not in K8S] if not self.dry_run else ():
+            self._unqueue(name)
+
     def update(self) -> None:
+        self._forget_retired()
         try:
             self._update()
         except StackLeft as e:      # raised at the very end: the updates themselves are done

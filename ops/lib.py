@@ -196,12 +196,21 @@ def automatic_backups(folder: Path, prefix: str, suffix: str) -> list[Path]:
     return [p for *_, p in sorted(found)]
 
 
+def proven_backups() -> dict[str, str] | None:
+    """The last backup per kind that passed a trial (agents/recovery.py), None if the notes about it are damaged."""
+    state = read_state("recovery")
+    good = (state or {}).get("good", {})
+    if state is None or not isinstance(good, dict) or not all(re.fullmatch(rf"{re.escape(k)}-\d{{4}}-\d\d-\d\d_\d{{4}}[\w.-]*", str(v)) for k, v in good.items()):
+        return None
+    return good
+
+
 def prune_backups(folder: Path, prefix: str, suffix: str, keep: int) -> None:
     """Keep the last `keep` automatic backups, and the last one that was proven to work (agents/recovery.py). If nobody can
     tell which one that is, all stay."""
-    if (state := read_state("recovery")) is None:
+    if (good := proven_backups()) is None:
         return
-    proven = state.get("good", {}).get(prefix)
+    proven = good.get(prefix)
     for old in automatic_backups(folder, prefix, suffix)[:-keep]:
         if old.name != proven:
             old.unlink()
@@ -212,6 +221,8 @@ def private_file(dest: Path):
     """A new file for the block, only for the owner. It gets its name only once the block is through: an interrupted backup
     must not look like one."""
     part = dest.with_name(f".{dest.name}.part")
+    for old in dest.parent.glob(f".{dest.name.split('-')[0]}-*.part"):        # of a run that was killed; runs never overlap
+        old.unlink(missing_ok=True)
     try:
         part.unlink(missing_ok=True)
         part.touch(0o600)

@@ -47,7 +47,7 @@ class MemPalace(Component):
         return True, st.get("server", {}).get("version", "?")
 
     def backup(self) -> Path | None:
-        """Stopped service → consistent copy of ~/.mempalace (palace + configuration), keep the last 5."""
+        """Stopped service → consistent copy of ~/.mempalace (palace + configuration), keep the last KEEP_BACKUPS and the proven one."""
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
         dest = new_backup(BACKUP_DIR, "mempalace", ".tar.gz")
         try:

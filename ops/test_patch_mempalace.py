@@ -64,7 +64,7 @@ class TestMemPalacePatch(unittest.TestCase):
     def checks(self, a):
         return {c.name: c for c in a.r.checks if c.area == "MemPalace"}
 
-    def test_backup_excludes_locks_and_keeps_last_five(self):
+    def test_backup_excludes_locks_and_keeps_the_last_ones(self):
         a = self.agent()
         patch.BACKUP_DIR.mkdir()
         for i in range(patch.KEEP_BACKUPS + 1):

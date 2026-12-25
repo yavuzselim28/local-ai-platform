@@ -103,6 +103,22 @@ def _keys(ns: str, cm: str, none: str) -> str:
         return UNKNOWN
 
 
+def _gateway_objects() -> str:
+    """Every object of the Gateway API and Envoy Gateway, whatever kind: also a policy somebody added by hand."""
+    kinds = []
+    for group in ("gateway.networking.k8s.io", "gateway.envoyproxy.io"):
+        rc, out = run(["kubectl", "api-resources", f"--api-group={group}", "--verbs=list", "-o", "name"], timeout=15, stderr=False)
+        if rc or not out.split():
+            return UNKNOWN
+        kinds += out.split()
+    rc, out = run(["kubectl", "get", ",".join(kinds), "-A", "-o", "json"], timeout=30, stderr=False)
+    try:
+        used = sorted(f"{i['kind']} ({i['apiVersion']}) {json.dumps(i['spec'], sort_keys=True)}" for i in json.loads(out)["items"]) if rc == 0 else [UNKNOWN]
+    except (ValueError, KeyError, TypeError):
+        used = [UNKNOWN]
+    return "; ".join(used) or "none"
+
+
 def setup_context(component: str) -> str:
     """What of the component is actually used — so the model checks breaking changes against THIS setup."""
     rc, ver = run(["kubectl", "version", "-o", "json"], timeout=15, stderr=False)
@@ -112,15 +128,8 @@ def setup_context(component: str) -> str:
         k8s = UNKNOWN
     lines = [f"Local single-user cluster (Docker Desktop), Kubernetes {k8s}."]
     if component == "Envoy Gateway":
-        kinds = "gatewayclasses,gateways,httproutes,tlsroutes,envoyproxies"
-        rc, out = run(["kubectl", "get", kinds, "-A", "-o", "json"], timeout=15, stderr=False)
-        try:
-            used = sorted({f"{i['kind']} ({i['apiVersion']}): " + ", ".join(sorted(i["spec"])) for i in json.loads(out)["items"]}) if rc == 0 else [UNKNOWN]
-        except (ValueError, KeyError, TypeError):
-            used = [UNKNOWN]
         lines += ["Installed from the static install.yaml, which includes the CRDs of the Gateway API.",
-                  "Objects in use, with their fields: " + ("; ".join(used) or "none"),
-                  "HTTP on port 80 and TLS passthrough on port 443, no policies or extensions unless listed above."]
+                  "All objects in use, complete: " + _gateway_objects()]
     elif component == "ArgoCD":
         rc, out = run(["kubectl", "get", "applications", "-n", "argocd", "-o", "name"], timeout=15)
         lines += [f"Installed from manifests/install.yaml (without HA), {len(out.split()) if rc == 0 else UNKNOWN} application(s).",

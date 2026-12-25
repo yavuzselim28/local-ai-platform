@@ -90,8 +90,8 @@ class TestK8sUpdates(unittest.TestCase):
                     elif "apply" in cmd:
                         applied.append(Path(cmd[-1]).read_text())
                         return (1, "kaputt") if len(applied) == 1 else (apply_back, "")
-                    if "-l" in cmd:                       # the Envoy of the gateways
-                        return 0, "envoyproxy/gateway:v1.12.7"
+                    if "-l" in cmd or "gateway" in cmd:   # the gateways and their Envoy
+                        return 0, "gateway|envoyproxy/gateway:v1.12.7" if "-l" in cmd else "main|True"
                     return (get, "deployment.apps/x") if "get" in cmd else (ready, "timed out") if "rollout" in cmd else (0, "")
                 patch.run, patch._image_tag = run, lambda ns, d, tag=tag: tag
                 a = PatchAgent("daily").k8s
@@ -101,14 +101,25 @@ class TestK8sUpdates(unittest.TestCase):
                 self.assertEqual("NICHT bestätigt" in a.r.checks[-1].message, not ok)
 
     def test_the_envoy_of_the_gateways_must_follow(self):
-        for out, ok in (((0, "a/b:v1\na/b:v1@sha256:0"), True), ((0, ""), True), ((0, "a/b:v1\na/b:v0"), False), ((0, "a/b:v11"), False), ((1, ""), False)):
-            with self.subTest(out), mock.patch.object(patch, "run", return_value=out):
+        for gateways, proxies, ok in (("m|True", "a|b:v1", True), ("m|True\nn|True", "a|b:v1\nc|b:v1@sha256:0", True), ("", "", True),       # no gateway yet
+                                      ("m|True", "", False), ("m|True", "a|", False), ("m|False", "a|b:v1", False), ("m|", "a|b:v1", False),
+                                      ("m|True\nn|True", "a|b:v1", False), ("m|True", "a|b:v1\nc|b:v0", False), ("m|True", "a|b:v11", False),
+                                      (None, "a|b:v1", False), ("m|True", None, False)):
+            answer = lambda cmd, g=gateways, p=proxies, **k: (lambda out: (int(out is None), out or ""))(g if "gateway" in cmd else p)  # noqa: E731
+            with self.subTest((gateways, proxies)), mock.patch.object(patch, "run", answer):
                 self.assertIs(patch._proxies_follow("v1"), ok)
         cfg, ready = patch.K8S["Envoy Gateway"], mock.Mock(side_effect=[(True, ""), (False, "proxy down")])
-        with mock.patch.multiple(patch, rollout_ok=ready, wait_until=lambda check, *a: check(), run=lambda *a, **k: (0, "x:v1")):
+        with mock.patch.multiple(patch, rollout_ok=ready, wait_until=lambda check, *a: check(), run=lambda cmd, **k: (0, "m|True" if "gateway" in cmd else "x|b:v1")):
             self.assertEqual(patch.Kubernetes._ready(cfg, "v1"), (False, "proxy down"))      # looked at again after the switch
             ready.side_effect = [(True, "")]
             self.assertFalse(patch.Kubernetes._ready(cfg, "v2")[0])
+
+    def test_queue_of_a_retired_component_is_cleared(self):
+        lib.save_state("pending", {"ingress-nginx": {"target": "v1.15.1"}, "ArgoCD": {"target": "v4.0.0"}})
+        a = PatchAgent("daily").k8s
+        a.needs_model, a.component = (lambda: False), lambda name: None
+        a.update()
+        self.assertEqual(list(lib.load_state("pending")), ["ArgoCD"])
 
     def test_newest_version_first_whatever_the_date(self):
         with mock.patch.multiple(patch, _image_tag=lambda *a: "v1.10.1", _gh_releases=lambda repo: ["v1.9.5", "v1.11.2", "v1.12.0"]):

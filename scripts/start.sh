@@ -28,7 +28,9 @@ webui() {
     "${KUBECTL[@]}" logs -n envoy-gateway-system deploy/gateway -c envoy --since=2m 2>/dev/null | grep -q "probe=$PROBE"
 }
 webui_soon() { local _; for _ in $(seq 1 15); do webui && return 0; sleep 1; done; return 1; }   # the access log comes a moment later
-sudo pkill -f "^$(printf '%s' "${KUBECTL[*]} ${FORWARD[*]}" | sed 's/[][\.*^$+?(){}|]/\\&/g')\$" 2>/dev/null
+for old in "${FORWARD[*]}" "port-forward svc/ingress-nginx-controller 80:80 -n ingress-nginx"; do      # the second one: before v1.11.0
+  sudo pkill -f "^$(printf '%s' "${KUBECTL[*]} $old" | sed 's/[][\.*^$+?(){}|]/\\&/g')\$" 2>/dev/null
+done
 sleep 2
 FORWARD_PID=""
 end_forward() { sudo kill "$FORWARD_PID" 2>/dev/null; }   # it belongs to root, a plain kill is refused

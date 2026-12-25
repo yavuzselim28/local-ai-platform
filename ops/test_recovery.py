@@ -25,7 +25,7 @@ class RecoveryCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         self.state = {}
-        self.use(BACKUP_DIR=self.folder, load_state=lambda n: self.state or {}, read_state=lambda n: self.state, save_state=lambda n, d: setattr(self, "state", d))
+        self.use(BACKUP_DIR=self.folder, load_state=lambda n: self.state or {}, proven_backups=lambda: None if self.state is None else self.state.get("good", {}), save_state=lambda n, d: setattr(self, "state", d))
         self.job = Job(lib.Result(agent="recovery"))
         self.job.k8s_ready = lambda: True
 
@@ -133,6 +133,14 @@ class TestTrials(RecoveryCase):
             rec.Recovery(self.job).update()
         self.assertEqual(self.state["good"], {"webui": "webui-2026-12-20_093000.db"})
         self.assertIn(lib.WARN, [level for _, level in self.checks()])
+
+    def test_no_room_for_a_copy_does_not_stop_the_others(self):
+        self.database()
+        with mock.patch.object(rec, "TRIALS", (("webui", ".db", "Open WebUI", lambda *a: "fine"),) * 2), \
+                mock.patch.object(rec.tempfile, "mkdtemp", side_effect=[OSError("disk full"), tempfile.mkdtemp()]):
+            self.assertFalse(rec.Recovery(self.job).trials())
+        self.assertEqual([level for _, level in self.checks()], [lib.WARN, lib.OK])
+        self.assertIn("webui", self.state["good"])
 
     def test_only_a_refusal_proves_the_password(self):
         self.assertIsNone(rec.post_status(f"http://127.0.0.1:{rec.free_port()}/mcp", {}))        # nobody there is no refusal

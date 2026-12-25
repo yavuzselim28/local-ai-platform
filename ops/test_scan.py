@@ -20,7 +20,7 @@ def match(name, severity="Critical", epss=0.0, exploited=False, fixed=(), relate
 class TestScan(unittest.TestCase):
     def result(self, *matches, rc=0, out=None):
         with mock.patch.object(s, "run", return_value=(rc, out if out is not None else json.dumps({"matches": list(matches)}))):
-            return s.scan("dir:/x", "a/mempalace")
+            return s.scan("dir:/x")
 
     def test_only_what_matters_is_urgent(self):
         r = self.result(match("CVE-1", exploited=True, fixed=["1.1"]), match("CVE-2", epss=.5), match("CVE-3", epss=.01),
@@ -58,7 +58,7 @@ class TestScan(unittest.TestCase):
     def check(self, results, images=None, database=0):
         job = Job(lib.Result(agent="scan"))
         with mock.patch.multiple(s, programs=lambda: {k: k for k in results}, images=images or (lambda: ({}, [])), run=lambda *a, **k: (database, ""),
-                                 scan=mock.Mock(side_effect=lambda source, name: results[source]() if callable(results[source]) else results[source])), \
+                                 scan=mock.Mock(side_effect=lambda source: results[source]() if callable(results[source]) else results[source])), \
                 mock.patch.object(s.shutil, "which", return_value="/x/grype"):
             return s.Scan(job).check(), [(c.name, c.level) for c in job.r.checks]
 
@@ -94,11 +94,14 @@ class TestScan(unittest.TestCase):
                 self.assertRegex(entry, r"package: \{name: \S+, version: \S+\}\n +reason: \".{20,}\"")
 
     def test_exceptions_only_for_what_was_looked_at(self):
-        for name, files in (("mempalace", ["base.yaml", "mempalace.yaml"]), ("open-webui/open-webui", ["base.yaml", "open-webui.yaml"]),
-                            ("other/chroma-server", ["base.yaml"])):
-            with mock.patch.object(s, "run", return_value=(0, '{"matches": []}')) as run:
-                s.scan("x", name)
-                self.assertEqual([Path(a).name for a in run.call_args[0][0] if a.endswith(".yaml")], files)
+        self.assertEqual(sorted(s.EXCEPTIONS.values()), sorted(f.name for f in s.CONFIGS.glob("*.yaml") if f.name != "base.yaml"))
+        with mock.patch.object(Path, "is_dir", return_value=True):
+            self.assertIn(next(k for k in s.EXCEPTIONS if k.startswith("dir:")), s.programs())
+        for source, more in (*s.EXCEPTIONS.items(), ("ghcr.io/open-webui/open-webui@sha256:1", "open-webui.yaml"),
+                             ("evil.io/x/open-webui@sha256:1", None), ("dir:/x/mempalace", None), ("x.io/mempalace", None)):
+            with self.subTest(source), mock.patch.object(s, "run", return_value=(0, '{"matches": []}')) as run:
+                s.scan(source)
+                self.assertEqual([Path(a).name for a in run.call_args[0][0] if a.endswith(".yaml")], ["base.yaml", *filter(None, [more])])
 
     def test_missing_grype_is_no_clean_result(self):
         job = Job(lib.Result(agent="scan"))
