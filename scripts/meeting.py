@@ -135,7 +135,7 @@ def text_of(given):
         return given
     if sys.stdin.isatty():
         print(tr("Message, end with Ctrl-D:"), file=sys.stderr)
-    return sys.stdin.read()
+    return sys.stdin.read(100_000)       # far more than a message may have, so it is refused and not cut
 
 
 def main(argv=None):
@@ -146,8 +146,9 @@ def main(argv=None):
     if a.command == "start":
         print(tr("Meeting #{topic} opened.", topic=room.start(text_of(a.text))))
         return
-    view = room.read(getattr(a, "topic", None))
-    if a.command in ("stop", "send", "decide") and a.topic is None and len(view["topics"]) > 1:
+    writes = a.command in ("stop", "send", "decide")
+    view = room.read(getattr(a, "topic", None), last=0 if writes else -1)
+    if writes and a.topic is None and len(view["topics"]) > 1:
         raise ValueError(tr("Several topics are open. Choose one with --topic NUMBER."))
     topic = view["id"]
     if a.command == "stop":

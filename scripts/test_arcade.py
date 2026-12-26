@@ -294,6 +294,17 @@ class TestArcade(unittest.TestCase):
                 self.assertEqual(arcade.jobs(line), seen)
             self.assertEqual(arcade.jobs([line[0] + " --dry-run"]), {"patch": "dry"})
 
+    def test_checkout_with_spaces_in_its_path(self):
+        with tempfile.TemporaryDirectory(suffix=" my projects") as d:
+            root = Path(d)
+            (root / "ops/agents").mkdir(parents=True)
+            for name in ("ops/ops.py", "ops/agents/patch.py", "ops/agents/quality.py"):
+                (root / name).touch()
+            self.assertEqual(arcade.jobs([f"/usr/bin/python3 {root}/ops/ops.py patch --dry-run"]), {"patch": "dry"})
+            self.assertTrue(arcade.reviewing([f"python3 {root}/ops/agents/quality.py --release"]))
+            self.assertFalse(arcade.reviewing([f"python3 {root}/ops/agents/quality.py --status"]))
+        self.assertEqual(arcade.jobs([f"python3 /x/other.py {root}/ops/ops.py patch"]), {})
+
     def test_an_aborted_review_is_over(self):
         self.assertTrue(arcade.reviewing(["python3 ops/agents/quality.py --pre-push"]))
         self.assertEqual((arcade.jobs(["python3  "]), arcade.reviewing(["python3  "])), ({}, False))

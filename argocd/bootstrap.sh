@@ -39,18 +39,33 @@ RAISED='{"cpu":"500m","memory":"200Mi"}'
 kindnet() { "${KUBECTL[@]}" --request-timeout=15s -n kube-system "$@"; }
 limits() { kindnet get daemonset kindnet -o 'jsonpath={.spec.template.spec.containers[?(@.name=="kindnet-cni")].resources.limits}' 2>/dev/null | tr -d ' ' || true; }
 rolled_out() { "${KUBECTL[@]}" -n kube-system rollout status daemonset/kindnet --timeout=60s; }
+# Where the container is, and whether this was tried before without success: "new 0" or "failed 0": a sidecar may come first.
+MARK=local-ai-platform/raised-limits
+where() {
+  local found names name n=0
+  found="$(kindnet get daemonset kindnet -o "jsonpath={.metadata.annotations.$MARK}|{.spec.template.spec.containers[*].name}" 2>/dev/null || true)"
+  names="${found#*|}"
+  for name in $names; do [ "$name" = kindnet-cni ] && break; n=$((n + 1)); done
+  found="${found%%|*}"
+  echo "${found:-new} $n"
+}
 # In one step and only from the expected values, so nobody else's change is overwritten.
 change() {
-  local at=/spec/template/spec/containers/0
+  local at=/spec/template/spec/containers/$INDEX
   kindnet patch daemonset kindnet --type=json -p "[{\"op\":\"test\",\"path\":\"$at/name\",\"value\":\"kindnet-cni\"},\
 {\"op\":\"test\",\"path\":\"$at/resources/limits\",\"value\":$1},{\"op\":\"replace\",\"path\":\"$at/resources/limits\",\"value\":$2}]"
 }
-if [ "$(limits)" = "$DEFAULT" ]; then
+back() { change "$RAISED" "$DEFAULT" || [ "$(limits)" = "$DEFAULT" ]; }      # the answer may have got lost
+if [ "$(limits)" = "$DEFAULT" ]; then read -r TRIED INDEX <<<"$(where)"; else TRIED=no; fi
+if [ "$TRIED" = failed ]; then
+  echo "⚠️  kindnet did not start with higher limits before, so it keeps its own. To try again: ${KUBECTL[*]} -n kube-system annotate daemonset kindnet $MARK-" >&2
+elif [ "$TRIED" = new ]; then
   change "$DEFAULT" "$RAISED" || true      # an error does not mean that nothing happened
   if [ "$(limits)" = "$DEFAULT" ]; then
     echo "⚠️  The limits of kindnet could not be raised (500m CPU, 200Mi), it runs as before" >&2
   elif ! rolled_out; then
-    { change "$RAISED" "$DEFAULT" && rolled_out; } ||
+    kindnet annotate daemonset kindnet "$MARK=failed" --overwrite >/dev/null || true      # not again with every call
+    { back && rolled_out; } ||
       { echo "✗ The network (kindnet) does not come up again, ArgoCD was not changed. See: ${KUBECTL[*]} -n kube-system get pods" >&2; exit 1; }
     echo "⚠️  kindnet did not start with higher limits and has its old ones again" >&2
   fi

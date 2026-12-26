@@ -268,7 +268,7 @@ The dashboard shows interactive Claude Code status for this account, plus open C
 Recent Codex activity means a file changed in the last 30 seconds. Only the file metadata is checked.
 Tool labels are sampled from running child processes. Short commands can be missed.
 The Qwen robot shows current gateway activity and labels the last ten seconds of completed phases separately.
-Restart the gateway after upgrading to enable live labels. Older gateways only provide logs and review signals.
+Restart the gateway after upgrading to enable live labels; they also need a gateway key, without one it does not say what it is working on. Older gateways only provide logs and review signals.
 During the daily run it shows the current step, for every checkout on this Mac. Runs started with a relative path are not seen.
 Activity history stays in the browser tab and resets on reload.
 The page needs the token in the address that the command prints or opens, so other accounts of this Mac see nothing. It changes with every start.

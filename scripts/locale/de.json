@@ -1056,5 +1056,9 @@
   "The connection to Grafana ended. Start ai grafana again.": "Die Verbindung zu Grafana ist beendet. ai grafana neu starten.",
   "not set up yet — once: {repo_dir}/argocd/bootstrap.sh": "noch nicht eingerichtet — einmalig: {repo_dir}/argocd/bootstrap.sh",
   "Prometheus does not answer": "Prometheus antwortet nicht",
-  "no alerts (ai grafana)": "keine Warnungen (ai grafana)"
+  "no alerts (ai grafana)": "keine Warnungen (ai grafana)",
+  "usage limit reached": "Nutzungslimit erreicht",
+  "not signed in: start {agent} once in the terminal": "nicht angemeldet: {agent} einmal im Terminal starten",
+  "ended with an error (code {code})": "mit einem Fehler beendet (Code {code})",
+  "ended with an error ({code})": "mit einem Fehler beendet ({code})"
 }

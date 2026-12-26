@@ -1,12 +1,15 @@
 """Offline checks for the project room. No live model calls or project messages."""
 import concurrent.futures
+import contextlib
 import io
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -121,6 +124,43 @@ class TestMeeting(unittest.TestCase):
             reply = meeting_mcp.dispatch({"id": 7, "method": "ping", "params": params}, self.room, "claude")
             self.assertEqual((reply["id"], reply["error"]["code"]), (7, -32602))
         self.assertEqual(meeting_mcp.dispatch({"id": 7, "method": "ping"}, self.room, "claude")["result"], {})
+
+    def test_long_topic(self):
+        topic = self.room.start("0")
+        for i in range(1, 120):
+            self.room.post(topic, str(i))
+        newest = meeting_mcp.call(self.room, "codex", "room_read", {})["messages"]
+        self.assertEqual((len(newest), newest[-1]["text"]), (100, "119"))
+        later = meeting_mcp.call(self.room, "codex", "room_read", {"after": newest[0]["id"]})["messages"]
+        self.assertEqual(len(later), 99)
+
+    def test_a_waiting_read_does_not_block_the_client(self):
+        topic, out, lines = self.room.start("hello"), io.StringIO(), queue.Queue()
+
+        def ask(number, method, **params):
+            lines.put(json.dumps({**({"id": number} if number else {}), "method": method, "params": params}) + "\n")
+
+        def replies(*expected):
+            end = time.monotonic() + 10
+            while [json.loads(x)["id"] for x in out.getvalue().splitlines()] != list(expected):
+                self.assertLess(time.monotonic(), end, out.getvalue())
+                time.sleep(0.02)
+        with patch.object(meeting_mcp.sys, "stdin", iter(lines.get, None)), contextlib.redirect_stdout(out):
+            server = threading.Thread(target=meeting_mcp.serve, args=(self.room, "codex"), daemon=True)
+            server.start()
+            for number in (1, 2):
+                ask(number, "tools/call", name="room_read", arguments={"after": 1, "wait": 25})
+            ask(3, "ping")
+            replies(3)
+            ask(None, "notifications/cancelled", requestId=1)
+            time.sleep(0.5)                 # the cancelled one ends without an answer
+            self.room.post(topic, "news")
+            replies(3, 2)
+            lines.put("no json\n")
+            replies(3, 2, None)
+            lines.put(None)
+            server.join(5)
+            self.assertFalse(server.is_alive())
 
     def test_two_stdio_clients(self):
         home = self.root / "home"

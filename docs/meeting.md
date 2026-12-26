@@ -60,3 +60,6 @@ their model providers when asked to read them. Keep secrets out of the inbox.
 SQLite history stays in plain text under
 `~/Library/Application Support/local-ai-platform/meetings/`, keyed by the
 absolute common Git directory. A separate clone has its own inbox.
+
+Whether the installed versions of Claude and Codex keep to these limits shows `python3 scripts/test_meeting_answers.py --live`
+(one short question to each of them).

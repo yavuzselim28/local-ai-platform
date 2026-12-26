@@ -1,4 +1,5 @@
 """Gateway phase tracking uses labels only, including for overlapping requests."""
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +22,26 @@ class TestActivity(unittest.TestCase):
                 raise BrokenPipeError
             self.assertEqual(tracker.snapshot(), {"active": {"chat": 1}, "recent": ["eval"]})
         self.assertFalse(tracker.snapshot()["active"])
+
+    def test_requests_of_several_threads(self):
+        tracker, together, done = Activity(), threading.Barrier(9, timeout=10), threading.Barrier(9, timeout=10)
+
+        def request():
+            for _ in range(200):
+                with tracker.track("chat"):
+                    pass
+            with tracker.track("chat"):
+                together.wait()
+                done.wait()
+        threads = [threading.Thread(target=request, daemon=True) for _ in range(8)]
+        for t in threads:
+            t.start()
+        together.wait()
+        self.assertEqual(tracker.snapshot()["active"], {"chat": 8})
+        done.wait()
+        for t in threads:
+            t.join(10)
+        self.assertEqual((tracker.snapshot()["active"], [t for t in threads if t.is_alive()]), ({}, []))
 
     def test_short_phases_expire(self):
         tracker = Activity()

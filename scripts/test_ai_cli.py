@@ -345,6 +345,12 @@ class TestEnvironment(unittest.TestCase):
         env = self.load('{"name": "x", "context": "kind-x", "kubeconfig": "/k", "updates": "release", "host": false}')
         self.assertEqual(env.kubectl, ["--kubeconfig", "/k", "--context", "kind-x"])
 
+    def test_monitoring_is_on_or_off(self):
+        self.assertFalse(self.load('{"monitoring": false}').monitored)
+        for value in ("1", "0", '"yes"', "[]"):
+            with self.subTest(value), self.assertRaises(SystemExit):
+                self.load(f'{{"monitoring": {value}}}')
+
     def test_daily_run_has_its_own_name_and_time(self):
         self.assertEqual((self.load(None).daily_job, self.load(None).daily_time), ("ops-daily", "09:30"))
         env = self.load('{"name": "x", "context": "kind-x", "host": false}')

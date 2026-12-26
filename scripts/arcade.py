@@ -83,7 +83,12 @@ def python_args(lines):
     """The arguments of every Python process: script first."""
     for line in lines:
         match = re.match(r"^\s*(?:\S*/)?[Pp]ython[\d.]*\s+(?:-[IBu] +)?(.+)$", line)
-        if match and match[1].strip():
+        if not match or not match[1].strip():
+            continue
+        known = re.match(r"(/.*?/ops/(?:ops|agents/evaluation|agents/quality)\.py)(?: +(.*))?$", match[1])
+        if known and " " in known[1] and Path(known[1]).is_file():       # the path itself may contain spaces
+            yield [known[1], *(known[2] or "").split()]
+        else:
             yield match[1].split()
 
 

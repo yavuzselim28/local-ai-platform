@@ -31,7 +31,9 @@ printf '%s\\n' "$(basename "$0")$(printf ' %s' "$@") [KUBECONFIG=$KUBECONFIG]" >
 """
 STUBS = {
     "kubectl": 'case "$*" in *readyReplicas*) echo 1;; *sync.revision*) echo "$(git -C "$CHECKOUT" rev-parse HEAD) Synced Healthy";;'
-               ' *"get daemonset kindnet"*) [ -z "$KINDNET_STAYS" ] && grep -q "patch daemonset kindnet" "$CALLS" || printf "%s" "$KINDNET";;'
+               ' *"get daemonset kindnet"*raised-limits*) printf "%s" "${KINDNET_WHERE:-|kindnet-cni}";;'
+               ' *"get daemonset kindnet"*) [ -z "$KINDNET_STAYS" ] && grep -q "patch daemonset kindnet" "$CALLS" &&'
+               ' ! { [ -n "$KINDNET_BACK" ] && [ "$(grep -c "patch daemonset kindnet" "$CALLS")" = 2 ]; } || printf "%s" "$KINDNET";;'
                ' *"rollout status daemonset/kindnet"*) [ "$KINDNET_ROLLOUT" = fails ] && exit 1;'
                ' [ "$KINDNET_ROLLOUT" = "fails once" ] && [ "$(grep -c "rollout status daemonset/kindnet" "$CALLS")" = 1 ] && exit 1; exit 0;;'
                '  *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *"get svc gateway -n envoy-gateway-system "*spec.type*) echo "$GATEWAY_TYPE";;'
@@ -111,8 +113,8 @@ class TestClusterOfTheCheckout(unittest.TestCase):
             self.assert_only_target(calls, 0)
             return p, [c.split(" [KUBECONFIG")[0].split(" ", 5)[5] for c in calls]
         quick = "--request-timeout=15s -n kube-system "
-        def change(old, new):
-            at = "/spec/template/spec/containers/0"
+        def change(old, new, index=0):
+            at = f"/spec/template/spec/containers/{index}"
             return quick + "patch daemonset kindnet --type=json -p " + json.dumps([
                 {"op": "test", "path": at + "/name", "value": "kindnet-cni"}, {"op": "test", "path": at + "/resources/limits", "value": old},
                 {"op": "replace", "path": at + "/resources/limits", "value": new}], separators=(",", ":"))
@@ -121,17 +123,23 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         wait = "-n kube-system rollout status daemonset/kindnet --timeout=60s"
         default, target = '{"cpu":"100m","memory":"50Mi"}', " ".join(TARGET) + " "
         apply = "--request-timeout=30s apply -f -"
-        get, *rest = bootstrap(KINDNET=default)[1]
+        get, where, *rest = bootstrap(KINDNET=default)[1]
         self.assertIn("get daemonset kindnet", get)
         self.assertEqual(rest, [limits, get, wait, apply])
+        mark = quick + "annotate daemonset kindnet local-ai-platform/raised-limits=failed --overwrite"
+        self.assertIn(change(few, more, 1), bootstrap(KINDNET=default, KINDNET_WHERE="|sidecar kindnet-cni")[1])
+        p, calls = bootstrap(KINDNET=default, KINDNET_WHERE="failed|kindnet-cni")          # not again with every call
+        self.assertEqual((calls, "raised-limits-" in p.stderr), ([get, where, apply], True))
+        p, calls = bootstrap(KINDNET=default, KINDNET_ROLLOUT="fails once", KINDNET_BACK="1", FAIL=target + undo)      # back, but the answer got lost
+        self.assertEqual(calls, [get, where, limits, get, wait, mark, undo, get, wait, apply])
         self.assert_only_target(self.calls.read_text().splitlines(), 5)
         for other in ("", '{"memory":"50Mi"}', '{"cpu":"2","memory":"50Mi"}', '{"cpu":"100m","memory":"200Mi"}'):   # another network, or on purpose
             self.assertEqual(bootstrap(KINDNET=other)[1], [get, apply])
         for env, calls_after, warns in (({"KINDNET_STAYS": "1"}, [], True), ({"KINDNET_STAYS": "1", "FAIL": target + limits}, [], True), ({"FAIL": target + limits}, [wait], False),      # refused; done, but the answer got lost
-                                        ({"KINDNET_ROLLOUT": "fails once"}, [wait, undo, wait], True)):
+                                        ({"KINDNET_ROLLOUT": "fails once"}, [wait, mark, undo, wait], True)):
             with self.subTest(env):
                 p, calls = bootstrap(KINDNET=default, **env)
-                self.assertEqual((calls, "kindnet" in p.stderr), ([get, limits, get, *calls_after, apply], warns))
+                self.assertEqual((calls, "kindnet" in p.stderr), ([get, where, limits, get, *calls_after, apply], warns))
         for env in ({"KINDNET_ROLLOUT": "fails"}, {"KINDNET_ROLLOUT": "fails once", "FAIL": target + undo}):
             p, calls = bootstrap(1, KINDNET=default, **env)
             self.assertNotIn(apply, calls, "the network is down: change nothing else")

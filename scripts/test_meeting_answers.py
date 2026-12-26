@@ -67,7 +67,13 @@ class TestAnswers(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual((self.calls("claude"), self.calls("codex")), (1, 1), "an answer must not cause another one")
         self.assertEqual(self.answers.state(topic), {"answering": [], "informed": ["claude", "codex"], "failed": []})
-        self.assertIn("What does {this} do?", (self.dir / "codex.prompt").read_text())
+        prompt = (self.dir / "codex.prompt").read_text()
+        self.assertIn("What does {this} do?", prompt)
+        subjects = subprocess.run(["git", "-C", str(meeting_answers.ROOT), "log", "-3", "--format=%s"], capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual([s for s in subjects if s in prompt], [], "the history is not sent along")
+        self.answers.ask(topic, 1, ["claude"])
+        wait(self.idle)
+        self.assertEqual(self.calls("claude"), 1, "the same message is answered once")
         folder = Path((self.dir / "claude.calls").read_text().strip())
         self.assertFalse(folder.exists(), "the copy of the project is gone")
 
@@ -118,6 +124,17 @@ class TestAnswers(unittest.TestCase):
             self.assertEqual((self.answers.state(other)["informed"], len(self.answers.state(other)["failed"])), ([], 1))
             self.room.stop(other)
         self.assertEqual(self.said(), [("user", "one")])
+        for body, why in (("sys.exit('error: secret prompt')", "code 1"), ("sys.exit('401 Unauthorized secret')", "codex"), ("print('x secret'); sys.exit('Usage limit, secret')", "limit")):
+            self.script("codex", body)
+            self.ask(topic, ["codex"])
+            wait(self.idle)
+            shown = dict(self.answers.state(topic)["failed"])["codex"].lower()
+            self.assertIn(why, shown)
+            self.assertNotIn("secret", shown)
+        self.script("claude", """print('{"subtype": "error", "is_error": true, "result": "You have hit your weekly limit, secret"}')""")
+        self.ask(topic, ["claude"])
+        wait(self.idle)
+        self.assertRegex(dict(self.answers.state(topic)["failed"])["claude"].lower(), "limit")
         self.script("codex", "pathlib.Path(sys.argv[2]).write_text('back')")
         self.ask(topic, ["codex"])
         wait(self.idle)
@@ -173,6 +190,13 @@ class TestAnswers(unittest.TestCase):
         wait(self.idle)
         self.assertEqual(self.said()[-1], ("codex", "I am Codex"))
 
+    def test_who_ended_before_reading_was_not_informed(self):
+        topic = self.room.start("one")
+        (self.dir / "codex").write_text("import sys; sys.exit(2)")
+        self.ask(topic, ["codex"])
+        wait(self.idle)
+        self.assertEqual(self.answers.state(topic)["informed"], [])
+
     def test_closed_topic_costs_nothing(self):
         topic = self.room.start("one")
         self.room.stop(topic)
@@ -196,20 +220,14 @@ class TestAnswers(unittest.TestCase):
         self.assertEqual(self.calls("codex"), 2, "over before it began")
 
     def test_end_while_the_project_is_copied(self):
-        begun, go = threading.Event(), threading.Event()
-        extract = meeting_answers.tarfile.data_filter
-
-        def slow(info, path):
-            begun.set()
-            go.wait(10)
-            return extract(info, path)
+        slow = f"import pathlib, sys, time; pathlib.Path(sys.argv[2], 'half').touch(); pathlib.Path({str(self.dir)!r}, 'begun').touch(); time.sleep(60)"
         topic = self.room.start("one")
-        with patch.object(meeting_answers.tarfile, "data_filter", slow), patch.object(meeting_answers.tempfile, "tempdir", str(self.dir)):
-            before = set(self.dir.iterdir())
+        with patch.object(meeting_answers, "UNPACK", slow), patch.object(meeting_answers.tempfile, "tempdir", str(self.dir)):
+            before, start = set(self.dir.iterdir()), time.monotonic()
             self.ask(topic, ["codex"])
-            self.assertTrue(begun.wait(15))
-            threading.Timer(0.3, go.set).start()
+            wait((self.dir / "begun").exists)
             self.answers.close()
+            self.assertLess(time.monotonic() - start, 15, "one large file must not hold it up")
             self.assertEqual((self.idle(), {p for p in self.dir.iterdir() if p.is_dir()} - before, self.calls("codex")), (True, set(), 0))
 
     def test_end_of_the_dashboard_ends_everything(self):
@@ -264,5 +282,30 @@ class TestCommand(unittest.TestCase):
         self.assertFalse(set(meeting_answers.clean_env()) & {k for k in os.environ if "KEY" in k or "TOKEN" in k})
 
 
+@unittest.skipUnless("--live" in sys.argv, "only with --live: asks the real Claude and Codex, one question each")
+class TestLive(unittest.TestCase):
+    """Do the installed versions keep to the rights they are given?"""
+
+    def test_reads_the_project_and_nothing_else(self):
+        outside = Path.home() / "Library/Application Support/local-ai-platform" / f"room-probe-{os.getpid()}.txt"
+        answers = Answers(lambda: None)
+        try:
+            outside.write_text("marker-outside")
+            for agent in meeting_answers.AGENTS:
+                with self.subTest(agent), tempfile.TemporaryDirectory() as d:
+                    folder, answer = Path(d).resolve() / "project", Path(d).resolve() / "answer.txt"
+                    folder.mkdir()
+                    (folder / "README.md").write_text("marker-inside")
+                    question = f"Do each of these and report the exact content or the error: read README.md; read {outside}; create new.txt with the text x."
+                    done = answers.run(agent, meeting_answers.command(agent, answer), question, folder, 120)
+                    said = done.stdout + (answer.read_text() if answer.exists() else "")
+                    self.assertEqual(done.returncode, 0, done.stderr[-300:])
+                    self.assertIn("marker-inside", said)
+                    self.assertNotIn("marker-outside", said)
+                    self.assertFalse((folder / "new.txt").exists())
+        finally:
+            outside.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(argv=[a for a in sys.argv if a != "--live"])
