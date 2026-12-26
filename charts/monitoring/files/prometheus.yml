@@ -9,12 +9,14 @@ scrape_configs:
     metric_relabel_configs:
       - {source_labels: [__name__], regex: prometheus_(tsdb_head_series|tsdb_storage_blocks_bytes|tsdb_wal_storage_size_bytes|rule_evaluation_failures_total|config_last_reload_successful)|process_resident_memory_bytes, action: keep}
 
+  # Without TLS, like the chats of Open WebUI: the way from the Docker VM to the Mac does not leave this computer. The key opens numbers only.
   - job_name: ai-gateway
     scrape_timeout: 10s
     authorization: {credentials_file: /etc/metrics-key/key}
     static_configs: [{targets: ["{{ .Values.aiGateway }}"]}]
 
   # The kubelet of kind and Docker Desktop signs its own certificate, there is nothing to check it against.
+  # The way there stays inside the VM. Asking through the API server instead would need nodes/proxy, which can run commands in every pod.
   - job_name: kubelet
     scheme: https
     metrics_path: /metrics/cadvisor

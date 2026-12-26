@@ -98,6 +98,12 @@ class TestGrafanaCommand(unittest.TestCase):
         browser.assert_called_once()
         process.terminate.assert_called_once()
 
+    def test_a_connection_that_does_not_end_is_killed(self):
+        process = mock.Mock(**{"poll.return_value": 1})
+        process.wait.side_effect = [ai_grafana.subprocess.TimeoutExpired("kubectl", 5), 0]
+        self.assertEqual(self.run_main(process=process, answers=False)[0], 1)
+        process.kill.assert_called_once()
+
     def test_says_why_it_does_not_start(self):
         self.assertEqual(self.run_main(taken=True)[:2], (1, []))
         code, started, err, _ = self.run_main(env=Environment(name="prod", context="x"))

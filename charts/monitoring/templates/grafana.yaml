@@ -1,31 +1,5 @@
 # Everything in Grafana comes from git, so it has no volume, no account and nothing to log in to: whoever reaches it may look.
-# It is only reachable with ai grafana (kubectl port-forward on this Mac). To change a dashboard: edit it in files/dashboards.
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: grafana
-  namespace: {{ .Release.Namespace }}
-data:
-  datasource.yaml: |
-    apiVersion: 1
-    datasources:
-      - name: Prometheus
-        uid: prometheus
-        type: prometheus
-        access: proxy
-        url: http://prometheus:9090
-        isDefault: true
-        editable: false
-        jsonData: {httpMethod: POST, timeInterval: 30s, manageAlerts: true}
-  dashboards.yaml: |
-    apiVersion: 1
-    providers:
-      - name: git
-        folder: Local AI platform
-        type: file
-        allowUiUpdates: false
-        options: {path: /etc/grafana/dashboards}
----
+# From outside the cluster only ai grafana gets there (kubectl port-forward on this Mac); the pods of this cluster could, too. To change a dashboard: edit it in files/dashboards.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -48,6 +22,8 @@ spec:
   template:
     metadata:
       labels: {app: grafana}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/grafana-config.yaml") . | sha256sum }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

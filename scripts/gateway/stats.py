@@ -22,7 +22,10 @@ class StatsWriter:
         self._lock = threading.Lock()
 
     def write(self, **fields) -> None:
-        self.observe(**fields)
+        try:
+            self.observe(**fields)
+        except Exception as e:      # numbers must never disturb an answer
+            log.warning("metrics: %s", type(e).__name__)
         line = json.dumps({"ts": round(time.time(), 1), **fields}, ensure_ascii=False) + "\n"
         try:
             with self._lock:

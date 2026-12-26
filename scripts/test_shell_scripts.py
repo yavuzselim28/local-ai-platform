@@ -31,7 +31,7 @@ printf '%s\\n' "$(basename "$0")$(printf ' %s' "$@") [KUBECONFIG=$KUBECONFIG]" >
 """
 STUBS = {
     "kubectl": 'case "$*" in *readyReplicas*) echo 1;; *sync.revision*) echo "$(git -C "$CHECKOUT" rev-parse HEAD) Synced Healthy";;'
-               ' *"get daemonset kindnet"*raised-limits*) printf "%s" "${KINDNET_WHERE:-|kindnet-cni}";;'
+               ' *"get daemonset kindnet"*raised-limits*) [ "$KINDNET_WHERE" != fails ] || exit 1; printf "%s" "${KINDNET_WHERE:-|kindnet-cni}";;'
                ' *"get daemonset kindnet"*) [ -z "$KINDNET_STAYS" ] && grep -q "patch daemonset kindnet" "$CALLS" &&'
                ' ! { [ -n "$KINDNET_BACK" ] && [ "$(grep -c "patch daemonset kindnet" "$CALLS")" = 2 ]; } || printf "%s" "$KINDNET";;'
                ' *"rollout status daemonset/kindnet"*) [ "$KINDNET_ROLLOUT" = fails ] && exit 1;'
@@ -130,6 +130,8 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.assertIn(change(few, more, 1), bootstrap(KINDNET=default, KINDNET_WHERE="|sidecar kindnet-cni")[1])
         p, calls = bootstrap(KINDNET=default, KINDNET_WHERE="failed|kindnet-cni")          # not again with every call
         self.assertEqual((calls, "raised-limits-" in p.stderr), ([get, where, apply], True))
+        p, calls = bootstrap(KINDNET=default, KINDNET_WHERE="fails")          # perhaps it was marked
+        self.assertEqual((calls, "kindnet" in p.stderr), ([get, where, apply], True))
         p, calls = bootstrap(KINDNET=default, KINDNET_ROLLOUT="fails once", KINDNET_BACK="1", FAIL=target + undo)      # back, but the answer got lost
         self.assertEqual(calls, [get, where, limits, get, wait, mark, undo, get, wait, apply])
         self.assert_only_target(self.calls.read_text().splitlines(), 5)

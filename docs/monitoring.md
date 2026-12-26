@@ -37,32 +37,40 @@ The rules are in `charts/monitoring/files/rules.yml`. They appear on the Overvie
 On in dev, off in other clusters, because each needs 0.4 to 0.8 GB of the memory all clusters share. To change that, put
 `"monitoring": true` or `false` into `environment.json` (README of [ops](../ops/README.md), several clusters) and run
 `argocd/bootstrap.sh` again, with the `--revision` the cluster follows. Switched off, the programs go and the volume with the history
-stays; delete it with `kubectl -n monitoring delete pvc prometheus`.
+stays; delete it, in the cluster of this checkout, with
+`kubectl $(python3 scripts/settings.py kubectl) -n monitoring delete pvc prometheus`.
 
 Broken monitoring does not take back an update: `ai ops patch` does not wait for it, the report only mentions it.
 
 ## Access
 
-- Grafana and Prometheus have no address outside the cluster. `ai grafana` connects this Mac, on 127.0.0.1 only.
+- Grafana and Prometheus have no address outside the cluster. `ai grafana` connects this Mac, on 127.0.0.1 only. Pods of the same cluster can
+  read the numbers: a NetworkPolicy would prevent that, but with the network of kind and Docker Desktop (kindnet) pods with one lose DNS
+  when it restarts.
 - Whoever gets there may look and change nothing: there is no login and no admin. Dashboards come from git.
 - Prometheus has a key of its own that opens `/metrics` of the gateway and nothing else, so it cannot use the models. On the Mac it is in
   `~/Library/Application Support/ai-gateway/metrics-key`, for the cluster in `secrets/metrics-key.enc.yaml`. Without it `/metrics`
-  is closed and the AI panels stay empty.
+  is closed and the AI panels stay empty. It travels without TLS, like the chats between Open WebUI and the gateway: from the Docker VM to
+  this Mac, never over a network.
 
 A new key (or the first one of a fork, with your own keys in `.sops.yaml`):
 
 ```sh
 F=~/Library/Application\ Support/ai-gateway/metrics-key
-(umask 077; openssl rand -hex 32 > "$F")
-printf 'apiVersion: v1\nkind: Secret\nmetadata:\n    name: metrics-key\n    namespace: monitoring\ntype: Opaque\nstringData:\n    key: %s\n' "$(cat "$F")" |
-  sops -e --filename-override secrets/metrics-key.enc.yaml --input-type yaml --output-type yaml /dev/stdin > new.yaml &&
-  mv new.yaml secrets/metrics-key.enc.yaml
+( set -e; umask 077
+  openssl rand -hex 32 > "$F.new"
+  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n    name: metrics-key\n    namespace: monitoring\ntype: Opaque\nstringData:\n    key: %s\n' "$(cat "$F.new")" |
+    sops -e --filename-override secrets/metrics-key.enc.yaml --input-type yaml --output-type yaml /dev/stdin > "$F.enc"
+  [ ! -e "$F" ] || head -1 "$F" >> "$F.new"      # the old key stays valid until the clusters have the new one
+  mv "$F.enc" secrets/metrics-key.enc.yaml; chmod 644 secrets/metrics-key.enc.yaml; mv "$F.new" "$F" )
 ```
 
-Commit and push it. Neither the gateway nor Prometheus needs a restart.
+Commit and push it. Neither the gateway nor Prometheus needs a restart. If something fails before that, the old key is untouched
+(delete `metrics-key.new` and `metrics-key.enc`). Once the panels show new numbers, delete the second line of the file `metrics-key`.
 
 ## Changing a dashboard
 
-Edit the JSON in `charts/monitoring/files/dashboards/`; Explore in Grafana is good for trying out a query.
+Edit the JSON in `charts/monitoring/files/dashboards/`.
+To try out a query: `kubectl $(python3 scripts/settings.py kubectl) -n monitoring port-forward svc/prometheus 9090`, then http://127.0.0.1:9090.
 `scripts/test_monitoring.py` checks that every panel has a title and a description and only asks for numbers that are collected.
 New versions of the three programs appear in the daily report; they are updated by hand in `charts/monitoring/values.yaml`.

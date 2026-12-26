@@ -69,6 +69,7 @@ class TestMonitoring(unittest.TestCase):
     def test_states(self):
         self.assertEqual(self.check(on=False), [])
         self.assertEqual(self.check(apps={})[0][0], INFO)
+        self.assertEqual(self.check(apps={}, rc=1)[0][0], WARN)            # not missing, only not known
         self.assertEqual(self.check(apps={"monitoring": {"sync": "Synced", "health": "Degraded"}})[0][0], WARN)
         self.assertEqual(self.check(rc=1)[0][0], WARN)
         self.assertEqual(self.check()[0][0], OK)

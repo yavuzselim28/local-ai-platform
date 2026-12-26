@@ -155,7 +155,11 @@ class OnDemandModel:
             if not self._owned_running():
                 log.info(tr("▶️  starting %s (first matching request) …"), self.label)
                 self._on_event(event=f"{self._event}_start")
-                self._proc = self._start_process()
+                try:
+                    self._proc = self._start_process()
+                except Exception:
+                    self._on_event(event=f"{self._event}_failed")
+                    raise
             proc = self._proc
         deadline = self._clock() + self._start_timeout
         while self._clock() < deadline:           # wait outside the lock

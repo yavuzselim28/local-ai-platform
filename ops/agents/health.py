@@ -161,6 +161,9 @@ def check_monitoring(r: Result) -> None:
         return
     apps = {name: argo_app(name) for name in ("monitoring", "monitoring-key")}
     if not any(apps.values()):
+        rc, known = run(["kubectl", "get", "applications", "-n", "argocd", "-o", "name"], timeout=15)
+        if rc != 0 or "/monitoring" in known:
+            return r.add("GitOps", "Monitoring", WARN, tr("ArgoCD does not answer"))
         return r.add("GitOps", "Monitoring", INFO, tr("not set up yet — once: {repo_dir}/argocd/bootstrap.sh", repo_dir=REPO_DIR))
     bad = [f"{n}: {a.get('sync') or '?'}/{a.get('health') or '?'}" for n, a in apps.items()
            if a.get("sync") != "Synced" or a.get("health") != "Healthy"]

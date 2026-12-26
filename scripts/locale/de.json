@@ -1060,5 +1060,6 @@
   "usage limit reached": "Nutzungslimit erreicht",
   "not signed in: start {agent} once in the terminal": "nicht angemeldet: {agent} einmal im Terminal starten",
   "ended with an error (code {code})": "mit einem Fehler beendet (Code {code})",
-  "ended with an error ({code})": "mit einem Fehler beendet ({code})"
+  "ended with an error ({code})": "mit einem Fehler beendet ({code})",
+  "ArgoCD does not answer": "ArgoCD antwortet nicht"
 }

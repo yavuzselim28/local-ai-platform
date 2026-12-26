@@ -1,0 +1,26 @@
+# Read when Grafana starts, so a change starts it again (checksum in grafana.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana
+  namespace: {{ .Release.Namespace }}
+data:
+  datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus:9090
+        isDefault: true
+        editable: false
+        jsonData: {httpMethod: POST, timeInterval: 30s, manageAlerts: true}
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: git
+        folder: Local AI platform
+        type: file
+        allowUiUpdates: false
+        options: {path: /etc/grafana/dashboards}

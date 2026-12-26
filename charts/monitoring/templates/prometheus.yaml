@@ -1,4 +1,4 @@
-# Only reachable inside the cluster. No NetworkPolicy: with this version of kindnet, pods that have one lose DNS when kindnet restarts.
+# Not reachable from outside the cluster, but for every pod in it. No NetworkPolicy: with this version of kindnet, pods that have one lose DNS when kindnet restarts.
 # What can be read here are numbers and names of pods, never contents.
 apiVersion: v1
 kind: ServiceAccount

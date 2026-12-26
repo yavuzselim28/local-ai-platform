@@ -79,8 +79,10 @@ def load_environment(path: Path = ENVIRONMENT_FILE) -> Environment:
         raise SystemExit(f"{path}: name may contain a-z, 0-9 and -, daily_at must be HH:MM")
     if type(env.webui_port) is not int or not 0 < env.webui_port < 65536 or not env.context:
         raise SystemExit(f"{path}: webui_port must be a port number, context must not be empty")
-    if env.monitoring not in (None, True, False) or isinstance(env.monitoring, int) and not isinstance(env.monitoring, bool):
+    if env.monitoring is not None and type(env.monitoring) is not bool:
         raise SystemExit(f"{path}: monitoring must be true or false")
+    if env.monitored and env.grafana_port > 65535:
+        raise SystemExit(f"{path}: webui_port is too high, Grafana takes the port two above it")
     if not isinstance(env.kubeconfig, str):
         raise SystemExit(f"{path}: kubeconfig must be a path")
     if env.kubeconfig:   # absolute from here on: the scripts are called from any folder

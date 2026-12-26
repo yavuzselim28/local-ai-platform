@@ -85,7 +85,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     finally:
         process.terminate()
-        process.wait()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
 
 if __name__ == "__main__":

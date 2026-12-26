@@ -133,6 +133,7 @@ class TestMeeting(unittest.TestCase):
         self.assertEqual((len(newest), newest[-1]["text"]), (100, "119"))
         later = meeting_mcp.call(self.room, "codex", "room_read", {"after": newest[0]["id"]})["messages"]
         self.assertEqual(len(later), 99)
+        self.assertEqual(len(meeting_mcp.call(self.room, "codex", "room_read", {"after": 0})["messages"]), 120)
 
     def test_a_waiting_read_does_not_block_the_client(self):
         topic, out, lines = self.room.start("hello"), io.StringIO(), queue.Queue()
@@ -158,6 +159,19 @@ class TestMeeting(unittest.TestCase):
             replies(3, 2)
             lines.put("no json\n")
             replies(3, 2, None)
+            last = self.room.read()["messages"][-1]["id"]
+            for number in range(10, 15):
+                ask(number, "tools/call", name="room_read", arguments={"after": last, "wait": 25})
+            replies(3, 2, None, 14)
+            self.assertIn("Too many", out.getvalue().splitlines()[-1])
+            for number in range(10, 14):
+                ask(None, "notifications/cancelled", requestId=number)
+            time.sleep(0.5)
+            with patch.object(meeting_mcp.threading.Thread, "start", side_effect=RuntimeError("no thread")):
+                ask(20, "tools/call", name="room_read", arguments={"after": last, "wait": 25})
+                replies(3, 2, None, 14, 20)
+            ask(21, "ping")
+            replies(3, 2, None, 14, 20, 21)
             lines.put(None)
             server.join(5)
             self.assertFalse(server.is_alive())

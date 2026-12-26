@@ -28,6 +28,13 @@ class TestStats(unittest.TestCase):
             self.assertEqual(rows[-1]["i"], 19)
             self.assertIn("ts", rows[-1])
 
+    def test_a_broken_observer_disturbs_nobody(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.jsonl")
+            StatsWriter(path, 10_000, lambda **_: 1 / 0).write(event="request")
+            with open(path) as f:
+                self.assertEqual(json.loads(f.read())["event"], "request")
+
 
 class TestWatchdog(unittest.TestCase):
     def test_dead_reply_detection(self):

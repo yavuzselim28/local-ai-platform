@@ -38,7 +38,7 @@
     "enable": true,
     "hide": false,
     "iconColor": "#8a8a8a",
-    "expr": "changes(ai_gateway_start_time_seconds[1m]) > 0",
+    "expr": "time() - ai_gateway_start_time_seconds < 120",
     "titleFormat": "AI gateway started",
     "step": "60s"
    }
@@ -369,7 +369,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "(count(argocd_app_info{health_status=\"Healthy\",sync_status=\"Synced\"}) or vector(0)) / count(argocd_app_info)",
+     "expr": "(count(argocd_app_info{health_status=\"Healthy\",sync_status=\"Synced\"}) or 0 * count(argocd_app_info)) / count(argocd_app_info)",
      "legendFormat": "",
      "instant": true,
      "range": false
@@ -435,7 +435,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "count(sum by (namespace, pod) (kube_pod_status_ready{condition=\"true\"}) == 0 unless on (namespace, pod) kube_pod_status_phase{phase=\"Succeeded\"} == 1) or vector(0)",
+     "expr": "count(sum by (namespace, pod) (kube_pod_status_ready{condition=\"true\"}) == 0 unless on (namespace, pod) kube_pod_status_phase{phase=\"Succeeded\"} == 1) or 0 * count(kube_pod_status_ready)",
      "legendFormat": "",
      "instant": true,
      "range": false
@@ -570,7 +570,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "max(container_fs_usage_bytes) / max(container_fs_limit_bytes)",
+     "expr": "max(container_fs_usage_bytes / (container_fs_limit_bytes > 0))",
      "legendFormat": "",
      "instant": true,
      "range": false

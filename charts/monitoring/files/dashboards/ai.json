@@ -38,7 +38,7 @@
     "enable": true,
     "hide": false,
     "iconColor": "#8a8a8a",
-    "expr": "changes(ai_gateway_start_time_seconds[1m]) > 0",
+    "expr": "time() - ai_gateway_start_time_seconds < 120",
     "titleFormat": "AI gateway started",
     "step": "60s"
    }

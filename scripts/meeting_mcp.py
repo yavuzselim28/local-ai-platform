@@ -8,6 +8,7 @@ import time
 from meeting import AGENTS, Room, database
 
 NEWEST = 100        # so many messages a read without "after" returns: a long topic would not fit into the answer of a tool
+WAITS = 4           # so many reads may wait at the same time
 VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 WRITES = {"room_send": "message", "room_propose": "proposal", "room_review": "review"}
 READ = {"topic": {"type": "integer", "minimum": 1},
@@ -40,7 +41,7 @@ def call(room, agent, name, args, cancelled=lambda: False):
             raise ValueError("Invalid topic")
         end = time.monotonic() + wait
         while True:
-            result = room.read(topic, after, -1 if after else NEWEST)
+            result = room.read(topic, after, -1 if "after" in args else NEWEST)
             topic = result["id"]  # Keep a waiting read on its original topic.
             if result["messages"] or not result["open"] or time.monotonic() >= end or cancelled():
                 return result
@@ -108,10 +109,20 @@ def serve(room, agent):
         elif not isinstance(request, dict) or "id" in request and not waits(request):
             answer(request)
         elif "id" in request:                   # meanwhile the client can ask for other things
-            gone = threading.Event()
+            gone, number = threading.Event(), json.dumps(request["id"])
             with lock:
-                waiting[json.dumps(request["id"])] = gone
-            threading.Thread(target=answer, args=(request, gone), daemon=True).start()
+                room_left = len(waiting) < WAITS and number not in waiting
+                if room_left:
+                    waiting[number] = gone
+            try:
+                if not room_left:
+                    raise RuntimeError("Too many waiting reads")
+                threading.Thread(target=answer, args=(request, gone), daemon=True).start()
+            except RuntimeError as error:
+                with lock:
+                    if room_left:
+                        del waiting[number]
+                    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": str(error)}}), flush=True)
         elif request.get("method") == "notifications/cancelled" and isinstance(request.get("params"), dict):
             with lock:
                 if gone := waiting.get(json.dumps(request["params"].get("requestId"))):

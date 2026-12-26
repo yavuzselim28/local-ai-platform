@@ -124,7 +124,7 @@ class TestAnswers(unittest.TestCase):
             self.assertEqual((self.answers.state(other)["informed"], len(self.answers.state(other)["failed"])), ([], 1))
             self.room.stop(other)
         self.assertEqual(self.said(), [("user", "one")])
-        for body, why in (("sys.exit('error: secret prompt')", "code 1"), ("sys.exit('401 Unauthorized secret')", "codex"), ("print('x secret'); sys.exit('Usage limit, secret')", "limit")):
+        for body, why in (("sys.exit('error: secret prompt')", "code 1"), ("print('log in, limit', file=sys.stderr); sys.exit('error: secret')", "code 1"), ("sys.exit('401 Unauthorized secret')", "codex"), ("print('x secret'); sys.exit('Usage limit, secret')", "limit")):
             self.script("codex", body)
             self.ask(topic, ["codex"])
             wait(self.idle)

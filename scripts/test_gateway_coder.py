@@ -3,6 +3,7 @@ import subprocess
 import threading
 import time
 import unittest
+from unittest import mock
 
 import gateway_fakes  # noqa: F401  (first: language)
 from gateway.coder import CoderManager, make_rivals
@@ -177,6 +178,16 @@ class TestCoderManager(unittest.TestCase):
         self.assertEqual(len(self.procs), 1)
         self.assertEqual(m.state(), "geladen (vom Gateway gestartet)")
         self.assertEqual(self.events, ["coder_start"])
+
+    def test_failed_starts_are_reported_once(self):
+        m = self.make()
+        with mock.patch.object(m, "_start_process", side_effect=FileNotFoundError), self.assertRaises(FileNotFoundError):
+            m.ensure_up()
+        self.assertEqual(self.events, ["coder_start", "coder_failed"])
+        m._is_up = lambda: False
+        m._start_timeout = 0
+        self.assertFalse(m.ensure_up())
+        self.assertEqual(self.events[2:], ["coder_start", "coder_failed"])
 
     def test_unloads_after_idle(self):
         m = self.make(idle=60)

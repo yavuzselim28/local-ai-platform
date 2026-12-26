@@ -43,7 +43,7 @@ rolled_out() { "${KUBECTL[@]}" -n kube-system rollout status daemonset/kindnet -
 MARK=local-ai-platform/raised-limits
 where() {
   local found names name n=0
-  found="$(kindnet get daemonset kindnet -o "jsonpath={.metadata.annotations.$MARK}|{.spec.template.spec.containers[*].name}" 2>/dev/null || true)"
+  found="$(kindnet get daemonset kindnet -o "jsonpath={.metadata.annotations.$MARK}|{.spec.template.spec.containers[*].name}" 2>/dev/null)" || { echo unknown; return; }
   names="${found#*|}"
   for name in $names; do [ "$name" = kindnet-cni ] && break; n=$((n + 1)); done
   found="${found%%|*}"
@@ -59,6 +59,8 @@ back() { change "$RAISED" "$DEFAULT" || [ "$(limits)" = "$DEFAULT" ]; }      # t
 if [ "$(limits)" = "$DEFAULT" ]; then read -r TRIED INDEX <<<"$(where)"; else TRIED=no; fi
 if [ "$TRIED" = failed ]; then
   echo "⚠️  kindnet did not start with higher limits before, so it keeps its own. To try again: ${KUBECTL[*]} -n kube-system annotate daemonset kindnet $MARK-" >&2
+elif [ "$TRIED" = unknown ]; then
+  echo "⚠️  The state of kindnet could not be read, its limits stay as they are" >&2
 elif [ "$TRIED" = new ]; then
   change "$DEFAULT" "$RAISED" || true      # an error does not mean that nothing happened
   if [ "$(limits)" = "$DEFAULT" ]; then

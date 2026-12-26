@@ -75,7 +75,11 @@ def printable(text):
 
 def reason(agent, done):
     """Why there is no answer. Only this gets to the page, never what the program printed: that may quote the conversation."""
-    said = (done.stderr + done.stdout).lower()
+    said = (done.stderr.strip().splitlines() or [""])[-1]      # the error itself, what comes before may quote something
+    if agent == "claude":
+        with contextlib.suppress(ValueError, AttributeError):
+            said = str(json.loads(done.stdout).get("result") or said)
+    said = said.lower()
     if re.search(r"\blimit|quota|too many requests", said):
         return tr("usage limit reached")
     if re.search(r"log ?in\b|sign(ed)? in\b|unauthori[sz]ed|authenticat", said):

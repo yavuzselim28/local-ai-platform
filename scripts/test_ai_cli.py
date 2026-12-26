@@ -347,7 +347,7 @@ class TestEnvironment(unittest.TestCase):
 
     def test_monitoring_is_on_or_off(self):
         self.assertFalse(self.load('{"monitoring": false}').monitored)
-        for value in ("1", "0", '"yes"', "[]"):
+        for value in ("1", "0", "1.0", '"yes"', "[]", 'true, "webui_port": 65534'):
             with self.subTest(value), self.assertRaises(SystemExit):
                 self.load(f'{{"monitoring": {value}}}')
 

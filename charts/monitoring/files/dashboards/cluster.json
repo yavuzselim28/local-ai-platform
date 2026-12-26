@@ -38,7 +38,7 @@
     "enable": true,
     "hide": false,
     "iconColor": "#8a8a8a",
-    "expr": "changes(ai_gateway_start_time_seconds[1m]) > 0",
+    "expr": "time() - ai_gateway_start_time_seconds < 120",
     "titleFormat": "AI gateway started",
     "step": "60s"
    }
@@ -210,7 +210,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "max(container_fs_usage_bytes) / max(container_fs_limit_bytes)",
+     "expr": "max(container_fs_usage_bytes / (container_fs_limit_bytes > 0))",
      "legendFormat": "",
      "instant": true,
      "range": false
@@ -346,7 +346,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "count(argocd_app_info{health_status=\"Healthy\",sync_status=\"Synced\"} == 0 or argocd_app_info{health_status!=\"Healthy\"} or argocd_app_info{sync_status!=\"Synced\"}) or vector(0)",
+     "expr": "count(argocd_app_info{health_status=\"Healthy\",sync_status=\"Synced\"} == 0 or argocd_app_info{health_status!=\"Healthy\"} or argocd_app_info{sync_status!=\"Synced\"}) or 0 * count(argocd_app_info)",
      "legendFormat": "",
      "instant": true,
      "range": false
@@ -789,7 +789,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "topk(8, max by (namespace, container) (container_memory_working_set_bytes{container!=\"\"}) / on (namespace, container) max by (namespace, container) (kube_pod_container_resource_limits{resource=\"memory\"}))",
+     "expr": "topk(8, max by (namespace, container) (max by (namespace, pod, container) (container_memory_working_set_bytes{container!=\"\"}) / on (namespace, pod, container) max by (namespace, pod, container) (kube_pod_container_resource_limits{resource=\"memory\"})))",
      "legendFormat": "{{namespace}} / {{container}}",
      "instant": true,
      "range": false
@@ -1350,7 +1350,6 @@
      "unit": "reqps",
      "min": 0,
      "noValue": "no data in this period",
-     "max": 1,
      "custom": {
       "drawStyle": "line",
       "lineWidth": 2,
@@ -1361,7 +1360,8 @@
        "mode": "none",
        "group": "A"
       },
-      "axisSoftMin": 0
+      "axisSoftMin": 0,
+      "axisSoftMax": 1
      }
     },
     "overrides": [
