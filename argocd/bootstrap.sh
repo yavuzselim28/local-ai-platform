@@ -56,8 +56,13 @@ change() {
 {\"op\":\"test\",\"path\":\"$at/resources/limits\",\"value\":$1},{\"op\":\"replace\",\"path\":\"$at/resources/limits\",\"value\":$2}]"
 }
 back() { change "$RAISED" "$DEFAULT" || [ "$(limits)" = "$DEFAULT" ]; }      # the answer may have got lost
-if [ "$(limits)" = "$DEFAULT" ]; then read -r TRIED INDEX <<<"$(where)"; else TRIED=no; fi
-if [ "$TRIED" = failed ]; then
+NOW="$(limits)"; TRIED=no
+if [ "$NOW" = "$DEFAULT" ] || [ "$NOW" = "$RAISED" ]; then read -r TRIED INDEX <<<"$(where)"; fi
+if [ "$NOW" = "$RAISED" ]; then
+  # Normally all is well. After a failure the way back did not work either: first that, then the rest.
+  [ "$TRIED" != failed ] || { back && rolled_out; } ||
+    { echo "✗ The network (kindnet) does not come up again, ArgoCD was not changed. See: ${KUBECTL[*]} -n kube-system get pods" >&2; exit 1; }
+elif [ "$TRIED" = failed ]; then
   echo "⚠️  kindnet did not start with higher limits before, so it keeps its own. To try again: ${KUBECTL[*]} -n kube-system annotate daemonset kindnet $MARK-" >&2
 elif [ "$TRIED" = unknown ]; then
   echo "⚠️  The state of kindnet could not be read, its limits stay as they are" >&2

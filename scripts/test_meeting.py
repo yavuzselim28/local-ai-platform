@@ -125,6 +125,10 @@ class TestMeeting(unittest.TestCase):
             self.assertEqual((reply["id"], reply["error"]["code"]), (7, -32602))
         self.assertEqual(meeting_mcp.dispatch({"id": 7, "method": "ping"}, self.room, "claude")["result"], {})
 
+    def test_too_much_on_standard_input_is_refused_and_not_cut(self):
+        with patch.object(meeting.sys, "stdin", io.StringIO("yes" + " " * 100_000 + "but not today")), self.assertRaises(ValueError):
+            meeting.text_of(None)
+
     def test_long_topic(self):
         topic = self.room.start("0")
         for i in range(1, 120):
@@ -172,9 +176,15 @@ class TestMeeting(unittest.TestCase):
                 replies(3, 2, None, 14, 20)
             ask(21, "ping")
             replies(3, 2, None, 14, 20, 21)
-            lines.put(None)
+            before = threading.active_count()
+            ask(22, "tools/call", name="room_read", arguments={"after": last, "wait": 25})
+            ask(23, "ping")
+            replies(3, 2, None, 14, 20, 21, 23)
+            lines.put(None)                 # the client is gone while a read waits
             server.join(5)
             self.assertFalse(server.is_alive())
+            self.assertLess(threading.active_count(), before)
+            self.assertEqual(len(out.getvalue().splitlines()), 7)
 
     def test_two_stdio_clients(self):
         home = self.root / "home"

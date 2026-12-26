@@ -70,7 +70,7 @@
       "type": "prometheus",
       "uid": "prometheus"
      },
-     "expr": "max(container_memory_working_set_bytes{container=\"\",pod=\"\",namespace=\"\"}) / max(machine_memory_bytes)",
+     "expr": "sum(container_memory_working_set_bytes{id=\"/\"}) / max(machine_memory_bytes)",
      "legendFormat": "",
      "instant": true,
      "range": false
@@ -122,7 +122,7 @@
    "id": 2,
    "type": "stat",
    "title": "CPU used",
-   "description": "Of the cores of the Docker VM.",
+   "description": "Of the cores of the Docker VM, which all nodes of kind share.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"

@@ -50,6 +50,7 @@ class OnDemandModel:
         self._rival_wait = rival_wait
         self._cond = threading.Condition()         # shared by rivals (make_rivals); notified when memory may be free
         self._proc: Process | None = None
+        self._failed: Process | None = None        # whose failure was already reported
         self._active = 0
         self._starting = 0                         # requests that are bringing the server up right now
         self._stopping = False                     # our process was told to end but still holds its memory
@@ -168,7 +169,10 @@ class OnDemandModel:
             if proc.poll() is not None:
                 break
             time.sleep(self._poll_interval)
-        self._on_event(event=f"{self._event}_failed")
+        with self._cond:                          # several may wait for the same start
+            first, self._failed = self._failed is not proc, proc
+        if first:
+            self._on_event(event=f"{self._event}_failed")
         log.error(tr("❌ %s could not be started (see the log)"), self.label)
         return False
 

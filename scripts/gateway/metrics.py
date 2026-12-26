@@ -80,6 +80,11 @@ class Metrics:
                 self._add("requests_total", 0, target=target, activity=activity, outcome=outcome)
             for name in TIMES:
                 self._histogram(name, target=target, activity=activity)
+        for target in config.TARGETS:
+            for name in ("answer_characters_total", "answer_seconds_total", "thinking_capped_total", "loop_guard_total"):
+                self._add(name, 0, target=target)
+        for name in ("background_wait_seconds_total", "memory_hits_total", "memory_saved_total", "ocr_pages_total"):
+            self._add(name, 0)
         for model in ("coder", "vision"):
             for name in ("model_starts_total", "model_start_failures_total"):
                 self._add(name, 0, model=model)

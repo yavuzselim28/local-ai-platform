@@ -29,10 +29,10 @@ scrape_configs:
       - {source_labels: [__name__], regex: container_(cpu_usage_seconds_total|memory_working_set_bytes|fs_usage_bytes|fs_limit_bytes|oom_events_total|network_receive_bytes_total|network_transmit_bytes_total|pressure_(cpu|memory|io)_waiting_seconds_total)|machine_(cpu_cores|memory_bytes), action: keep}
       - {source_labels: [__name__, id], regex: container_(fs_|pressure_).*;/.+, action: drop}      # of the whole node only
       - {source_labels: [__name__, device], regex: container_fs_.*;(overlay.*|/dev|/dev/shm|/run.*|/tmp|tmpfs|shm), action: drop}
-      # The rest is per pod and container. Without these two, dropping the ID would leave several series with the same labels.
+      # The rest is per pod and container. The ID stays: while a container is replaced, both are reported.
       - {source_labels: [id, pod], regex: /.+;, action: drop}
       - {source_labels: [__name__, container, id], regex: "container_(cpu|memory|oom)_.*;;.+[.]scope", action: drop}
-      - {regex: id|name|image, action: labeldrop}
+      - {regex: name|image, action: labeldrop}
 
   - job_name: kubernetes-pods
     kubernetes_sd_configs:
@@ -53,7 +53,7 @@ scrape_configs:
       - {source_labels: [__meta_kubernetes_pod_name], target_label: scraped_pod}
     metric_relabel_configs:
       - {source_labels: [__name__], regex: argocd_app_(info|sync_total|reconcile_bucket)|envoy_http_downstream_(rq_xx|rq_time_bucket|cx_active)|coredns_dns_(responses_total|request_duration_seconds_bucket)|kube_(pod_(info|status_phase|status_ready|container_status_restarts_total|container_status_last_terminated_reason|container_status_waiting_reason|container_resource_(limits|requests))|(deployment|statefulset|daemonset)_.*(replicas|desired|ready|available|unavailable)|node_status_condition)|grafana_build_info|process_resident_memory_bytes, action: keep}
-      - {source_labels: [__name__, envoy_http_conn_manager_prefix], regex: envoy_http_.*;admin.*, action: drop}
+      - {source_labels: [__name__, envoy_http_conn_manager_prefix], regex: envoy_http_.*;(admin|async-client|eg-).*, action: drop}
       - {source_labels: [exported_namespace], regex: (.+), target_label: namespace}
       - {source_labels: [exported_pod], regex: (.+), target_label: pod}
       - {source_labels: [exported_container], regex: (.+), target_label: container}

@@ -23,4 +23,5 @@ data:
         folder: Local AI platform
         type: file
         allowUiUpdates: false
+        updateIntervalSeconds: 30      # looks itself: the way Kubernetes replaces files is easily missed
         options: {path: /etc/grafana/dashboards}

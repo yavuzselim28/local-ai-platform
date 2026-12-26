@@ -76,11 +76,12 @@ class TestDashboards(unittest.TestCase):
 
 
 class TestGrafanaCommand(unittest.TestCase):
-    def run_main(self, env=None, taken=False, process=None, answers=True):
+    def run_main(self, env=None, taken=False, process=None, answers=True, says="Forwarding from 127.0.0.1:3002 -> 3000"):
         started, err = [], io.StringIO()
 
-        def popen(cmd, **_kwargs):
+        def popen(cmd, stdout):
             started.append(cmd)
+            stdout.write(says)
             return process
         with mock.patch.multiple(ai_grafana, ENVIRONMENT=env or Environment(), taken=lambda: taken, answers=lambda: answers,
                                  webbrowser=mock.DEFAULT) as mocks, mock.patch.object(ai_grafana.subprocess, "Popen", popen), \
@@ -97,6 +98,11 @@ class TestGrafanaCommand(unittest.TestCase):
         self.assertEqual(started[0][started[0].index("--address") + 1], "127.0.0.1")
         browser.assert_called_once()
         process.terminate.assert_called_once()
+
+    def test_another_program_on_the_port_is_not_opened(self):
+        code, _, _, browser = self.run_main(process=mock.Mock(**{"poll.return_value": 1}), says="")
+        self.assertEqual(code, 1)
+        browser.assert_not_called()
 
     def test_a_connection_that_does_not_end_is_killed(self):
         process = mock.Mock(**{"poll.return_value": 1})

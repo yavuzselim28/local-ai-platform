@@ -98,35 +98,45 @@ def serve(room, agent):
             if reply is not None and not (gone and gone.is_set()):
                 print(json.dumps(reply), flush=True)
 
-    for line in sys.stdin:
-        try:
-            request = json.loads(line)
-        except ValueError:
-            request = None
-        if request is None:
-            with lock:
-                print(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON-RPC request"}}), flush=True)
-        elif not isinstance(request, dict) or "id" in request and not waits(request):
-            answer(request)
-        elif "id" in request:                   # meanwhile the client can ask for other things
-            gone, number = threading.Event(), json.dumps(request["id"])
-            with lock:
-                room_left = len(waiting) < WAITS and number not in waiting
-                if room_left:
-                    waiting[number] = gone
+    threads = []
+    try:
+        for line in sys.stdin:
             try:
-                if not room_left:
-                    raise RuntimeError("Too many waiting reads")
-                threading.Thread(target=answer, args=(request, gone), daemon=True).start()
-            except RuntimeError as error:
+                request = json.loads(line)
+            except ValueError:
+                request = None
+            if request is None:
                 with lock:
+                    print(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Invalid JSON-RPC request"}}), flush=True)
+            elif not isinstance(request, dict) or "id" in request and not waits(request):
+                answer(request)
+            elif "id" in request:                   # meanwhile the client can ask for other things
+                gone, number = threading.Event(), json.dumps(request["id"])
+                with lock:
+                    room_left = len(waiting) < WAITS and number not in waiting
                     if room_left:
-                        del waiting[number]
-                    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": str(error)}}), flush=True)
-        elif request.get("method") == "notifications/cancelled" and isinstance(request.get("params"), dict):
-            with lock:
-                if gone := waiting.get(json.dumps(request["params"].get("requestId"))):
-                    gone.set()
+                        waiting[number] = gone
+                try:
+                    if not room_left:
+                        raise RuntimeError("Too many waiting reads")
+                    thread = threading.Thread(target=answer, args=(request, gone), daemon=True)
+                    thread.start()
+                    threads[:] = [t for t in threads if t.is_alive()] + [thread]
+                except RuntimeError as error:
+                    with lock:
+                        if room_left:
+                            del waiting[number]
+                        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": str(error)}}), flush=True)
+            elif request.get("method") == "notifications/cancelled" and isinstance(request.get("params"), dict):
+                with lock:
+                    if gone := waiting.get(json.dumps(request["params"].get("requestId"))):
+                        gone.set()
+    finally:            # nobody listens any more
+        with lock:
+            for gone in waiting.values():
+                gone.set()
+        for thread in threads:
+            thread.join(timeout=2)
 
 
 if __name__ == "__main__":

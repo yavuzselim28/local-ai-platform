@@ -42,6 +42,8 @@ class TestMetrics(unittest.TestCase):
                      'request_duration_seconds_count{target="coder",activity="coder"}', 'ocr_requests_total{outcome="error"}'):
             self.assertEqual(v[name], 0)
         self.assertEqual((v['model_up{model="daily"}'], v['model_up{model="vision"}']), (1, 0))
+        counters = {n for n, (kind, _) in metrics.HELP.items() if kind == "counter"}
+        self.assertEqual(counters - {n.partition("{")[0] for n in v}, set(), "Prometheus would not see the first one")
         self.assertNotIn("memory_up", v)                          # not configured is not the same as down
 
     def test_a_request(self):

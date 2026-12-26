@@ -135,7 +135,10 @@ def text_of(given):
         return given
     if sys.stdin.isatty():
         print(tr("Message, end with Ctrl-D:"), file=sys.stderr)
-    return sys.stdin.read(100_000)       # far more than a message may have, so it is refused and not cut
+    text = sys.stdin.read(100_001)
+    if len(text) > 100_000:             # far more than a message may have, the rest is not even read
+        raise ValueError(tr("Enter 1 to 4000 printable characters."))
+    return text
 
 
 def main(argv=None):

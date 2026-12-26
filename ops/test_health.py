@@ -80,6 +80,17 @@ class TestMonitoring(unittest.TestCase):
 
 
 class TestVersionsOfTheCluster(unittest.TestCase):
+    def test_monitoring(self):
+        r = Result(agent="health")
+        tags = {"prometheus/prometheus": ["v3.9.0", "v3.18.1", "v3.17.0"], "grafana/grafana": ["v13.4.1", "v13.5.0"],
+                "kubernetes/kube-state-metrics": ["kube-state-metrics-helm-chart-9.0.0", "v2.21.0"]}
+        images = {"prometheus": "v3.17.0", "grafana": "13.4.1", "kube-state-metrics": "v2.21.0"}
+        with mock.patch.multiple(health, run=lambda *a, **k: (1, ""), http_json=lambda *a, **k: None, docker_desktop_update=lambda: ("", ""),
+                                 _gh_releases=lambda repo, limit=40: tags.get(repo, []), ENVIRONMENT=mock.Mock(monitored=True),
+                                 _image_tag=lambda ns, deploy: images[deploy] if ns == "monitoring" else ""):
+            health.check_updates(r, True)
+        self.assertEqual([(u.component, u.latest) for u in r.updates], [("Prometheus", "v3.18.1"), ("Grafana", "13.5.0")])
+
     def test_patch_and_newest_version_whatever_the_date(self):
         r = Result(agent="health")
         tags = {"argoproj/argo-cd": ["v3.6.7"], "envoyproxy/gateway": ["v1.10.4", "v1.9.9", "v1.12.0", "v1.11.0"]}

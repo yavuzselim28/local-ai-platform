@@ -36,14 +36,14 @@ STUBS = {
                ' ! { [ -n "$KINDNET_BACK" ] && [ "$(grep -c "patch daemonset kindnet" "$CALLS")" = 2 ]; } || printf "%s" "$KINDNET";;'
                ' *"rollout status daemonset/kindnet"*) [ "$KINDNET_ROLLOUT" = fails ] && exit 1;'
                ' [ "$KINDNET_ROLLOUT" = "fails once" ] && [ "$(grep -c "rollout status daemonset/kindnet" "$CALLS")" = 1 ] && exit 1; exit 0;;'
-               '  *"get deploy searxng"*) exit 1;; *"get secret"*) exit 1;; *"get svc gateway -n envoy-gateway-system "*spec.type*) echo "$GATEWAY_TYPE";;'
+               '  *"get deploy searxng"*) exit 1;; *"get secret metrics-key"*) printf "%s" "$CLUSTER_KEY" | base64;; *"get secret"*) exit 1;; *"get svc gateway -n envoy-gateway-system "*spec.type*) echo "$GATEWAY_TYPE";;'
                ' *port-forward*) [ "$FORWARD_STUB" = dies ] && exit 1; touch "$CALLS.port80"; [ "$FORWARD_STUB" = stays ] && exec /bin/sleep 5; exec /bin/sleep 1;;'
                ' *" logs -n envoy-gateway-system deploy/gateway -c envoy "*) [ -n "$OTHER_CLUSTER" ] || grep -o "probe=[^ ]*" "$CALLS";; "$FAIL") exit 1;; esac',
     "curl": 'case "$*" in *api.github.com*) echo \'{"tag_name": "v9.9.9"}\';;'
             ' *127.0.0.1:80/api/version*) [ -e "$CALLS.port80" ] && [ "$PORT_80" = webui ] && echo \'{"version": "9.9.9"}\';; */api/version*) echo \'{"version": "9.9.9"}\';;'
             ' */health*) echo \'{"daily": true, "memory": true}\';; *127.0.0.1:80) [ -e "$CALLS.port80" ];; esac',
     "sudo": 'while [ "${1#-}" != "$1" ]; do shift; done; case "$1" in sysctl|ifconfig|pkill) ;; *) exec "$@";; esac',
-    "timeout": 'shift; exec "$@"', "ifconfig": "echo 10.254.254.254", "openssl": "echo secret",
+    "timeout": 'shift; exec "$@"', "ifconfig": "echo 10.254.254.254", "openssl": 'echo "${NEW_KEY:-secret}"', "sops": '[ -z "$SOPS_FAILS" ] && echo encrypted && cat | sed "s/key: .*/key: ENC/"',
     "docker": "", "open": "", "launchctl": "", "pkill": "", "sleep": "",
 }
 TARGET = ["--kubeconfig", "/cluster/kubeconfig", "--context", "kind-x"]
@@ -146,10 +146,43 @@ class TestClusterOfTheCheckout(unittest.TestCase):
             p, calls = bootstrap(1, KINDNET=default, **env)
             self.assertNotIn(apply, calls, "the network is down: change nothing else")
             self.assertIn(target.strip(), p.stderr)
+        raised = json.dumps(more, separators=(",", ":"))
+        self.assertEqual(bootstrap(KINDNET=raised)[1], [get, where, apply])
+        stuck = {"KINDNET": raised, "KINDNET_WHERE": "failed|kindnet-cni", "KINDNET_STAYS": "1"}         # the way back failed the last time
+        self.assertEqual(bootstrap(**stuck)[1], [get, where, undo, wait, apply])
+        self.assertNotIn(apply, bootstrap(1, **stuck, KINDNET_ROLLOUT="fails")[1])
+        self.assertNotIn(apply, bootstrap(1, **stuck, FAIL=target + undo)[1])
         printed, none = bootstrap(0, "--print")
         self.assertEqual(none, [])
         self.assertIn('- name: monitoring\n          value: "false"', printed.stdout)      # this cluster is not dev
         self.assertNotIn("@", printed.stdout.replace("git@", ""))
+
+    def test_new_metrics_key(self):
+        file, git = self.root / "Library/Application Support/ai-gateway/metrics-key", self.repo / "secrets/metrics-key.enc.yaml"
+        git.parent.mkdir(exist_ok=True)
+        git.write_text("# note\nbefore")
+        one, two = "1" * 64, "2" * 64
+
+        def run(code, *args, **env):
+            p, calls = self.script("metrics-key.sh", *args, **env)
+            self.assertEqual(p.returncode, code, p.stderr)
+            self.assertNotIn(one, p.stdout + p.stderr + "".join(calls))
+            self.assertEqual([f.name for f in file.parent.iterdir() if f != file], [], "nothing is left behind")
+            return file.read_text().split() if file.exists() else []
+        self.assertEqual(run(1), [])                                    # no usable key came out
+        self.assertEqual(run(1, NEW_KEY=one, SOPS_FAILS="1"), [])
+        self.assertEqual(git.read_text(), "# note\nbefore")
+        self.assertEqual(run(0, NEW_KEY=one), [one])
+        self.assertIn("# note", git.read_text())
+        self.assertNotIn(one, git.read_text())
+        self.assertEqual(file.stat().st_mode & 0o077, 0)
+        self.assertEqual(run(1, NEW_KEY=two, SOPS_FAILS="1"), [one])
+        self.assertEqual(run(0, NEW_KEY=two), [two, one], "the old one stays valid")
+        self.assertEqual(run(1, NEW_KEY="3" * 64), [two, one], "one change at a time")
+        self.assertEqual(run(1, "--drop-old", CLUSTER_KEY=one), [two, one])
+        self.assertEqual(run(0, "--drop-old", CLUSTER_KEY=two), [two])
+        self.assertEqual(run(1, "--drop-old", CLUSTER_KEY=two), [two])
+        self.assert_only_target(self.calls.read_text().splitlines(), 2)
 
     def test_ai_start(self):
         p, calls = self.script("ai-start.sh")

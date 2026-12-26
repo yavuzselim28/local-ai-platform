@@ -52,7 +52,7 @@
    "id": 1,
    "type": "stat",
    "title": "Alerts",
-   "description": "Rules that fire right now. Which ones: see the table below.",
+   "description": "Rules that fire right now, without mere notes (info). Which ones: see the table below.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -622,7 +622,7 @@
    "id": 9,
    "type": "table",
    "title": "What needs attention",
-   "description": "Firing alerts, empty if everything is fine. The rules are in charts/monitoring/files/rules.yml.",
+   "description": "Firing alerts and notes, empty if everything is fine. The rules are in charts/monitoring/files/rules.yml.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"

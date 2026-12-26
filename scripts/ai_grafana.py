@@ -11,6 +11,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 import webbrowser
@@ -41,6 +42,12 @@ def taken() -> bool:
         return s.connect_ex(("127.0.0.1", PORT)) == 0
 
 
+def connected(said) -> bool:
+    """kubectl says so once it has the port."""
+    said.seek(0)
+    return "Forwarding from" in said.read(1000)
+
+
 def answers() -> bool:
     try:
         with urllib.request.urlopen(URL + "api/health", timeout=2) as r:
@@ -62,14 +69,15 @@ def main(argv: list[str] | None = None) -> int:
         raise KeyboardInterrupt
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):      # however it is ended, the connection must not stay open
         signal.signal(sig, end)
+    said = tempfile.TemporaryFile("w+")
     try:
-        process = subprocess.Popen(forward(), stdout=subprocess.DEVNULL)
+        process = subprocess.Popen(forward(), stdout=said)
     except FileNotFoundError:
         print(_("kubectl is missing"), file=sys.stderr)
         return 1
     try:
         end = time.monotonic() + START_S
-        while not answers():
+        while not (connected(said) and answers()):       # only then it is Grafana and not another program that was faster
             if process.poll() is not None or time.monotonic() > end:
                 print(_("Grafana does not answer. See: kubectl {args} -n monitoring get pods").format(
                     args=" ".join(ENVIRONMENT.kubectl)), file=sys.stderr)

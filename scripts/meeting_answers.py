@@ -146,6 +146,7 @@ class Answers:
                     return
                 topic = self.busy[agent] = next(iter(self.waiting[agent]))
                 message = self.latest[agent, topic] = self.waiting[agent].pop(topic)
+                known = (agent, topic) in self.informed
             why = None
             try:
                 self.answer(agent, topic, message)
@@ -158,6 +159,8 @@ class Answers:
                 self.failed.pop((agent, topic), None)
                 if why:
                     self.failed[agent, topic] = why
+                    if not known:       # perhaps it ended before it read anything: better ask the user once more
+                        self.informed.discard((agent, topic))
 
     def answer(self, agent, topic, message):
         view = self.room().read(topic)
@@ -205,8 +208,7 @@ class Answers:
             proc = subprocess.Popen(args, cwd=folder, env=clean_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, errors="replace", start_new_session=True)
             self.running[agent] = proc
-            new = topic is not None and (agent, topic) not in self.informed
-            if new:
+            if topic is not None:
                 self.informed.add((agent, topic))
         try:
             out, err = proc.communicate(prompt, timeout=seconds)
@@ -218,9 +220,6 @@ class Answers:
             end(proc)
             for pipe in (proc.stdout, proc.stderr):
                 pipe.close()
-        if new and proc.returncode:             # perhaps it ended before it read anything: better ask the user once more
-            with self.lock:
-                self.informed.discard((agent, topic))
         return subprocess.CompletedProcess(args, proc.returncode, out, err)
 
     def close(self):
