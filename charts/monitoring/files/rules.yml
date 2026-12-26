@@ -107,8 +107,9 @@ groups:
           summary: "ArgoCD application {{ $labels.name }} differs from git."
       - alert: TargetMissing
         expr: |
-          absent(up{job="kubelet"}) or absent(up{job="kube-state-metrics"}) or absent(up{job="argocd"})
-          or absent(up{job="envoy"}) or absent(up{job="coredns"}) or absent(up{job="grafana"})
+          (absent(up{job="kubelet"}) or absent(up{job="kube-state-metrics"}) or absent(up{job="argocd"})
+          or absent(up{job="envoy"}) or absent(up{job="coredns"}) or absent(up{job="grafana"}))
+          and on () count_over_time(up{job="prometheus"}[10m]) > 15      # not while the Mac was asleep: then everything is missing
         for: 10m
         labels: {severity: warning}
         annotations:

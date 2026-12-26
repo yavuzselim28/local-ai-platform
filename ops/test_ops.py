@@ -41,6 +41,15 @@ class TestAutoSchedule(unittest.TestCase):
     def test_never_run(self):
         self.assertTrue(self.due(self.DAILY, None, "2026-12-08T09:30"))
 
+    def test_only_a_scheduled_run_that_is_due_keeps_the_mac_awake(self):
+        import ops
+        for args, due, awake in ((["patch", "--auto"], True, 1), (["patch", "--auto"], False, 0), (["patch"], True, 0)):
+            with self.subTest(args, due=due), mock.patch.object(ops, "stay_awake") as stay, mock.patch.object(ops.sys, "argv", ["ops.py", *args]), \
+                    mock.patch.object(ops, "is_due", lambda *a, due=due: (due, datetime(2026, 12, 26, 9, 30))), mock.patch.object(ops, "load_state", lambda name: {"daily": 1.0}), \
+                    mock.patch.object(ops, "Lock", side_effect=SystemExit), contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(SystemExit):
+                ops.main()
+            self.assertEqual(stay.call_count, awake)
+
     def test_plists_have_schedules(self):
         from status import schedule
         self.assertEqual(schedule("daily"), self.DAILY)

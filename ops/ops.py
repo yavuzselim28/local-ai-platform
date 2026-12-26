@@ -30,6 +30,7 @@ import argparse
 import contextlib
 import importlib
 import os
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -64,6 +65,13 @@ def is_due(cal: dict, last: float | None, now: datetime) -> tuple[bool, datetime
     from status import prev_run
     slot = prev_run(cal, now)
     return (last is None or datetime.fromtimestamp(last) < slot - AUTO_LEAD), slot
+
+
+def stay_awake() -> None:
+    """Until this process ends: otherwise the Mac falls asleep after a few minutes and a run at 9:30 ends in the afternoon."""
+    with contextlib.suppress(OSError):
+        subprocess.Popen(["/usr/bin/caffeinate", "-i", "-w", str(os.getpid())], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 # everything the agents of a patch run import only when they need it (ops/test_ops.py compares)
@@ -183,6 +191,7 @@ def main() -> int:
                      "to catch up",
                      now=moment(time.time()), mode=mode, slot=slot, last=datetime.fromtimestamp(last)))
             return 0
+        stay_awake()
         wait = HOST_WAIT_S
     else:
         wait = 0
