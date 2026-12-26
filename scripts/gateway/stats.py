@@ -15,12 +15,14 @@ log = logging.getLogger("gateway.stats")
 
 
 class StatsWriter:
-    def __init__(self, path: str, max_bytes: int):
+    def __init__(self, path: str, max_bytes: int, observe=lambda **_: None):
+        self.observe = observe          # also gets every event (metrics.py)
         self.path = path
         self.max_bytes = max_bytes
         self._lock = threading.Lock()
 
     def write(self, **fields) -> None:
+        self.observe(**fields)
         line = json.dumps({"ts": round(time.time(), 1), **fields}, ensure_ascii=False) + "\n"
         try:
             with self._lock:

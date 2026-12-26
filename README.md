@@ -30,6 +30,7 @@ Cluster (docker-desktop)
 | http://localhost:3000 | Open WebUI (LoadBalancer service, bound on the Mac by Docker Desktop) |
 | http://chat.local | Open WebUI via the gateway (`chat-local`) |
 | https://argocd.local | ArgoCD, with its own certificate |
+| http://127.0.0.1:3002 | Grafana, while `ai grafana` runs |
 
 ---
 
@@ -43,6 +44,7 @@ Cluster (docker-desktop)
 | ArgoCD | GitOps tool, kept patched by the ops agents |
 | MLX (mlx_lm.server, mlx_vlm.server, vllm-swift) | Local LLM inference on Apple Silicon (text + images) |
 | MemPalace | Local long-term memory (ChromaDB + multilingual EmbeddingGemma), MCP over HTTP |
+| Prometheus, Grafana | Monitoring of models, cluster and Mac with dashboards from git ([docs](docs/monitoring.md)) |
 | Open WebUI | Chat UI in the cluster, connected to the host models via the gateway |
 | launchd | Schedules for the ops agents; keeps MemPalace running |
 
@@ -65,6 +67,7 @@ cd ~/mac-setup && ./setup-mac.sh
 local-ai-platform/          # cloned to ~/mac-setup
 ├── charts/open-webui/values.yaml   # Helm values for Open WebUI
 ├── charts/gateway/          # Gateway API objects: chat.local, argocd.local
+├── charts/monitoring/       # Prometheus, Grafana, dashboards and alert rules
 ├── secrets/                 # SOPS-encrypted secrets, decrypted by ArgoCD (KSOPS)
 ├── k8s/
 │   └── searxng.yaml                  # SearXNG web search (namespace search)
@@ -84,6 +87,7 @@ local-ai-platform/          # cloned to ~/mac-setup
 │   │   ├── ocr.py           #   OCR endpoint for Open WebUI (scanned PDFs, images → vision model)
 │   │   ├── pdf_pages.py     #   PDF → text or page images (runs in the mlx-vlm venv)
 │   │   ├── stats.py         #   JSONL request statistics with rotation
+│   │   ├── metrics.py       #   GET /metrics for Prometheus
 │   │   ├── upstream.py      #   model server health checks
 │   │   ├── memory.py        #   memory via MemPalace: recall before, file after each answer
 │   │   ├── stream.py        #   pass an answer on: loop guard, thinking budget, time to first token

@@ -9,6 +9,7 @@ file it is "dev", the everyday one (docker-desktop, port 3000). Example for a se
 
   python3 scripts/settings.py kubectl         kubectl options for shell scripts, one per line
   python3 scripts/settings.py webui-service   service type for Open WebUI
+  python3 scripts/settings.py monitoring      true | false: Prometheus and Grafana in this cluster
   python3 scripts/settings.py webui-port      port of Open WebUI on this Mac
   python3 scripts/settings.py daily-job       launchd name of the daily run (daily-at: its time, host: yes | no)
 """
@@ -36,12 +37,22 @@ class Environment:
     webui_service: str = "LoadBalancer"   # NodePort where nothing provides load balancers (kind)
     host: bool = True                     # manages Homebrew, Docker Desktop, mlx-lm, MemPalace on this Mac
     daily_at: str = ""                    # HH:MM of the daily run, "" = 09:30, without host 10:30 (after the Mac's own)
+    monitoring: bool | None = None        # Prometheus and Grafana; None = only in dev: each cluster needs about 0.5 GB for it
     updates: str = ""                     # latest | release, "" = the user's setting
 
     @property
     def kubectl(self) -> list[str]:
         return (["--kubeconfig", os.path.expanduser(self.kubeconfig)] if self.kubeconfig else []) + \
             ["--context", self.context]
+
+    @property
+    def monitored(self) -> bool:
+        return self.name == Environment.name if self.monitoring is None else self.monitoring
+
+    @property
+    def grafana_port(self) -> int:
+        """On this Mac, only while ai grafana runs: 3002 next to Open WebUI on 3000, 3003 next to 3001."""
+        return self.webui_port + 2
 
     @property
     def daily_job(self) -> str:
@@ -68,6 +79,8 @@ def load_environment(path: Path = ENVIRONMENT_FILE) -> Environment:
         raise SystemExit(f"{path}: name may contain a-z, 0-9 and -, daily_at must be HH:MM")
     if type(env.webui_port) is not int or not 0 < env.webui_port < 65536 or not env.context:
         raise SystemExit(f"{path}: webui_port must be a port number, context must not be empty")
+    if env.monitoring not in (None, True, False) or isinstance(env.monitoring, int) and not isinstance(env.monitoring, bool):
+        raise SystemExit(f"{path}: monitoring must be true or false")
     if not isinstance(env.kubeconfig, str):
         raise SystemExit(f"{path}: kubeconfig must be a path")
     if env.kubeconfig:   # absolute from here on: the scripts are called from any folder
@@ -96,6 +109,7 @@ def set_updates(value: str) -> None:
 
 if __name__ == "__main__":
     what = {"kubectl": ENVIRONMENT.kubectl, "webui-service": [ENVIRONMENT.webui_service],
+            "monitoring": ["true" if ENVIRONMENT.monitored else "false"],
             "webui-port": [str(ENVIRONMENT.webui_port)],
             "daily-job": [ENVIRONMENT.daily_job], "daily-at": [ENVIRONMENT.daily_time],
             "host": ["yes" if ENVIRONMENT.host else "no"]}

@@ -10,5 +10,6 @@ done      # by name, so a new file cannot be forgotten
 bash scripts/quality-ruff.sh check --no-cache ops scripts
 helm lint charts/open-webui
 helm lint charts/gateway
+helm lint charts/monitoring
 helm lint argocd/apps --set repoURL=https://example.org/repo.git
 git ls-files -z '*.sh' 'scripts/git-hooks/*' | while IFS= read -r -d '' file; do bash -n "$file"; done

@@ -1,0 +1,126 @@
+# Alerts, shown in Grafana (Overview). Nothing is sent anywhere. critical = it does not work, warning = look at it, info = good to know.
+groups:
+  - name: ai
+    rules:
+      - alert: GatewayNotReachable
+        expr: up{job="ai-gateway"} == 0
+        for: 10m
+        labels: {severity: info}
+        annotations:
+          summary: The AI gateway cannot be reached or refuses the key.
+          description: Normal while ai start is not running. Otherwise see ~/Library/Logs/ai-gateway.log.
+      - alert: ModelStartFailed
+        expr: increase(ai_gateway_model_start_failures_total[30m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "The model {{ $labels.model }} could not be started. See its log in ~/Library/Logs."
+      - alert: DailyModelDown
+        expr: ai_gateway_model_up{model="daily"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: The daily model does not answer, although the gateway runs.
+          description: The gateway restarts it with the next request, otherwise ai start.
+      - alert: MemoryServiceDown
+        expr: ai_gateway_memory_up == 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: The memory (MemPalace) does not answer. Chats go on without it.
+      - alert: GatewayErrors
+        expr: |
+          sum(increase(ai_gateway_requests_total{outcome="error"}[30m])) >= 3
+          and sum(increase(ai_gateway_requests_total{outcome="error"}[30m])) / sum(increase(ai_gateway_requests_total[30m])) > 0.1
+        labels: {severity: warning}
+        annotations:
+          summary: More than 10 % of the requests of the last 30 minutes failed.
+      - alert: SlowFirstToken
+        expr: |
+          histogram_quantile(0.9, sum by (le) (rate(ai_gateway_time_to_first_token_seconds_bucket{activity="chat"}[1h]))) > 20
+          and sum(increase(ai_gateway_time_to_first_token_seconds_count{activity="chat"}[1h])) >= 5
+        labels: {severity: warning}
+        annotations:
+          summary: One in ten chats waits longer than 20 seconds for the first sign of the model.
+  - name: mac
+    rules:
+      - alert: MacMemoryLow
+        expr: ai_gateway_host_memory_free_ratio < 0.1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: The Mac has less than 10 % free memory. Models, Docker and programs compete for it.
+      - alert: MacSwapsALot
+        expr: ai_gateway_host_swap_used_bytes > 8 * 2^30
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: The Mac uses more than 8 GiB of swap, models become slow.
+  - name: kubernetes
+    rules:
+      - alert: PodNotReady
+        expr: |
+          sum by (namespace, pod) (kube_pod_status_ready{condition="true"}) == 0
+          unless on (namespace, pod) kube_pod_status_phase{phase="Succeeded"} == 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }} has not been ready for 10 minutes."
+      - alert: PodRestarts
+        expr: increase(kube_pod_container_status_restarts_total[1h]) > 2
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }} restarted several times within an hour."
+      - alert: ContainerOutOfMemory
+        expr: |
+          increase(kube_pod_container_status_restarts_total[30m]) > 0
+          and on (namespace, pod, container) kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }} was stopped because it reached its memory limit."
+      - alert: ContainerNearMemoryLimit
+        expr: |
+          max by (namespace, pod, container) (container_memory_working_set_bytes{container!=""})
+          / on (namespace, pod, container) max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"}) > 0.9
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.namespace }}/{{ $labels.pod }} uses more than 90 % of its memory limit."
+      - alert: DockerDiskAlmostFull
+        expr: max(container_fs_usage_bytes) / max(container_fs_limit_bytes) > 0.85
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: The disk of the Docker VM is more than 85 % full. Helps docker image prune.
+  - name: platform
+    rules:
+      - alert: ApplicationNotHealthy
+        expr: argocd_app_info{health_status!~"Healthy|Progressing"} == 1
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "ArgoCD application {{ $labels.name }} is {{ $labels.health_status }}."
+      - alert: ApplicationNotInSync
+        expr: argocd_app_info{sync_status!="Synced"} == 1
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "ArgoCD application {{ $labels.name }} differs from git ({{ $labels.sync_status }})."
+      - alert: TargetMissing
+        expr: |
+          absent(up{job="kubelet"}) or absent(up{job="kube-state-metrics"}) or absent(up{job="argocd"})
+          or absent(up{job="envoy"}) or absent(up{job="coredns"}) or absent(up{job="grafana"})
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Prometheus does not find {{ $labels.job }}. Alerts about it cannot fire."
+      - alert: RulesFail
+        expr: increase(prometheus_rule_evaluation_failures_total[15m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: Prometheus cannot evaluate some rules, alerts may be missing.
+      - alert: TargetDown
+        expr: up{job!="ai-gateway"} == 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Prometheus gets no numbers from {{ $labels.job }}."

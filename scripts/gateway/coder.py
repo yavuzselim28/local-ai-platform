@@ -164,6 +164,7 @@ class OnDemandModel:
             if proc.poll() is not None:
                 break
             time.sleep(self._poll_interval)
+        self._on_event(event=f"{self._event}_failed")
         log.error(tr("❌ %s could not be started (see the log)"), self.label)
         return False
 

@@ -1,3 +1,4 @@
 repoURL: ""   # set by the root Application (argocd/bootstrap.sh); deliberately no default, so a fork never follows the original by accident
 revision: main   # branch or tag all applications follow (argocd/bootstrap.sh --revision)
+monitoring: false   # Prometheus and Grafana, about 0.5 GB of memory (scripts/settings.py)
 webuiService: LoadBalancer   # for Open WebUI and the gateway; NodePort where nothing provides load balancers, e.g. kind (scripts/settings.py)

@@ -1,0 +1,52 @@
+{{- if eq (toString .Values.monitoring) "true" }}
+# Prometheus and Grafana (Helm chart charts/monitoring), docs/monitoring.md. Not part of the checks of an update
+# (ops/agents/release.py): broken monitoring must not take back a release that works.
+# With the finalizer, unlike the other applications: switched off, it must really stop and free its memory. The volume stays.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: monitoring
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+spec:
+  project: default
+  source:
+    repoURL: {{ required "repoURL is set by argocd/bootstrap.sh" .Values.repoURL }}
+    targetRevision: {{ .Values.revision }}
+    path: charts/monitoring
+    helm:
+      releaseName: monitoring
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true      # the dashboards are too long for the annotation of a normal apply
+---
+# Its key for the gateway, an application of its own: a cluster without the SOPS key still gets everything else.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: monitoring-key
+  namespace: argocd
+  finalizers: [resources-finalizer.argocd.argoproj.io]
+spec:
+  project: default
+  source:
+    repoURL: {{ .Values.repoURL }}
+    targetRevision: {{ .Values.revision }}
+    path: secrets/monitoring
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+{{- end }}

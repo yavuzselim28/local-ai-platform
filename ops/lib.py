@@ -280,6 +280,8 @@ def argo_app(name: str) -> dict:
         app = json.loads(out) if rc == 0 else {}
     except ValueError:
         return {}
+    if not app:
+        return {}
     st, target = app.get("status", {}), app.get("spec", {}).get("source", {}).get("targetRevision")
     compared = st.get("sync", {}).get("comparedTo", {}).get("source", {}).get("targetRevision")
     settled = "operation" not in app and st.get("operationState", {}).get("phase") != "Running" and compared == target

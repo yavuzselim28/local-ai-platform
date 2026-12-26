@@ -10,7 +10,7 @@ import agents.health as health
 import agents.patch_host as host
 from agents.patch import PatchAgent
 import lib
-from lib import FAIL, OK, Result, WARN
+from lib import FAIL, INFO, OK, Result, WARN
 
 
 def pod(name, phase="Running", ready=True, restarts=0, waiting=None, ns="argocd"):
@@ -53,6 +53,29 @@ class TestPodCheck(unittest.TestCase):
         c = self.check([pod("repo", restarts=7)])
         self.assertEqual(c["Neustarts"].level, WARN)
         self.assertIn("+2", c["Neustarts"].message)
+
+
+class TestMonitoring(unittest.TestCase):
+    def check(self, apps=None, alerts=(), rc=0, on=True):
+        r = Result(agent="health")
+        state = {"sync": "Synced", "health": "Healthy"}
+        apps = {"monitoring": state, "monitoring-key": state} if apps is None else apps
+        out = json.dumps({"data": {"alerts": [{"state": s, "labels": {"alertname": n, "severity": v}, "annotations": {}} for n, s, v in alerts]}})
+        with mock.patch.multiple(health, argo_app=lambda name: apps.get(name, {}), run=lambda *a, **k: (rc, out),
+                                 ENVIRONMENT=mock.Mock(monitored=on)):
+            health.check_monitoring(r)
+        return [(c.level, c.message) for c in r.checks]
+
+    def test_states(self):
+        self.assertEqual(self.check(on=False), [])
+        self.assertEqual(self.check(apps={})[0][0], INFO)
+        self.assertEqual(self.check(apps={"monitoring": {"sync": "Synced", "health": "Degraded"}})[0][0], WARN)
+        self.assertEqual(self.check(rc=1)[0][0], WARN)
+        self.assertEqual(self.check()[0][0], OK)
+
+    def test_only_alerts_that_fire_and_matter(self):
+        self.assertEqual(self.check(alerts=[("A", "pending", "critical"), ("B", "firing", "info")])[0][0], OK)
+        self.assertEqual(self.check(alerts=[("A", "firing", "critical"), ("B", "firing", "warning"), ("B", "firing", "warning")]), [(WARN, "A B")])
 
 
 class TestVersionsOfTheCluster(unittest.TestCase):

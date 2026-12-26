@@ -1,0 +1,22 @@
+# Memory limits: both clusters and all their pods share the 8 GB of the Docker VM, the rest of the Mac belongs to the models.
+prometheus:
+  image: quay.io/prometheus/prometheus:v3.17.0
+  retentionTime: 30d
+  retentionSize: 2GB          # whichever comes first; the volume is larger because of the write-ahead log
+  storage: 3Gi
+  resources:
+    requests: {cpu: 50m, memory: 200Mi}
+    limits: {memory: 600Mi}
+grafana:
+  image: docker.io/grafana/grafana:13.4.1
+  resources:
+    requests: {cpu: 50m, memory: 150Mi}
+    limits: {memory: 768Mi}      # idle 250, but 400 are not enough as soon as somebody opens a page
+kubeStateMetrics:
+  image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.21.0
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+# The AI gateway on the Mac, the same address Open WebUI uses. It needs the key from
+# secrets/metrics-key.enc.yaml; everything else works without it.
+aiGateway: 10.254.254.254:8083

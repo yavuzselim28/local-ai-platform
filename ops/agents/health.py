@@ -155,6 +155,26 @@ def check_gitops(r: Result) -> None:
     r.add("GitOps", "ArgoCD", OK, tr("{count} apps in sync with GitHub main ({rev})", count=len(apps), rev=rev))
 
 
+def check_monitoring(r: Result) -> None:
+    """Prometheus and Grafana (docs/monitoring.md): do they run, and what do they report?"""
+    if not ENVIRONMENT.monitored:
+        return
+    apps = {name: argo_app(name) for name in ("monitoring", "monitoring-key")}
+    if not any(apps.values()):
+        return r.add("GitOps", "Monitoring", INFO, tr("not set up yet — once: {repo_dir}/argocd/bootstrap.sh", repo_dir=REPO_DIR))
+    bad = [f"{n}: {a.get('sync') or '?'}/{a.get('health') or '?'}" for n, a in apps.items()
+           if a.get("sync") != "Synced" or a.get("health") != "Healthy"]
+    if bad:
+        return r.add("GitOps", "Monitoring", WARN, tr("not in sync/healthy: ") + ", ".join(bad))
+    rc, out = run(["kubectl", "get", "--raw", "/api/v1/namespaces/monitoring/services/prometheus:9090/proxy/api/v1/alerts"],
+                  timeout=15, stderr=False)
+    if rc != 0:
+        return r.add("GitOps", "Monitoring", WARN, tr("Prometheus does not answer"))
+    firing = [a for a in json.loads(out)["data"]["alerts"] if a["state"] == "firing" and a["labels"].get("severity") != "info"]
+    texts = sorted({a["annotations"].get("summary") or a["labels"]["alertname"] for a in firing})
+    r.add("GitOps", "Monitoring", WARN if texts else OK, " ".join(texts) or tr("no alerts (ai grafana)"))
+
+
 def check_websearch(r: Result) -> None:
     rc, out = run(["kubectl", "-n", "search", "get", "deploy", "searxng", "-o", "jsonpath={.status.readyReplicas}"],
                   timeout=10)
@@ -266,6 +286,13 @@ def check_updates(r: Result, k8s_ok: bool) -> None:
     tags = _gh_releases("open-webui/open-webui", 5)
     if webui and tags:
         _add_update(r, "Open WebUI", webui, tags[0].lstrip("v"))
+    for name, deploy, repo in (("Prometheus", "prometheus", "prometheus/prometheus"), ("Grafana", "grafana", "grafana/grafana"),
+                               ("kube-state-metrics", "kube-state-metrics", "kubernetes/kube-state-metrics")):
+        current = _image_tag("monitoring", deploy) if ENVIRONMENT.monitored else ""
+        tags = [t for t in _gh_releases(repo) if re.match(r"v\d+\.\d+", t)] if current else []      # some publish other things too
+        newest = max(tags, key=parse_version, default="")
+        if newest:
+            _add_update(r, name, current, newest if current.startswith("v") else newest.lstrip("v"), "charts/monitoring/values.yaml")
     for name, ns, deploy, repo in (("ArgoCD", "argocd", "argocd-server", "argoproj/argo-cd"),
                                    ("Envoy Gateway", "envoy-gateway-system", "envoy-gateway", "envoyproxy/gateway")):
         current, tags = _image_tag(ns, deploy), sorted(_gh_releases(repo), key=parse_version, reverse=True)
@@ -315,6 +342,7 @@ def run_health(with_updates: bool = True) -> Result:
         _guarded(r, "Kubernetes", check_pods)
         _guarded(r, tr("Web search"), check_websearch)
         _guarded(r, "GitOps", check_gitops)
+        _guarded(r, "GitOps", check_monitoring)
     _guarded(r, tr("Storage"), check_memory_disk)
     _guarded(r, tr("AI stack"), check_ai_stack)
     _guarded(r, "Secrets", check_secrets)

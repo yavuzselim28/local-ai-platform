@@ -53,6 +53,10 @@ class TestRegistryMatchesTools(unittest.TestCase):
         import arcade
         self.assert_same("dashboard", arcade.build_parser())
 
+    def test_grafana(self):
+        import ai_grafana
+        self.assert_same("grafana", ai_grafana.build_parser())
+
     def test_meeting(self):
         import meeting
         self.assert_same("meeting", meeting.build_parser())

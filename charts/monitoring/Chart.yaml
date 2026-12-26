@@ -1,0 +1,7 @@
+# Prometheus and Grafana for the platform. Deployed by ArgoCD (argocd/apps/templates/monitoring.yaml), not by helm.
+# Deliberately not kube-prometheus-stack: its operator, CRDs, exporters and Alertmanager need more memory than what they would watch here.
+apiVersion: v2
+name: monitoring
+description: Prometheus, Grafana and kube-state-metrics for the local AI platform
+type: application
+version: 0.1.0

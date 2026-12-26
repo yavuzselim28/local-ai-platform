@@ -142,6 +142,17 @@ def key_ring():
     return KeyRing(GATEWAY_KEY_FILE)
 
 
+METRICS_KEY_FILE = os.path.expanduser(os.environ.get(
+    "QWEN_METRICS_KEY_FILE", "~/Library/Application Support/ai-gateway/metrics-key"))
+
+
+def metrics_key_ring():
+    """The key of Prometheus (docs/monitoring.md): it opens /metrics and nothing else, so the monitoring never holds a key
+    that could use the models. No such key: /metrics stays closed."""
+    from .auth import KeyRing
+    return KeyRing(METRICS_KEY_FILE)
+
+
 def gateway_key() -> str:
     """The current key (first line), "" if none — what local clients send."""
     keys = key_ring().keys()

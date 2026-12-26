@@ -1045,5 +1045,16 @@
   "{name} could not answer: {why}": "{name} konnte nicht antworten: {why}",
   "not installed": "nicht installiert",
   "no answer": "keine Antwort",
-  "no answer after {n} s": "keine Antwort nach {n} s"
+  "no answer after {n} s": "keine Antwort nach {n} s",
+  "open the monitoring (Prometheus and Grafana) in the browser": "Monitoring (Prometheus und Grafana) im Browser öffnen",
+  "Ctrl-C ends the connection": "Ctrl-C beendet die Verbindung",
+  "The monitoring is switched off for “{name}” (\"monitoring\" in environment.json, docs/monitoring.md)": "Das Monitoring ist für „{name}“ ausgeschaltet (\"monitoring\" in environment.json, docs/monitoring.md)",
+  "Port {port} is already in use. Is ai grafana running in another tab?": "Port {port} ist schon belegt. Läuft ai grafana in einem anderen Tab?",
+  "kubectl is missing": "kubectl fehlt",
+  "Grafana does not answer. See: kubectl {args} -n monitoring get pods": "Grafana antwortet nicht. Siehe: kubectl {args} -n monitoring get pods",
+  "Grafana: {url} · Ctrl-C ends the connection": "Grafana: {url} · Ctrl-C beendet die Verbindung",
+  "The connection to Grafana ended. Start ai grafana again.": "Die Verbindung zu Grafana ist beendet. ai grafana neu starten.",
+  "not set up yet — once: {repo_dir}/argocd/bootstrap.sh": "noch nicht eingerichtet — einmalig: {repo_dir}/argocd/bootstrap.sh",
+  "Prometheus does not answer": "Prometheus antwortet nicht",
+  "no alerts (ai grafana)": "keine Warnungen (ai grafana)"
 }

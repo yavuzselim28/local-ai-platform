@@ -1,6 +1,7 @@
 """AI gateway: OpenAI-compatible endpoint in front of the local models (orchestration only).
 
   GET  /v1/models            → qwen-auto, qwen-fast, qwen-coder (qwen-daily, qwen-vision hidden but usable)
+  GET  /metrics              → numbers for Prometheus (metrics.py), needs a key of its own
   GET  /health               → reachability of Daily/Coder/Vision/memory, state of the on-demand models
   POST /v1/chat/completions  → choose_target → prepare_request → Daily (:8081) / Coder (:8082) / Vision (:8084)
   POST /layout-parsing       → text recognition for Open WebUI (scanned PDFs, images) via the vision model (ocr.py)
@@ -26,8 +27,10 @@ from i18n import tr
 
 from . import config
 from .app import App, Hold, build_app
+from .auth import KeyRing
 from .forward import Forwarder
 from .memory import WING, memory_wing
+from .metrics import CONTENT_TYPE
 from .ocr import layout_parsing
 from .policies import prepare_request, thinking_for, triage_request
 from .routing import choose_target
@@ -49,19 +52,22 @@ class Handler(BaseHTTPRequestHandler):
         return self.server.app
 
     def send_json(self, code: int, obj: dict) -> None:
-        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_body(code, "application/json", json.dumps(obj, ensure_ascii=False).encode())
+
+    def send_body(self, code: int, kind: str, body: bytes) -> None:
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def _authorized(self) -> bool:
         """True if no key is configured or the request carries it; otherwise answers 401 itself."""
-        if not self.app.keys.required:
-            return True
+        return not self.app.keys.required or self._shows_key(self.app.keys)
+
+    def _shows_key(self, keys: KeyRing) -> bool:
         scheme, _, given = (self.headers.get("Authorization") or "").strip().partition(" ")
-        if scheme.lower() in ("bearer", "token") and given.strip() and self.app.keys.valid(given.strip()):
+        if scheme.lower() in ("bearer", "token") and given.strip() and keys.valid(given.strip()):
             return True
         log.warning(tr("Request without a valid key refused: %s %s from %s"), self.command, self.path,
                     self.client_address[0])
@@ -79,6 +85,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, {"object": "list", "data": [
                 {"id": mid, "object": "model", "created": now, "owned_by": "local", "meta": {"description": desc}}
                 for mid, (_, desc) in config.PUBLIC_MODELS.items() if mid not in config.HIDDEN_MODELS]})
+        elif path == "/metrics":
+            if self._shows_key(self.app.metrics_keys):      # how busy the models are is not for every account of this Mac
+                self.send_body(200, CONTENT_TYPE, self.app.metrics.render(self.app).encode())
         elif path in ("/health", ""):
             coder, vision, memory = self.app.coder, self.app.vision, self.app.memory
             # what somebody is doing right now is not for every account of this Mac
@@ -111,8 +120,15 @@ class Handler(BaseHTTPRequestHandler):
             target = self._ready_target(wanted, hold)
             if target:
                 self._answer(body, target, how, t0)
+            else:
+                self._count_failure(wanted, how)
         finally:
             hold.release()
+
+    def _count_failure(self, target: str, how: str) -> None:
+        """Requests that never reach the statistics must not be missing among the errors."""
+        self.app.metrics.observe("request", target=target, error="failed",
+                                 activity=activity_name(self.headers.get("X-Qwen-Activity"), target, how))
 
     def _ready_target(self, wanted: str, hold: Hold) -> str | None:
         """The target that will answer: the wanted one, started if needed, or its substitute. None: 503 has been sent."""
@@ -162,12 +178,16 @@ class Handler(BaseHTTPRequestHandler):
         prep_s = round(time.time() - t0, 2)   # memory recall + model start if needed, before the model computes
         task = activity_name(self.headers.get("X-Qwen-Activity"), target, how)
         with self._turn(how) as (waited, first_token), self.app.activity.track(task):
-            result = Forwarder(self, self.app.watchdog).run(target, prepared.body, stream, "on" if memory else "off", t0,
-                                                            first_token, triage, think.careful)
+            try:
+                result = Forwarder(self, self.app.watchdog).run(target, prepared.body, stream, "on" if memory else "off", t0,
+                                                                first_token, triage, think.careful)
+            except Exception:
+                self._count_failure(target, how)
+                raise
         answer = result.pop("answer")
         saved = bool(memory and result["status"] == 200 and not result["error"] and not result["loop_guard"]
                      and memory.remember(body.get("messages") or [], answer, target, wing))
-        self.app.stats.write(event="request", model=requested, target=target, how=how, stream=stream,
+        self.app.stats.write(event="request", model=requested, target=target, how=how, activity=task, stream=stream,
                              msgs=len(body.get("messages") or []), tools_stripped=bool(prepared.tools_stripped),
                              memory="on" if memory else "off", memory_hits=new_hits, memory_saved=saved,
                              seconds=round(time.time() - t0, 2), prep_s=prep_s,

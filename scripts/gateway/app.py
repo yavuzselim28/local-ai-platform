@@ -10,6 +10,7 @@ from . import config
 from .auth import KeyRing
 from .coder import OnDemandModel, make_rivals
 from .memory import BlockStore, MemoryClient
+from .metrics import Metrics
 from .priority import PrefillGate
 from .stats import Activity, StatsWriter
 from .upstream import is_up, target_up
@@ -27,6 +28,8 @@ class App:
     watchdog: DailyWatchdog | None = None                   # restarts a hung Daily (production only)
     keys: KeyRing = field(default_factory=KeyRing)          # no keys = no key needed (config.key_ring)
     activity: Activity = field(default_factory=Activity)
+    metrics: Metrics = field(default_factory=Metrics)       # GET /metrics
+    metrics_keys: KeyRing = field(default_factory=KeyRing)  # who may read it (no key = nobody)
 
     def manager(self, target: str) -> OnDemandModel | None:
         return {"coder": self.coder, "vision": self.vision}.get(target)
@@ -61,10 +64,12 @@ def start_server(target: config.ModelConfig, log_file: str, env: dict | None = N
 
 
 def build_app() -> App:
-    stats = StatsWriter(config.STATS_FILE, config.STATS_MAX_BYTES)
-    app = App(stats=stats, memory=MemoryClient(config.MEMORY_URL, blocks=BlockStore(config.MEMORY_BLOCKS_FILE))
+    metrics = Metrics()
+    stats = StatsWriter(config.STATS_FILE, config.STATS_MAX_BYTES, metrics.observe)
+    app = App(stats=stats, metrics=metrics, memory=MemoryClient(config.MEMORY_URL, blocks=BlockStore(config.MEMORY_BLOCKS_FILE))
                                     if config.memory_enabled() else None,
-              watchdog=DailyWatchdog(config.DAILY.port), keys=config.key_ring())
+              watchdog=DailyWatchdog(config.DAILY.port), keys=config.key_ring(),
+              metrics_keys=config.metrics_key_ring())
     if config.coder_on_demand():
         def start_coder():
             return start_server(config.CODER, config.CODER_LOG)

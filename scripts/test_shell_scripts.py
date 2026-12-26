@@ -136,7 +136,10 @@ class TestClusterOfTheCheckout(unittest.TestCase):
             p, calls = bootstrap(1, KINDNET=default, **env)
             self.assertNotIn(apply, calls, "the network is down: change nothing else")
             self.assertIn(target.strip(), p.stderr)
-        self.assertEqual(bootstrap(0, "--print")[1], [])
+        printed, none = bootstrap(0, "--print")
+        self.assertEqual(none, [])
+        self.assertIn('- name: monitoring\n          value: "false"', printed.stdout)      # this cluster is not dev
+        self.assertNotIn("@", printed.stdout.replace("git@", ""))
 
     def test_ai_start(self):
         p, calls = self.script("ai-start.sh")

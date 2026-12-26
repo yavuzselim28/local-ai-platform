@@ -50,6 +50,17 @@ class TestOpenWebuiChart(unittest.TestCase):
         self.assertEqual(re.findall(r"name: (\S*serviceType)\n\s+value: NodePort", apps), ["serviceType", "openWebui.serviceType"])
         self.assertRegex(render("charts/gateway", "--set", "serviceType=NodePort"), r"envoyService:\n\s+name: gateway.*\n\s+type: NodePort")
 
+    def test_monitoring_only_where_it_is_switched_on(self):
+        repo = ("--set", "repoURL=https://example.org/repo.git")
+        self.assertNotIn("monitoring", render("argocd/apps", *repo))
+        for how in ("--set", "--set-string"):               # ArgoCD hands parameters over as text
+            apps = render("argocd/apps", *repo, how, "monitoring=true").split("\n---\n")
+            found = {re.search(r"^  name: (\S+)", a, re.M)[1]: a for a in apps if "namespace: monitoring" in a}
+            self.assertEqual(sorted(found), ["monitoring", "monitoring-key"])
+            for app in found.values():                      # switched off again, they must really stop
+                self.assertIn("finalizers: [resources-finalizer.argocd.argoproj.io]", app)
+            self.assertNotIn("monitoring", render("argocd/apps", *repo, how, "monitoring=false"))
+
     def test_routes_contain_the_defaults(self):
         """Without them ArgoCD never reports the application as in sync."""
         parent = r"parentRefs: \[\{group: gateway.networking.k8s.io, kind: Gateway, name: main, namespace: \S+, sectionName: \S+\}\]\n"

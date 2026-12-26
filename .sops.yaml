@@ -3,11 +3,11 @@
 # 6D78…1A23 = key "argocd-sops (…)" without passphrase: only the ArgoCD repo server (secret argocd/sops-gpg) and the
 #             password manager hold its private part, not the Mac's keyring (scripts/sops-setup.sh).
 # 9AF0…D41D = key "argocd-sops (prod)", the same for the second cluster (ops/README.md, several clusters).
-# The gateway key is the one secret both clusters need: they use the same gateway on the Mac. Hence a rule for exactly this
-# file. Any other secret needs its own rule with the personal key + the key of the one cluster it belongs to; without a rule
+# The gateway key and the metrics key are what both clusters need: they use the same gateway on the Mac. Hence a rule for exactly
+# these files. Any other secret needs its own rule with the personal key + the key of the one cluster it belongs to; without a rule
 # sops refuses to encrypt, so nothing is readable for the other cluster by accident.
 creation_rules:
-  - path_regex: ^secrets/gateway-key\.enc\.yaml$
+  - path_regex: ^secrets/(gateway-key|metrics-key)\.enc\.yaml$
     encrypted_regex: ^(data|stringData)$
     pgp: >-
       7ACCF525CC1E8B70B79BCBBB48B58109AA5DC939,

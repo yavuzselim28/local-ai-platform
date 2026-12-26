@@ -16,6 +16,9 @@ decides, not this list. `scripts/test_third_party.py` fails if an image, model, 
 | `quay.io/argoproj/argocd` | deployment from Git | [Apache-2.0](https://github.com/argoproj/argo-cd/blob/master/LICENSE) |
 | `viaductoss/ksops` | decrypts secrets for ArgoCD | [Apache-2.0](https://github.com/viaduct-ai/kustomize-sops/blob/master/LICENSE) |
 | `envoy-gateway` | gateway for chat.local and argocd.local, with the CRDs of the [Gateway API](https://github.com/kubernetes-sigs/gateway-api/blob/main/LICENSE) (Apache-2.0) | [Apache-2.0](https://github.com/envoyproxy/gateway/blob/main/LICENSE) |
+| `quay.io/prometheus/prometheus` | collects the numbers of the monitoring | [Apache-2.0](https://github.com/prometheus/prometheus/blob/main/LICENSE) |
+| `docker.io/grafana/grafana` | shows them | [AGPL-3.0](https://github.com/grafana/grafana/blob/main/LICENSE), unmodified |
+| `registry.k8s.io/kube-state-metrics/kube-state-metrics` | state of the cluster as numbers | [Apache-2.0](https://github.com/kubernetes/kube-state-metrics/blob/main/LICENSE) |
 | `docker.io/envoyproxy/envoy` | the proxy it starts | [Apache-2.0](https://github.com/envoyproxy/envoy/blob/main/LICENSE) |
 
 ## Models

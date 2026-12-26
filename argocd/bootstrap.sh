@@ -29,7 +29,8 @@ KUBECTL=(kubectl)   # always the cluster of this checkout, whatever context is a
 while IFS= read -r arg; do KUBECTL+=("$arg"); done < <(python3 "$DIR/../scripts/settings.py" kubectl)
 [ ${#KUBECTL[@]} -gt 1 ] || { echo "✗ No cluster configured (environment.json)" >&2; exit 1; }
 SERVICE="$(python3 "$DIR/../scripts/settings.py" webui-service)"
-manifest() { sed -e "s|@REPO_URL@|$URL|g" -e "s|@REVISION@|$REVISION|g" -e "s|@WEBUI_SERVICE@|$SERVICE|g" "$DIR/root.yaml.tmpl"; }
+MONITORING="$(python3 "$DIR/../scripts/settings.py" monitoring)"
+manifest() { sed -e "s|@REPO_URL@|$URL|g" -e "s|@REVISION@|$REVISION|g" -e "s|@WEBUI_SERVICE@|$SERVICE|g" -e "s|@MONITORING@|$MONITORING|g" "$DIR/root.yaml.tmpl"; }
 if [ "$PRINT" = 1 ]; then manifest; exit 0; fi
 # The network of kind and Docker Desktop comes with 100m CPU and 50Mi: too little here. ArgoCD then cannot look up names any more.
 # Only this default is raised: any other limit was set on purpose. If kindnet does not come up again, it gets its old limits back.

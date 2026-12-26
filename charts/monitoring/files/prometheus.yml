@@ -1,0 +1,58 @@
+global:
+  scrape_interval: 30s
+  sample_limit: 20000               # a program that suddenly reports far more is refused instead of filling the memory
+  evaluation_interval: 30s
+rule_files: [/etc/prometheus/rules.yml]
+scrape_configs:
+  - job_name: prometheus
+    static_configs: [{targets: ["localhost:9090"]}]
+    metric_relabel_configs:
+      - {source_labels: [__name__], regex: prometheus_(tsdb_head_series|tsdb_storage_blocks_bytes|tsdb_wal_storage_size_bytes|rule_evaluation_failures_total|config_last_reload_successful)|process_resident_memory_bytes, action: keep}
+
+  - job_name: ai-gateway
+    scrape_timeout: 10s
+    authorization: {credentials_file: /etc/metrics-key/key}
+    static_configs: [{targets: ["{{ .Values.aiGateway }}"]}]
+
+  # The kubelet of kind and Docker Desktop signs its own certificate, there is nothing to check it against.
+  - job_name: kubelet
+    scheme: https
+    metrics_path: /metrics/cadvisor
+    authorization: {credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token}
+    tls_config: {insecure_skip_verify: true}
+    kubernetes_sd_configs: [{role: node}]
+    relabel_configs:
+      - {source_labels: [__meta_kubernetes_node_name], target_label: node}
+    metric_relabel_configs:
+      - {source_labels: [__name__], regex: container_(cpu_usage_seconds_total|memory_working_set_bytes|fs_usage_bytes|fs_limit_bytes|oom_events_total|network_receive_bytes_total|network_transmit_bytes_total|pressure_(cpu|memory|io)_waiting_seconds_total)|machine_(cpu_cores|memory_bytes), action: keep}
+      - {source_labels: [__name__, id], regex: container_(fs_|pressure_).*;/.+, action: drop}      # of the whole node only
+      - {source_labels: [__name__, device], regex: container_fs_.*;(overlay.*|/dev|/dev/shm|/run.*|/tmp|tmpfs|shm), action: drop}
+      # The rest is per pod and container. Without these two, dropping the ID would leave several series with the same labels.
+      - {source_labels: [id, pod], regex: /.+;, action: drop}
+      - {source_labels: [__name__, container, id], regex: "container_(cpu|memory|oom)_.*;;.+[.]scope", action: drop}
+      - {regex: id|name|image, action: labeldrop}
+
+  - job_name: kubernetes-pods
+    kubernetes_sd_configs:
+      - {role: pod, namespaces: {names: [argocd, envoy-gateway-system, kube-system, {{ .Release.Namespace }}]}}
+    relabel_configs:
+      # one line per program: namespace; name label; port; job; path
+      {{- range list
+        (dict "ns" "argocd" "label" "app_kubernetes_io_name" "is" "argocd-application-controller" "port" "8082" "job" "argocd" "path" "/metrics")
+        (dict "ns" "envoy-gateway-system" "label" "app_kubernetes_io_name" "is" "envoy" "port" "19001" "job" "envoy" "path" "/stats/prometheus")
+        (dict "ns" "kube-system" "label" "k8s_app" "is" "kube-dns" "port" "9153" "job" "coredns" "path" "/metrics")
+        (dict "ns" .Release.Namespace "label" "app" "is" "kube-state-metrics" "port" "8080" "job" "kube-state-metrics" "path" "/metrics")
+        (dict "ns" .Release.Namespace "label" "app" "is" "grafana" "port" "3000" "job" "grafana" "path" "/metrics") }}
+      - {source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_pod_label_{{ .label }}, __meta_kubernetes_pod_container_port_number], regex: {{ .ns }};{{ .is }};{{ .port }}, target_label: job, replacement: {{ .job }}}
+      - {source_labels: [job], regex: {{ .job }}, target_label: __metrics_path__, replacement: {{ .path }}}
+      {{- end }}
+      - {source_labels: [job], regex: kubernetes-pods, action: drop}
+      - {source_labels: [__meta_kubernetes_pod_phase], regex: Succeeded|Failed, action: drop}
+      - {source_labels: [__meta_kubernetes_pod_name], target_label: scraped_pod}
+    metric_relabel_configs:
+      - {source_labels: [__name__], regex: argocd_app_(info|sync_total|reconcile_bucket)|envoy_http_downstream_(rq_xx|rq_time_bucket|cx_active)|coredns_dns_(responses_total|request_duration_seconds_bucket)|kube_(pod_(info|status_phase|status_ready|container_status_restarts_total|container_status_last_terminated_reason|container_status_waiting_reason|container_resource_(limits|requests))|(deployment|statefulset|daemonset)_.*(replicas|desired|ready|available|unavailable)|node_status_condition)|grafana_build_info|process_resident_memory_bytes, action: keep}
+      - {source_labels: [__name__, envoy_http_conn_manager_prefix], regex: envoy_http_.*;admin.*, action: drop}
+      - {source_labels: [exported_namespace], regex: (.+), target_label: namespace}
+      - {source_labels: [exported_pod], regex: (.+), target_label: pod}
+      - {source_labels: [exported_container], regex: (.+), target_label: container}
+      - {regex: exported_(namespace|pod|container)|uid|container_id|image_id, action: labeldrop}
