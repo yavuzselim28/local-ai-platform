@@ -56,13 +56,19 @@ change() {
 {\"op\":\"test\",\"path\":\"$at/resources/limits\",\"value\":$1},{\"op\":\"replace\",\"path\":\"$at/resources/limits\",\"value\":$2}]"
 }
 back() { change "$RAISED" "$DEFAULT" || [ "$(limits)" = "$DEFAULT" ]; }      # the answer may have got lost
+mark() { kindnet annotate daemonset kindnet "$MARK=failed" --overwrite >/dev/null || true; }      # not again with every call
+no_network() { echo "✗ The network (kindnet) does not come up again, ArgoCD was not changed. See: ${KUBECTL[*]} -n kube-system get pods" >&2; exit 1; }
 NOW="$(limits)"; TRIED=no
 if [ "$NOW" = "$DEFAULT" ] || [ "$NOW" = "$RAISED" ]; then read -r TRIED INDEX <<<"$(where)"; fi
 if [ "$NOW" = "$RAISED" ]; then
-  # Normally all is well. After a failure the way back did not work either: first that, then the rest.
-  [ "$TRIED" != failed ] || { back && rolled_out; } ||
-    { echo "✗ The network (kindnet) does not come up again, ArgoCD was not changed. See: ${KUBECTL[*]} -n kube-system get pods" >&2; exit 1; }
+  # Normally all is well. If not, the way back did not work the last time either: first that, then the rest.
+  if [ "$TRIED" = failed ] || ! rolled_out; then
+    [ "$TRIED" != unknown ] || no_network
+    [ "$TRIED" = failed ] || mark
+    { back && rolled_out; } || no_network
+  fi
 elif [ "$TRIED" = failed ]; then
+  rolled_out || no_network
   echo "⚠️  kindnet did not start with higher limits before, so it keeps its own. To try again: ${KUBECTL[*]} -n kube-system annotate daemonset kindnet $MARK-" >&2
 elif [ "$TRIED" = unknown ]; then
   echo "⚠️  The state of kindnet could not be read, its limits stay as they are" >&2
@@ -71,9 +77,8 @@ elif [ "$TRIED" = new ]; then
   if [ "$(limits)" = "$DEFAULT" ]; then
     echo "⚠️  The limits of kindnet could not be raised (500m CPU, 200Mi), it runs as before" >&2
   elif ! rolled_out; then
-    kindnet annotate daemonset kindnet "$MARK=failed" --overwrite >/dev/null || true      # not again with every call
-    { back && rolled_out; } ||
-      { echo "✗ The network (kindnet) does not come up again, ArgoCD was not changed. See: ${KUBECTL[*]} -n kube-system get pods" >&2; exit 1; }
+    mark
+    { back && rolled_out; } || no_network
     echo "⚠️  kindnet did not start with higher limits and has its old ones again" >&2
   fi
 fi

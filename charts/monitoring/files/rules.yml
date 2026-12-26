@@ -94,17 +94,17 @@ groups:
   - name: platform
     rules:
       - alert: ApplicationNotHealthy
-        expr: argocd_app_info{health_status!~"Healthy|Progressing"} == 1
+        expr: max by (name) (argocd_app_info{health_status!~"Healthy|Progressing"}) == 1      # by name: the other labels change with every attempt
         for: 10m
         labels: {severity: critical}
         annotations:
-          summary: "ArgoCD application {{ $labels.name }} is {{ $labels.health_status }}."
+          summary: "ArgoCD application {{ $labels.name }} is not healthy."
       - alert: ApplicationNotInSync
-        expr: argocd_app_info{sync_status!="Synced"} == 1
+        expr: max by (name) (argocd_app_info{sync_status!="Synced"}) == 1
         for: 30m
         labels: {severity: warning}
         annotations:
-          summary: "ArgoCD application {{ $labels.name }} differs from git ({{ $labels.sync_status }})."
+          summary: "ArgoCD application {{ $labels.name }} differs from git."
       - alert: TargetMissing
         expr: |
           absent(up{job="kubelet"}) or absent(up{job="kube-state-metrics"}) or absent(up{job="argocd"})

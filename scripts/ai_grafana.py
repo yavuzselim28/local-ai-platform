@@ -65,20 +65,26 @@ def main(argv: list[str] | None = None) -> int:
     if taken():         # maybe an ai grafana in another tab, maybe something else: do not send the browser there
         print(_("Port {port} is already in use. Is ai grafana running in another tab?").format(port=PORT), file=sys.stderr)
         return 1
+    process, ended = None, []
+
     def end(*_args) -> None:
-        raise KeyboardInterrupt
+        ended.append(True)
+        if process:                 # while kubectl starts nobody could end it: a moment later
+            raise KeyboardInterrupt
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):      # however it is ended, the connection must not stay open
         signal.signal(sig, end)
-    said = tempfile.TemporaryFile("w+")
     try:
-        process = subprocess.Popen(forward(), stdout=said)
-    except FileNotFoundError:
-        print(_("kubectl is missing"), file=sys.stderr)
-        return 1
-    try:
-        end = time.monotonic() + START_S
+        said = tempfile.TemporaryFile("w+")  # noqa: SIM115  (closed below)
+        try:
+            process = subprocess.Popen(forward(), stdout=said)
+        except FileNotFoundError:
+            print(_("kubectl is missing"), file=sys.stderr)
+            return 1
+        if ended:
+            return 0
+        until = time.monotonic() + START_S
         while not (connected(said) and answers()):       # only then it is Grafana and not another program that was faster
-            if process.poll() is not None or time.monotonic() > end:
+            if process.poll() is not None or time.monotonic() > until:
                 print(_("Grafana does not answer. See: kubectl {args} -n monitoring get pods").format(
                     args=" ".join(ENVIRONMENT.kubectl)), file=sys.stderr)
                 return 1
@@ -92,12 +98,16 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 0
     finally:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):      # a second one must not interrupt this
+            signal.signal(sig, signal.SIG_IGN)
+        said.close()
+        if process:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
 if __name__ == "__main__":

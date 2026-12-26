@@ -117,7 +117,7 @@
    "id": 2,
    "type": "stat",
    "title": "AI gateway",
-   "description": "Down is normal while ai start is not running.",
+   "description": "No numbers is normal while ai start is not running. Otherwise it is down or refuses the key of Prometheus.",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -167,7 +167,7 @@
          "index": 0
         },
         "0": {
-         "text": "not running",
+         "text": "no numbers",
          "color": "#8a8a8a",
          "index": 1
         }

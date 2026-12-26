@@ -1061,5 +1061,6 @@
   "not signed in: start {agent} once in the terminal": "nicht angemeldet: {agent} einmal im Terminal starten",
   "ended with an error (code {code})": "mit einem Fehler beendet (Code {code})",
   "ended with an error ({code})": "mit einem Fehler beendet ({code})",
-  "ArgoCD does not answer": "ArgoCD antwortet nicht"
+  "ArgoCD does not answer": "ArgoCD antwortet nicht",
+  "/metrics refused: no valid key, see docs/monitoring.md (said once an hour)": "/metrics abgelehnt: kein gültiger Schlüssel, siehe docs/monitoring.md (Meldung einmal pro Stunde)"
 }

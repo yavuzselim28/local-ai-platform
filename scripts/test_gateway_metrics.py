@@ -1,4 +1,6 @@
 """GET /metrics: the numbers, who gets them, and that nothing else gets out."""
+import contextlib
+import http.client
 import os
 import re
 import tempfile
@@ -39,7 +41,7 @@ class TestMetrics(unittest.TestCase):
     def test_everything_starts_at_zero(self):
         v = self.values()
         for name in ('requests_total{target="daily",activity="chat",outcome="error"}', 'model_start_failures_total{model="coder"}',
-                     'request_duration_seconds_count{target="coder",activity="coder"}', 'ocr_requests_total{outcome="error"}'):
+                     'requests_total{target="coder",activity="eval",outcome="ok"}', 'request_duration_seconds_count{target="coder",activity="coder"}', 'ocr_requests_total{outcome="error"}'):
             self.assertEqual(v[name], 0)
         self.assertEqual((v['model_up{model="daily"}'], v['model_up{model="vision"}']), (1, 0))
         counters = {n for n, (kind, _) in metrics.HELP.items() if kind == "counter"}
@@ -111,6 +113,14 @@ class TestAccess(unittest.TestCase):
         self.serve(self.app())                                   # a gateway without any key: the models are open, this is not
         self.assertEqual([self.get("/v1/models")[0], self.get("/metrics")[0], self.get("/metrics", "x")[0]], [200, 401, 401])
 
+    def test_a_missing_key_does_not_fill_the_log(self):
+        self.serve(self.app())
+        with self.assertLogs("gateway", "WARNING") as logs:
+            for path in ("/metrics", "/metrics", "/metrics"):
+                self.get(path, "x")
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("docs/monitoring.md", logs.output[0])
+
     def test_a_request_no_model_can_answer_is_an_error(self):
         app = self.app()
         self.serve(app)
@@ -119,8 +129,11 @@ class TestAccess(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as failed:
                 urllib.request.urlopen(req, timeout=5)
         self.assertEqual(failed.exception.code, 503)
+        with mock.patch("gateway.server.target_up", lambda target: True), mock.patch("gateway.server.Forwarder.run", side_effect=RuntimeError), \
+                mock.patch.object(GatewayServer, "handle_error"), contextlib.suppress(OSError, http.client.HTTPException):
+            urllib.request.urlopen(req, timeout=5)
         with mock.patch.object(metrics, "target_up", lambda target: False):
-            self.assertIn('requests_total{target="daily",activity="chat",outcome="error"} 1.0', app.metrics.render(app))
+            self.assertIn('requests_total{target="daily",activity="chat",outcome="error"} 2.0', app.metrics.render(app))
 
 
 if __name__ == "__main__":

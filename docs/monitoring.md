@@ -25,7 +25,7 @@ ai grafana      # opens http://127.0.0.1:3002, Ctrl-C ends the connection
 | ArgoCD, Envoy, CoreDNS | their own metrics |
 
 Only numbers with fixed labels: no questions, no answers, no users, no headers. What the dashboards and rules do not use is
-dropped before it is stored. The history goes back 30 days or 2 GB, whichever comes first.
+dropped before it is stored. Numbers per bar are close, not exact: Prometheus estimates between two looks 30 seconds apart. The history goes back 30 days or 2 GB, whichever comes first.
 
 ## Alerts
 
@@ -62,7 +62,7 @@ scripts/metrics-key.sh
 
 Then commit and push `secrets/metrics-key.enc.yaml`. Neither the gateway nor Prometheus needs a restart, and the old key stays valid until
 `scripts/metrics-key.sh --drop-old`. That checks the cluster of this checkout first. If several clusters have monitoring, wait until all of
-them are in sync.
+them are in sync. If the change was interrupted or thrown away in git, `scripts/metrics-key.sh --undo` keeps only the key the cluster has.
 
 ## Changing a dashboard
 

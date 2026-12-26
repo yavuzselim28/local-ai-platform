@@ -129,7 +129,8 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         mark = quick + "annotate daemonset kindnet local-ai-platform/raised-limits=failed --overwrite"
         self.assertIn(change(few, more, 1), bootstrap(KINDNET=default, KINDNET_WHERE="|sidecar kindnet-cni")[1])
         p, calls = bootstrap(KINDNET=default, KINDNET_WHERE="failed|kindnet-cni")          # not again with every call
-        self.assertEqual((calls, "raised-limits-" in p.stderr), ([get, where, apply], True))
+        self.assertEqual((calls, "raised-limits-" in p.stderr), ([get, where, wait, apply], True))
+        self.assertNotIn(apply, bootstrap(1, KINDNET=default, KINDNET_WHERE="failed|kindnet-cni", KINDNET_ROLLOUT="fails")[1])
         p, calls = bootstrap(KINDNET=default, KINDNET_WHERE="fails")          # perhaps it was marked
         self.assertEqual((calls, "kindnet" in p.stderr), ([get, where, apply], True))
         p, calls = bootstrap(KINDNET=default, KINDNET_ROLLOUT="fails once", KINDNET_BACK="1", FAIL=target + undo)      # back, but the answer got lost
@@ -147,7 +148,10 @@ class TestClusterOfTheCheckout(unittest.TestCase):
             self.assertNotIn(apply, calls, "the network is down: change nothing else")
             self.assertIn(target.strip(), p.stderr)
         raised = json.dumps(more, separators=(",", ":"))
-        self.assertEqual(bootstrap(KINDNET=raised)[1], [get, where, apply])
+        self.assertEqual(bootstrap(KINDNET=raised)[1], [get, where, wait, apply])
+        # broken without the mark, because that failed as well; not even readable: hands off
+        self.assertEqual(bootstrap(KINDNET=raised, KINDNET_STAYS="1", KINDNET_ROLLOUT="fails once")[1], [get, where, wait, mark, undo, wait, apply])
+        self.assertEqual(bootstrap(1, KINDNET=raised, KINDNET_WHERE="fails", KINDNET_ROLLOUT="fails")[1], [get, where, wait])
         stuck = {"KINDNET": raised, "KINDNET_WHERE": "failed|kindnet-cni", "KINDNET_STAYS": "1"}         # the way back failed the last time
         self.assertEqual(bootstrap(**stuck)[1], [get, where, undo, wait, apply])
         self.assertNotIn(apply, bootstrap(1, **stuck, KINDNET_ROLLOUT="fails")[1])
@@ -182,6 +186,20 @@ class TestClusterOfTheCheckout(unittest.TestCase):
         self.assertEqual(run(1, "--drop-old", CLUSTER_KEY=one), [two, one])
         self.assertEqual(run(0, "--drop-old", CLUSTER_KEY=two), [two])
         self.assertEqual(run(1, "--drop-old", CLUSTER_KEY=two), [two])
+        encrypted = git.read_text()
+        git.parent.chmod(0o500)                                         # git cannot get it: nothing changes on the Mac either
+        self.addCleanup(git.parent.chmod, 0o755)
+        self.assertEqual(run(1, NEW_KEY=one), [two])
+        git.parent.chmod(0o755)
+        self.assertEqual((git.read_text(), [f.name for f in git.parent.iterdir()]), (encrypted, [git.name]))
+        file.write_text(f"{one}\n{two}\n")                             # interrupted, or the change in git was thrown away
+        self.assertEqual(run(1, "--undo", CLUSTER_KEY="3" * 64), [one, two])
+        self.assertEqual(run(0, "--undo", CLUSTER_KEY=two), [two])
+        lock = file.with_name("metrics-key.lock")
+        lock.mkdir()                                                    # another call is at work
+        for args in ((), ("--drop-old",), ("--undo",)):
+            p, _ = self.script("metrics-key.sh", *args, NEW_KEY=one, CLUSTER_KEY=two)
+            self.assertEqual((p.returncode, lock.is_dir(), file.read_text().split()), (1, True, [two]))
         self.assert_only_target(self.calls.read_text().splitlines(), 2)
 
     def test_ai_start(self):

@@ -19,10 +19,12 @@ OWN = {"up", "ALERTS"}                    # of Prometheus itself
 NAME = re.compile(r"\b(?:ai_gateway|container|machine|kube|argocd|envoy|coredns|prometheus|grafana)_\w+|\bup\b|\bALERTS\b")
 
 
-def kept() -> list[re.Pattern]:
-    """What the scrape configuration stores: the first rule of each job that names metrics."""
-    text = (FILES / "prometheus.yml").read_text()
-    return [re.compile(r) for r in re.findall(r"source_labels: \[__name__\], regex: (.+), action: keep", text)]
+def kept(name: str) -> bool:
+    """Whether the scrape configuration stores it: the first rule that names metrics, of the job it comes from."""
+    job = {"ai": "ai-gateway", "container": "kubelet", "machine": "kubelet", "prometheus": "prometheus"}.get(name.split("_")[0], "kubernetes-pods")
+    text = (FILES / "prometheus.yml").read_text().split(f"job_name: {job}\n")[1].split("job_name: ")[0]
+    rules = re.findall(r"source_labels: \[__name__\], regex: (.+), action: keep", text)
+    return all(re.fullmatch(r, name) for r in rules) if rules else job == "ai-gateway"
 
 
 def asked(expr: str) -> list[str]:
@@ -30,12 +32,14 @@ def asked(expr: str) -> list[str]:
 
 
 def exists(name: str) -> bool:
+    if name not in OWN and not kept(name):
+        return False
     if name.startswith(metrics.P):
         name = name.removeprefix(metrics.P)
         if name in metrics.HELP:
             return metrics.HELP[name][0] != "histogram"
         return metrics.HELP.get(re.sub(r"_(bucket|sum|count)$", "", name), ("",))[0] == "histogram"
-    return name in OWN or any(p.fullmatch(name) for p in kept())
+    return True
 
 
 class TestDashboards(unittest.TestCase):
@@ -44,7 +48,7 @@ class TestDashboards(unittest.TestCase):
 
     def test_the_search_itself(self):
         self.assertTrue(exists("ai_gateway_requests_total") and exists("ai_gateway_time_to_answer_seconds_bucket") and exists("argocd_app_info"))
-        self.assertFalse(exists("ai_gateway_nothing") or exists("ai_gateway_time_to_answer_seconds") or exists("container_nothing"))
+        self.assertFalse(exists("ai_gateway_nothing") or exists("ai_gateway_time_to_answer_seconds") or exists("container_nothing") or exists("prometheus_nothing"))
 
     def test_every_panel_explains_itself_and_asks_for_numbers_that_exist(self):
         self.assertEqual([b["uid"] for b in self.boards()], ["ai", "cluster", "overview"])
@@ -97,6 +101,17 @@ class TestGrafanaCommand(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(started[0][started[0].index("--address") + 1], "127.0.0.1")
         browser.assert_called_once()
+        process.terminate.assert_called_once()
+
+    def test_ended_while_kubectl_starts(self):
+        process, handlers = mock.Mock(), {}
+
+        def popen(*_args, **_kwargs):
+            handlers[ai_grafana.signal.SIGHUP]()
+            return process
+        with mock.patch.multiple(ai_grafana, ENVIRONMENT=Environment(), taken=lambda: False), \
+                mock.patch.object(ai_grafana.signal, "signal", handlers.__setitem__), mock.patch.object(ai_grafana.subprocess, "Popen", popen):
+            self.assertEqual(ai_grafana.main([]), 0)
         process.terminate.assert_called_once()
 
     def test_another_program_on_the_port_is_not_opened(self):

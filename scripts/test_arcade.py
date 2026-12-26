@@ -254,7 +254,7 @@ class TestArcade(unittest.TestCase):
         self.assertFalse(arcade.token_file().exists())
 
     def test_end_of_the_terminal_ends_it_properly(self):
-        code = ("import sys, pathlib, time; sys.path.insert(0, sys.argv[1]); import arcade; arcade.PORT = 0; "
+        code = ("import sys, pathlib, time, socket; socket.getfqdn = lambda *a: 'x'; sys.path.insert(0, sys.argv[1]); import arcade; arcade.PORT = 0; "
                 "arcade.room_file = lambda: pathlib.Path(sys.argv[2]) / 'room.sqlite'; "
                 "arcade.answers.close = lambda: (print('closing', flush=True), time.sleep(0.5), print('closed', flush=True)); arcade.open_page = lambda url: time.sleep(30); sys.exit(arcade.main(sys.argv[3:]))")
         for sig, more in ((signal.SIGTERM, ["--no-open"]), (signal.SIGHUP, ["--no-open"]), (signal.SIGHUP, [])):      # also while the browser opens

@@ -13,7 +13,7 @@ import time
 from collections import defaultdict
 
 from . import config
-from .stats import ACTIVITIES
+from .stats import ACTIVITIES, OPS_TASKS
 from .upstream import target_up
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
@@ -81,6 +81,9 @@ class Metrics:
             for name in TIMES:
                 self._histogram(name, target=target, activity=activity)
         for target in config.TARGETS:
+            for activity in (*OPS_TASKS, "background"):
+                for outcome in OUTCOMES:
+                    self._add("requests_total", 0, target=target, activity=activity, outcome=outcome)
             for name in ("answer_characters_total", "answer_seconds_total", "thinking_capped_total", "loop_guard_total"):
                 self._add(name, 0, target=target)
         for name in ("background_wait_seconds_total", "memory_hits_total", "memory_saved_total", "ocr_pages_total"):

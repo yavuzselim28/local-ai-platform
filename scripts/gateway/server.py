@@ -65,15 +65,24 @@ class Handler(BaseHTTPRequestHandler):
         """True if no key is configured or the request carries it; otherwise answers 401 itself."""
         return not self.app.keys.required or self._shows_key(self.app.keys)
 
-    def _shows_key(self, keys: KeyRing) -> bool:
+    def _shows_key(self, keys: KeyRing, refused=None) -> bool:
         scheme, _, given = (self.headers.get("Authorization") or "").strip().partition(" ")
         if scheme.lower() in ("bearer", "token") and given.strip() and keys.valid(given.strip()):
             return True
-        log.warning(tr("Request without a valid key refused: %s %s from %s"), self.command, self.path,
-                    self.client_address[0])
+        if refused:
+            refused()
+        else:
+            log.warning(tr("Request without a valid key refused: %s %s from %s"), self.command, self.path,
+                        self.client_address[0])
         self.send_json(401, {"error": {"message": "invalid or missing API key", "type": "invalid_request_error",
                                        "code": "invalid_api_key"}})
         return False
+
+    def _refused_metrics(self) -> None:
+        """Prometheus asks twice a minute: once an hour is enough."""
+        if time.monotonic() >= self.server.metrics_refused_until:
+            self.server.metrics_refused_until = time.monotonic() + 3600
+            log.warning(tr("/metrics refused: no valid key, see docs/monitoring.md (said once an hour)"))
 
     # ── GET ───────────────────────────────────────────────────
     def do_GET(self) -> None:
@@ -86,7 +95,7 @@ class Handler(BaseHTTPRequestHandler):
                 {"id": mid, "object": "model", "created": now, "owned_by": "local", "meta": {"description": desc}}
                 for mid, (_, desc) in config.PUBLIC_MODELS.items() if mid not in config.HIDDEN_MODELS]})
         elif path == "/metrics":
-            if self._shows_key(self.app.metrics_keys):      # how busy the models are is not for every account of this Mac
+            if self._shows_key(self.app.metrics_keys, self._refused_metrics):      # how busy the models are is not for every account of this Mac
                 self.send_body(200, CONTENT_TYPE, self.app.metrics.render(self.app).encode())
         elif path in ("/health", ""):
             coder, vision, memory = self.app.coder, self.app.vision, self.app.memory
@@ -284,6 +293,7 @@ class GatewayServer(ThreadingHTTPServer):
     def __init__(self, address, app: App):
         super().__init__(address, Handler)
         self.app = app
+        self.metrics_refused_until = 0.0
 
 
 # ── Start ─────────────────────────────────────────────────────
